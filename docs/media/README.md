@@ -6,7 +6,7 @@ The recording at the top of the main README. On the live [Gitea demo](../../exam
 
 ### Regenerate it
 
-[`record-demo.ts`](record-demo.ts) drives headless Edge (or Chrome) over the DevTools protocol, captures 1280×800 screenshots, and encodes the GIF in JavaScript (`gifenc`, `fast-png`; no ffmpeg). It loads the demo connections into Studio's session storage instead of typing credentials, and refuses to write the GIF if any credential, the local username, or a local path appears on screen.
+[`record-demo.ts`](record-demo.ts) drives headless Edge (or Chrome) over the DevTools protocol, captures 1280×800 screenshots, and encodes the GIF in JavaScript (`gifenc`, `fast-png`; no ffmpeg). It loads the demo connections into Studio's session storage instead of typing credentials, and refuses to write the GIF if any credential, the local username, or a local path appears in the page text, or if the page shows an image, canvas, video, or URL background image whose pixels that check cannot read. Studio runs against a temporary copy of the demo project with HOME and USERPROFILE pointed at an empty temporary folder, and only the page viewport is captured.
 
 From the repository root, with a model configured as in [step 3 of the quickstart](../../examples/gitea/README.md#3-choose-a-model):
 

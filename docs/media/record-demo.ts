@@ -1,6 +1,6 @@
 // Records docs/media/studio-demo.gif from a running Gitea demo. See docs/media/README.md.
 // usage: bun docs/media/record-demo.ts [--studio-port 4396] [--edge-port 9398] [--out docs/media/studio-demo.gif] [--frames <dir>]
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir, userInfo, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -13,7 +13,7 @@ const { values: opt } = parseArgs({
   options: { "studio-port": { type: "string" }, "edge-port": { type: "string" }, out: { type: "string" }, frames: { type: "string" } },
 });
 const root = resolve(import.meta.dir, "..", "..");
-const project = join(root, ".demo/gitea/project");
+const demoProject = join(root, ".demo/gitea/project");
 const STUDIO_PORT = Number(opt["studio-port"] ?? 4396), EDGE_PORT = Number(opt["edge-port"] ?? 9398);
 const OUT = resolve(opt.out ?? join(root, "docs/media/studio-demo.gif"));
 const W = 1280, H = 800;
@@ -25,13 +25,19 @@ for (const line of (await Bun.file(join(root, ".demo/gitea/env.sh")).text()).spl
   if (m) env[m[1]] = m[2];
 }
 // Text that must never appear on screen: every credential, the local username, and local paths.
-const forbidden = [...Object.values(env).filter((v) => v.length > 6), userInfo().username, homedir(), root, "\\Users\\", "/Users/", "/home/"];
+const forbidden = [...Object.values(env).filter((v) => v.length > 6), userInfo().username, homedir(), root, tmpdir(), "\\Users\\", "/Users/", "/home/"];
 
+// Studio runs against a copy of the demo project in a temp folder, with HOME and USERPROFILE pointing at an
+// empty temp folder, so neither the OS username nor a real local path is anywhere Studio could show it.
+// Both folders are themselves on the forbidden list (tmpdir() above).
 const children: ReturnType<typeof Bun.spawn>[] = [];
 const profile = mkdtempSync(join(tmpdir(), "mivu-record-"));
+const neutral = mkdtempSync(join(tmpdir(), "mivu-record-home-"));
+const project = join(neutral, "project");
+cpSync(demoProject, project, { recursive: true });
 try {
-  const studioProc = Bun.spawn(["bun", "run", "--silent", "mivu", "studio", "--root", project, "--port", String(STUDIO_PORT)],
-    { cwd: root, env: { ...process.env, ...env }, stdout: "ignore", stderr: "inherit" });
+  const studioProc = Bun.spawn(["bun", "src/cli.ts", "studio", "--root", project, "--port", String(STUDIO_PORT)],
+    { cwd: root, env: { ...process.env, ...env, HOME: neutral, USERPROFILE: neutral }, stdout: "ignore", stderr: "inherit" });
   children.push(studioProc);
   const base = `http://127.0.0.1:${STUDIO_PORT}`;
   for (let i = 0; !(await fetch(base).then((r) => r.ok).catch(() => false)); i++) { if (i > 100) throw new Error("Studio did not start"); await Bun.sleep(200); }
@@ -88,6 +94,17 @@ try {
     }
   };
 
+  // Anything that paints pixels the text check cannot read: images, canvases, videos, inline SVG images,
+  // and CSS background images loaded from a URL. Studio uses none of these, so any one fails the recording.
+  const pixelSources = `(() => {
+    const found = [...document.querySelectorAll("img, canvas, video, picture, iframe, object, embed, svg image")].map((el) => el.tagName.toLowerCase());
+    for (const el of document.querySelectorAll("*")) for (const pseudo of [null, "::before", "::after"]) {
+      const bg = getComputedStyle(el, pseudo).backgroundImage;
+      if (bg && bg.includes("url(")) found.push("background-image on " + el.tagName.toLowerCase() + (pseudo ?? ""));
+    }
+    return found;
+  })()`;
+
   // Capture loop. `speed` > 1 compresses model waits so the GIF never shows a spinner for long.
   type Frame = { png: Uint8Array; t: number; speed: number };
   const frames: Frame[] = [];
@@ -95,9 +112,12 @@ try {
   const capture = (async () => {
     while (recording) {
       const t = performance.now(), s = speed;
-      const { data } = await send("Page.captureScreenshot", { format: "png" });
+      // The page viewport only: a headless target has no browser chrome, and captureBeyondViewport stays off.
+      const { data } = await send("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: false });
       const text: string = await ev(`document.body.innerText`) ?? "";
       for (const f of forbidden) if (f && text.includes(f)) leak = f.length > 8 ? f.slice(0, 3) + "…" : "(username)";
+      const pixels: string[] = await ev(pixelSources) ?? ["(could not inspect the page)"];
+      if (pixels.length) leak = "an element that draws pixels the text check cannot read (" + pixels.slice(0, 3).join(", ") + ")";
       frames.push({ png: Buffer.from(data, "base64"), t, speed: s });
       await Bun.sleep(s > 1 ? 400 : 60);
     }
@@ -155,7 +175,7 @@ try {
   recording = false;
   await capture;
   ws.close();
-  if (leak) throw new Error("A credential, username or local path appeared on screen: " + leak + ". No GIF written.");
+  if (leak) throw new Error("A credential, username, local path or unreadable image appeared on screen: " + leak + ". No GIF written.");
 
   // Timeline: drop identical frames by extending the previous delay.
   const rgba = frames.map((f) => { const img = decode(f.png); if (img.channels !== 4 && img.channels !== 3) throw new Error("unexpected PNG"); return toRgba(img.data as Uint8Array, img.channels); });
@@ -191,7 +211,7 @@ try {
   console.log(`${OUT}: ${keep.length} frames, ${seconds.toFixed(1)} s, ${(Bun.file(OUT).size / 1e6).toFixed(2)} MB`);
 } finally {
   for (const c of children.reverse()) { try { c.kill(); } catch {} await Promise.race([c.exited, Bun.sleep(3000)]); }
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch {}
+  for (const dir of [profile, neutral]) try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch {}
 }
 
 function toRgba(data: Uint8Array, channels: number) {

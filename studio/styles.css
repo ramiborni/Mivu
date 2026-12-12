@@ -338,6 +338,9 @@ button.table-row:hover { background: var(--raise); }
   .sidebar .icon-button.small { width: 44px; height: 44px; }
   .reveal { opacity: 1; margin-right: 0; }
   .send { width: 44px; height: 44px; }
+  .icon-button, .icon-button.small { width: 44px; height: 44px; }
+  .button, .button.small, .field input { height: 44px; }
+  .field input { font-size: 16px; }
   .composer textarea { min-height: 44px; font-size: 16px; }
   .center { padding: 24px 16px; }
   .hint { display: none; }
