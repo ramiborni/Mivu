@@ -47,6 +47,9 @@ class MivuClient:
     def health(self) -> dict:
         return self._request("/v1/health", authenticated=False)
 
+    def capabilities(self) -> dict:
+        return self._request("/v1/capabilities", authenticated=False)
+
     def run(self, workspace: str, request: dict) -> dict:
         return self._request(self._workspace_path(workspace, "runs"), request)
 

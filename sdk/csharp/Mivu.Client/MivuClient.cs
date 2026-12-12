@@ -1,0 +1,217 @@
+// Client for the Mivu v1 runtime API. See sdk/README.md for the protocol.
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Mivu;
+
+/// <summary>A failure reported by the Mivu server, or a response that was not JSON.</summary>
+public sealed class MivuException : Exception
+{
+    public MivuException(int status, string code, string message) : base(message)
+    {
+        Status = status;
+        Code = code;
+    }
+
+    public int Status { get; }
+    public string Code { get; }
+}
+
+/// <summary>One of <see cref="Workflow"/>, <see cref="Native"/> or <see cref="External"/>.</summary>
+public sealed record RunRequest
+{
+    [JsonPropertyName("mode")] public string Mode { get; init; } = "";
+    [JsonPropertyName("tool")] public string? Tool { get; init; }
+    [JsonPropertyName("args")] public IReadOnlyDictionary<string, string>? Args { get; init; }
+    [JsonPropertyName("question")] public string? Question { get; init; }
+
+    /// <summary>Calls one approved tool with string arguments.</summary>
+    public static RunRequest Workflow(string tool, IReadOnlyDictionary<string, string>? args = null) =>
+        new() { Mode = "workflow", Tool = tool, Args = args ?? new Dictionary<string, string>() };
+
+    /// <summary>Runs Mivu's agent with the workspace's promoted skills.</summary>
+    public static RunRequest Native(string question) => new() { Mode = "native", Question = question };
+
+    /// <summary>Hands the question to the server's configured external agent.</summary>
+    public static RunRequest External(string question) => new() { Mode = "external", Question = question };
+}
+
+/// <summary>One tool call made during a native run.</summary>
+public sealed record RunStep
+{
+    [JsonPropertyName("tool")] public string Tool { get; init; } = "";
+    [JsonPropertyName("args")] public JsonElement? Args { get; init; }
+    [JsonPropertyName("status")] public string Status { get; init; } = "";
+    [JsonPropertyName("result")] public JsonElement? Result { get; init; }
+    [JsonPropertyName("error")] public string? Error { get; init; }
+    [JsonPropertyName("httpStatus")] public int? HttpStatus { get; init; }
+}
+
+/// <summary>The server's record of one run. <see cref="Result"/> stays raw JSON.</summary>
+public sealed record RunTrace
+{
+    [JsonPropertyName("id")] public string Id { get; init; } = "";
+    [JsonPropertyName("workspace")] public string Workspace { get; init; } = "";
+    [JsonPropertyName("actor")] public string Actor { get; init; } = "";
+    [JsonPropertyName("mode")] public string? Mode { get; init; }
+    [JsonPropertyName("status")] public string Status { get; init; } = "";
+    [JsonPropertyName("tool")] public string? Tool { get; init; }
+    [JsonPropertyName("args")] public Dictionary<string, string>? Args { get; init; }
+    [JsonPropertyName("result")] public JsonElement? Result { get; init; }
+    [JsonPropertyName("question")] public string? Question { get; init; }
+    [JsonPropertyName("answer")] public string? Answer { get; init; }
+    [JsonPropertyName("steps")] public List<RunStep>? Steps { get; init; }
+    [JsonPropertyName("error")] public string? Error { get; init; }
+    [JsonPropertyName("httpStatus")] public int? HttpStatus { get; init; }
+}
+
+/// <summary>The unauthenticated liveness response.</summary>
+public sealed record Health
+{
+    [JsonPropertyName("status")] public string Status { get; init; } = "";
+    [JsonPropertyName("version")] public int Version { get; init; }
+}
+
+/// <summary>The protocol version and accepted run modes.</summary>
+public sealed record Capabilities
+{
+    [JsonPropertyName("version")] public int Version { get; init; }
+    [JsonPropertyName("modes")] public List<string> Modes { get; init; } = new();
+    [JsonPropertyName("automation")] public bool Automation { get; init; }
+}
+
+/// <summary>Talks to one Mivu server with one workspace bearer token.</summary>
+public sealed class MivuClient : IDisposable
+{
+    private static readonly Regex TokenPattern = new("^[!-~]+$", RegexOptions.CultureInvariant);
+    private static readonly Regex WorkspacePattern = new("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> LoopbackHosts = new() { "127.0.0.1", "localhost", "[::1]", "::1" };
+
+    /// <summary>Serializer options that omit nulls, used for requests and handy for printing traces.</summary>
+    public static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private readonly string _origin;
+    private readonly string _token;
+    private readonly HttpClient _http;
+
+    /// <summary>Accepts an HTTPS origin, or an HTTP origin on a loopback address.</summary>
+    public MivuClient(string origin, string token)
+    {
+        _origin = ParseOrigin(origin);
+        if (token is null || !TokenPattern.IsMatch(token) || token.EndsWith('\n'))
+            throw new ArgumentException("Supply a workspace bearer token without whitespace.", nameof(token));
+        _token = token;
+        _http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        {
+            Timeout = TimeSpan.FromSeconds(90),
+        };
+    }
+
+    private static string ParseOrigin(string origin)
+    {
+        const string problem = "Use an HTTPS origin or a loopback HTTP origin.";
+        if (origin is null || !Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+            throw new ArgumentException(problem, nameof(origin));
+        bool secure = uri.Scheme == Uri.UriSchemeHttps;
+        bool loopback = uri.Scheme == Uri.UriSchemeHttp && LoopbackHosts.Contains(uri.Host);
+        if (!(secure || loopback) || uri.UserInfo.Length > 0 || uri.Host.Length == 0 ||
+            uri.AbsolutePath != "/" || uri.Query.Length > 0 || uri.Fragment.Length > 0 ||
+            origin.Contains('?') || origin.Contains('#') || origin.Contains('@'))
+            throw new ArgumentException(problem, nameof(origin));
+        return uri.GetLeftPart(UriPartial.Authority);
+    }
+
+    /// <summary>Reports whether the server is up. Sends no credential.</summary>
+    public Task<Health> HealthAsync(CancellationToken cancellationToken = default) =>
+        SendAsync<Health>(HttpMethod.Get, "/v1/health", null, false, cancellationToken);
+
+    /// <summary>Reports the protocol version and accepted run modes. Sends no credential.</summary>
+    public Task<Capabilities> CapabilitiesAsync(CancellationToken cancellationToken = default) =>
+        SendAsync<Capabilities>(HttpMethod.Get, "/v1/capabilities", null, false, cancellationToken);
+
+    /// <summary>Starts a run in the workspace and waits for its trace.</summary>
+    public Task<RunTrace> RunAsync(string workspace, RunRequest request, CancellationToken cancellationToken = default) =>
+        SendAsync<RunTrace>(HttpMethod.Post, WorkspacePath(workspace, "runs"), request, true, cancellationToken);
+
+    /// <summary>Lists the workspace's run traces.</summary>
+    public Task<List<RunTrace>> RunsAsync(string workspace, CancellationToken cancellationToken = default) =>
+        SendAsync<List<RunTrace>>(HttpMethod.Get, WorkspacePath(workspace, "runs"), null, true, cancellationToken);
+
+    /// <summary>Performs an automation action. Pass no input for list, jobs and tick.</summary>
+    public Task<JsonElement> AutomationAsync(string workspace, string action, string? input = null,
+        CancellationToken cancellationToken = default)
+    {
+        var path = WorkspacePath(workspace, "automation");
+        var body = new Dictionary<string, string> { ["action"] = action };
+        if (input is not null) body["input"] = input;
+        return SendAsync<JsonElement>(HttpMethod.Post, path, body, true, cancellationToken);
+    }
+
+    private static string WorkspacePath(string workspace, string resource)
+    {
+        if (workspace is null || !WorkspacePattern.IsMatch(workspace) || workspace.EndsWith('\n'))
+            throw new ArgumentException("Invalid workspace ID.", nameof(workspace));
+        return "/v1/workspaces/" + workspace + "/" + resource;
+    }
+
+    private async Task<T> SendAsync<T>(HttpMethod method, string path, object? payload, bool authenticated,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(method, _origin + path);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (payload is not null)
+        {
+            var json = JsonSerializer.Serialize(payload, payload.GetType(), JsonOptions);
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        }
+        if (authenticated) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+
+        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var data = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        int status = (int)response.StatusCode;
+        if (status < 200 || status > 299)
+        {
+            string code = "request_failed", message = "Mivu request failed.";
+            try
+            {
+                using var document = JsonDocument.Parse(data);
+                if (document.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (document.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String &&
+                        e.GetString() is { Length: > 0 } c) code = c;
+                    if (document.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String &&
+                        m.GetString() is { Length: > 0 } t) message = t;
+                }
+            }
+            catch (JsonException)
+            {
+                throw new MivuException(status, "invalid_response", "Mivu returned invalid JSON.");
+            }
+            throw new MivuException(status, code, message);
+        }
+        try
+        {
+            var value = JsonSerializer.Deserialize<T>(data, JsonOptions);
+            if (value is null) throw new MivuException(status, "invalid_response", "Mivu returned invalid JSON.");
+            return value;
+        }
+        catch (JsonException)
+        {
+            throw new MivuException(status, "invalid_response", "Mivu returned invalid JSON.");
+        }
+    }
+
+    public void Dispose() => _http.Dispose();
+}

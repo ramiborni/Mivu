@@ -1,0 +1,91 @@
+// Client for the Mivu v1 runtime API. See sdk/README.md for the protocol.
+#pragma once
+
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace mivu {
+
+/// A failure reported by the Mivu server, or a response that was not JSON.
+class Error : public std::runtime_error {
+public:
+    Error(int status, std::string code, const std::string& message)
+        : std::runtime_error(message), status_(status), code_(std::move(code)) {}
+    int status() const noexcept { return status_; }
+    const std::string& code() const noexcept { return code_; }
+
+private:
+    int status_;
+    std::string code_;
+};
+
+/// One of workflow(), native() or external().
+struct RunRequest {
+    std::string mode;
+    std::string tool;
+    std::map<std::string, std::string> args;
+    std::string question;
+
+    /// Calls one approved tool with string arguments.
+    static RunRequest workflow(std::string tool, std::map<std::string, std::string> args = {});
+    /// Runs Mivu's agent with the workspace's promoted skills.
+    static RunRequest native(std::string question);
+    /// Hands the question to the server's configured external agent.
+    static RunRequest external(std::string question);
+
+    nlohmann::json to_json() const;
+};
+
+/// The server's record of one run. `raw` holds the full trace; `result` stays raw JSON.
+struct RunTrace {
+    std::string id;
+    std::string workspace;
+    std::string actor;
+    std::string mode;
+    std::string status;
+    std::optional<std::string> tool;
+    std::optional<std::string> question;
+    std::optional<std::string> answer;
+    std::optional<std::string> error;
+    std::optional<int> http_status;
+    nlohmann::json result;  // null when absent
+    nlohmann::json raw;
+
+    static RunTrace from_json(const nlohmann::json& value);
+};
+
+/// Talks to one Mivu server with one workspace bearer token.
+/// Construction and workspace checks throw std::invalid_argument; server failures throw mivu::Error.
+class Client {
+public:
+    /// Accepts an HTTPS origin, or an HTTP origin on a loopback address.
+    Client(const std::string& origin, const std::string& token);
+
+    /// Reports whether the server is up. Sends no credential.
+    nlohmann::json health() const;
+    /// Reports the protocol version and accepted run modes. Sends no credential.
+    nlohmann::json capabilities() const;
+    /// Starts a run in the workspace and waits for its trace.
+    RunTrace run(const std::string& workspace, const RunRequest& request) const;
+    /// Lists the workspace's run traces.
+    std::vector<RunTrace> runs(const std::string& workspace) const;
+    /// Performs an automation action. Pass no input for list, jobs and tick.
+    nlohmann::json automation(const std::string& workspace, const std::string& action,
+                              const std::optional<std::string>& input = std::nullopt) const;
+
+    const std::string& origin() const noexcept { return origin_; }
+
+private:
+    nlohmann::json send(const std::string& method, const std::string& path, const nlohmann::json* payload,
+                        bool authenticated) const;
+
+    std::string origin_;
+    std::string token_;
+};
+
+}  // namespace mivu

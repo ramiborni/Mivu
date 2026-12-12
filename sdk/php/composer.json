@@ -1,0 +1,14 @@
+{
+    "name": "mivu/client",
+    "description": "Experimental client for the Mivu runtime server (protocol v1).",
+    "type": "library",
+    "license": "Apache-2.0",
+    "require": {
+        "php": ">=8.1",
+        "ext-curl": "*",
+        "ext-json": "*"
+    },
+    "autoload": {
+        "psr-4": { "Mivu\\": "src/" }
+    }
+}

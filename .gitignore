@@ -10,3 +10,8 @@ node_modules/
 **/.mivu/*.tmp
 .DS_Store
 .demo/
+sdk/rust/target/
+sdk/rust/Cargo.lock
+sdk/java/build/
+sdk/cpp/build/
+sdk/php/vendor/

@@ -1,7 +1,16 @@
 export type RunRequest =
   | { mode: "workflow"; tool: string; args: Record<string, string> }
-  | { mode: "native"; question: string; orderId?: string }
+  | { mode: "native"; question: string }
   | { mode: "external"; question: string };
+
+export type RunStep = {
+  tool: string;
+  args: Record<string, unknown>;
+  status: "completed" | "failed";
+  result?: unknown;
+  error?: string;
+  httpStatus?: number;
+};
 
 export type RunTrace = {
   id: string;
@@ -9,12 +18,19 @@ export type RunTrace = {
   actor: string;
   mode?: RunRequest["mode"];
   status: "completed" | "failed";
+  /** Workflow and external runs. */
   tool?: string;
   args?: Record<string, string>;
   result?: unknown;
+  /** Native runs. */
+  question?: string;
+  answer?: string;
+  steps?: RunStep[];
   error?: string;
   httpStatus?: number;
 };
+
+export type Capabilities = { version: number; modes: RunRequest["mode"][]; automation: boolean };
 
 export type AutomationRequest =
   | { action: "list" | "jobs" | "tick" }
@@ -42,6 +58,10 @@ export class MivuClient {
 
   health(): Promise<{ status: "ok"; version: number }> {
     return this.request("/v1/health", undefined, false);
+  }
+
+  capabilities(): Promise<Capabilities> {
+    return this.request("/v1/capabilities", undefined, false);
   }
 
   run(workspace: string, request: RunRequest): Promise<RunTrace> {
