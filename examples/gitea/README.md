@@ -36,7 +36,7 @@ These are throwaway accounts on the local Gitea. `MIVU_SKILLS_TOKEN` selects who
 
 ## 3. Choose a model
 
-Mivu works with any Chat Completions-compatible endpoint that supports tool calls.
+Mivu works with any Chat Completions-compatible endpoint that supports tool calls, or with a Claude Code or Codex CLI you are already signed in to.
 
 ```sh
 # OpenRouter (hosted)
@@ -47,7 +47,16 @@ export MIVU_MODEL_API_KEY=<your key>
 # Ollama (local)
 export MIVU_MODEL_BASE_URL=http://127.0.0.1:11434/v1
 export MIVU_MODEL=<a tool-capable model you have pulled>
+
+# Claude Code (uses your Claude Code sign-in)
+export MIVU_MODEL_PROVIDER=claude-code
+export MIVU_MODEL=claude-sonnet-5-5   # optional; omit to use Claude Code's default
+
+# Codex (uses your Codex sign-in)
+export MIVU_MODEL_PROVIDER=codex
 ```
+
+With `claude-code` or `codex`, Mivu runs the CLI headless once per agent turn, in an empty temporary folder, with the CLI's own tools turned off. Mivu still makes every tool call itself with the acting user's token, and the CLI process does not receive `MIVU_*`, `GITEA_*`, or other token and password variables. Set `MIVU_CLAUDE_EXECUTABLE` or `MIVU_CODEX_EXECUTABLE` if the CLI is not on your `PATH`. Each turn starts a new CLI process, so expect a few seconds per turn.
 
 In PowerShell, use `$env:MIVU_MODEL = '...'` instead of `export`, and set `$env:MIVU_SKILLS_TOKEN` before a command instead of prefixing it.
 
@@ -61,11 +70,11 @@ The trace shows the answer, the `repoGet` call made with alice's Gitea token, an
 
 ## 5. Teach acme its wording
 
-acme calls archived repositories *retired*. alice proposes [the skill](skills/repo-status.md); carol, the reviewer, replays it on [held-out cases](repo-status-replay.json), approves it, and promotes it.
+acme calls archived repositories *retired* and points people to #platform-team before anyone revives one. alice proposes [the skill](skills/repo-status.md); carol, the reviewer, replays it on [held-out cases](repo-status-replay.json), approves it, and promotes it.
 
 ```sh
 bun run --silent mivu skill propose --root .demo/gitea/project --workspace acme --skill repo-status \
-  --draft examples/gitea/skills/repo-status.md --correction "We call archived repositories retired."
+  --draft examples/gitea/skills/repo-status.md --correction "We call archived repositories retired and send people to #platform-team before reviving one."
 ```
 
 Copy the proposal `id` from the output, then switch to carol:
@@ -92,7 +101,7 @@ MIVU_SKILLS_TOKEN=$MIVU_ACME_EVE \
   bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/billing-api still in use?"
 ```
 
-acme's trace lists `repo-status` revision 1 and the answer should use *retired*. globex has no skills and keeps its own wording. eve is in the acme workspace but Gitea refuses her token with HTTP 404, so the agent reports that it cannot access the repository.
+acme's trace lists `repo-status` revision 1 and the answer should use *retired* and mention #platform-team. globex has no skills and keeps its own wording. eve is in the acme workspace but Gitea refuses her token with HTTP 404, so the agent reports that it cannot access the repository.
 
 ## 7. Measure what the skill changed
 
@@ -102,7 +111,21 @@ bun src/evaluation-cli.ts --root .demo/gitea/project --workspace acme --control-
   --input-usd-per-million <rate> --output-usd-per-million <rate> --max-usd 1
 ```
 
+With `claude-code`, leave out the two rate flags: Claude Code reports the cost of each call, and `--max-usd` uses it.
+
 The evaluation runs every case with and without the promoted skill against the live Gitea, using the same model, tools, and permissions. It reports improvements, regressions, host denials, whether globex stayed unaffected, latency, tokens, and estimated cost. `--max-usd` stops the run when the estimated cost reaches the limit.
+
+### A recorded run
+
+[results/claude-code-sonnet-5-5.json](results/claude-code-sonnet-5-5.json) is one live run through Claude Code with `claude-sonnet-5-5`, recorded on 2026-12-12, with one repetition per case:
+
+| | Without the skill | With the skill |
+|---|---|---|
+| Cases passed | 3 of 5 | 5 of 5 |
+| Model requests | 11 | 11 |
+| Reported cost | $0.087 | $0.085 |
+
+Both archived-repository cases improved, nothing regressed, globex was unaffected, and Gitea refused eve in both runs. The same run's replay of the draft passed (2 of 4 held-out cases in the baseline, 4 of 4 with the draft). A single repetition shows the loop working end to end. It is not a benchmark.
 
 ## Clean up
 

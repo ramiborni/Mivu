@@ -17,6 +17,7 @@ Mivu gives an existing application agents that act with each user's own permissi
 - The HTTP runtime server with workflow, native, and external-agent modes, and its TypeScript and Python clients.
 - Scheduled questions with an approval step and recoverable delivery.
 - Source inspection with Codex during `mivu init`.
+- Claude Code and Codex CLIs as model providers (`MIVU_MODEL_PROVIDER`).
 
 v0.1 registers read-only (GET) operations only.
 

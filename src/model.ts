@@ -1,6 +1,9 @@
 import { isRecord, ToolError } from "./http-tool";
+import { openCliModel } from "./model-cli";
 
-export type ModelUsage = { inputTokens: number; outputTokens: number };
+export type ModelUsage = { inputTokens: number; outputTokens: number; costUsd?: number };
+export type Model = { model: string; complete(request: Record<string, unknown>): Promise<Record<string, unknown>> };
+const providers = ["chat-completions", "claude-code", "codex"] as const;
 
 function readUsage(payload: unknown): ModelUsage | null {
   if (!isRecord(payload) || !isRecord(payload.usage)) return null;
@@ -11,7 +14,22 @@ function readUsage(payload: unknown): ModelUsage | null {
   return { inputTokens: input, outputTokens: output };
 }
 
-export function openModel(onUsage?: (usage: ModelUsage | null) => void) {
+/**
+ * Opens the configured model. MIVU_MODEL_PROVIDER selects a Chat Completions endpoint (default) or an
+ * installed Claude Code or Codex CLI, which use their own saved sign-in.
+ */
+export function openModel(onUsage?: (usage: ModelUsage | null) => void): Model {
+  const provider = Bun.env.MIVU_MODEL_PROVIDER?.trim() || "chat-completions";
+  if (!(providers as readonly string[]).includes(provider)) {
+    throw new ToolError("invalid_model_provider", "Set MIVU_MODEL_PROVIDER to chat-completions, claude-code, or codex.");
+  }
+  if (provider === "claude-code" || provider === "codex") {
+    return openCliModel(provider, Bun.env.MIVU_MODEL?.trim() || undefined, onUsage);
+  }
+  return openChatCompletions(onUsage);
+}
+
+function openChatCompletions(onUsage?: (usage: ModelUsage | null) => void): Model {
   const model = Bun.env.MIVU_MODEL;
   let endpoint: URL;
   try {

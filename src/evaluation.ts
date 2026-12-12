@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { argumentPattern, isRecord, ToolError } from "./http-tool";
 import { isDate } from "./agent-loop";
 import { grade, readExpectation, wasDenied, type Expectation } from "./expectations";
-import type { ModelUsage } from "./model";
+import { openModel, type ModelUsage } from "./model";
 import { authorizeSkillActor } from "./skill-policy";
 import { activeSkills, runWorkspaceAgent, type SkillReference } from "./workspace-agent";
 
@@ -58,18 +58,23 @@ function references(root: string, workspace: string): SkillReference[] {
 }
 
 function usageTotals(calls: (ModelUsage | null)[], rates?: Rate) {
-  const totals = calls.reduce<{ recorded: number; inputTokens: number; outputTokens: number }>((sum, usage) => ({
-    recorded: sum.recorded + Number(usage !== null),
-    inputTokens: sum.inputTokens + (usage?.inputTokens ?? 0),
-    outputTokens: sum.outputTokens + (usage?.outputTokens ?? 0),
-  }), { recorded: 0, inputTokens: 0, outputTokens: 0 });
+  const totals = calls.reduce<{ recorded: number; inputTokens: number; outputTokens: number; priced: number; costUsd: number }>(
+    (sum, usage) => ({
+      recorded: sum.recorded + Number(usage !== null),
+      inputTokens: sum.inputTokens + (usage?.inputTokens ?? 0),
+      outputTokens: sum.outputTokens + (usage?.outputTokens ?? 0),
+      priced: sum.priced + Number(usage?.costUsd !== undefined),
+      costUsd: sum.costUsd + (usage?.costUsd ?? 0),
+    }), { recorded: 0, inputTokens: 0, outputTokens: 0, priced: 0, costUsd: 0 });
   const allRecorded = totals.recorded === calls.length;
+  // Without configured rates, use the cost the provider reported (Claude Code does) when every call has one.
+  const reported = !rates && calls.length > 0 && totals.priced === calls.length ? totals.costUsd : null;
   return {
     requests: calls.length,
     unreportedRequests: calls.length - totals.recorded,
     inputTokens: allRecorded ? totals.inputTokens : null,
     outputTokens: allRecorded ? totals.outputTokens : null,
-    estimatedCostUsd: allRecorded && rates ? (totals.inputTokens * rates.input + totals.outputTokens * rates.output) / 1_000_000 : null,
+    estimatedCostUsd: allRecorded && rates ? (totals.inputTokens * rates.input + totals.outputTokens * rates.output) / 1_000_000 : reported,
   };
 }
 
@@ -78,14 +83,11 @@ export async function evaluateWorkspaceLearning(config: EvaluationConfiguration)
   if (!argumentPattern.test(workspace) || !argumentPattern.test(controlWorkspace) || workspace === controlWorkspace
     || !Number.isInteger(config.repetitions) || config.repetitions < 1 || config.repetitions > 5
     || (rates && (!Number.isFinite(rates.input) || rates.input < 0 || !Number.isFinite(rates.output) || rates.output < 0))
-    || (config.maxUsd !== undefined && (!rates || !Number.isFinite(config.maxUsd) || config.maxUsd <= 0))) {
+    || (config.maxUsd !== undefined && (!Number.isFinite(config.maxUsd) || config.maxUsd <= 0))) {
     throw new ToolError("invalid_evaluation_configuration",
-      "Specify distinct workspaces, one to five repetitions, finite nonnegative rates, and a positive budget only with rates.");
+      "Specify distinct workspaces, one to five repetitions, finite nonnegative rates, and a positive budget.");
   }
-  const model = Bun.env.MIVU_MODEL;
-  if (!model?.trim() || !Bun.env.MIVU_MODEL_BASE_URL) {
-    throw new ToolError("missing_model_configuration", "Set MIVU_MODEL_BASE_URL and MIVU_MODEL.");
-  }
+  const model = openModel().model;
   const { cases, digest } = await loadCases(config.file);
   const primaryToken = Bun.env.MIVU_SKILLS_TOKEN;
   const controlToken = Bun.env.MIVU_EVAL_CONTROL_TOKEN;

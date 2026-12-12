@@ -1,5 +1,5 @@
 import { isRecord, ToolError, type openHttpToolSession } from "./http-tool";
-import type { openModel } from "./model";
+import type { Model } from "./model";
 
 export type ToolDefinition = Awaited<ReturnType<typeof openHttpToolSession>>["definitions"][number];
 export type Dispatch = (name: string, args: ReadonlyMap<string, string>) => Promise<unknown>;
@@ -75,7 +75,7 @@ function toolContent(step: Step) {
  * Invalid requests never reach dispatch; they are returned to the model as failed steps.
  */
 export async function runAgentLoop(input: {
-  model: ReturnType<typeof openModel>;
+  model: Model;
   tools: ToolDefinition[];
   dispatch: Dispatch;
   messages: unknown[];

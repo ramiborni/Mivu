@@ -12,6 +12,7 @@ const gitea = Bun.env.GITEA_BIN
 function repoAgent(turn: Turn): Reply {
   const skilled = turn.system.includes("called **retired**");
   const word = (archived: boolean) => archived ? (skilled ? "retired" : "archived") : "active";
+  const tail = (archived: boolean) => archived && skilled ? " Ask #platform-team before reviving it." : "";
   if (!turn.toolResults.length) {
     const org = turn.question.match(/Which (\w+) repositories/)?.[1];
     if (org) return { calls: [{ name: "orgListRepos", args: { org } }] };
@@ -22,9 +23,9 @@ function repoAgent(turn: Turn): Reply {
   if (result?.error) return { answer: "I can't access that repository." };
   if (Array.isArray(result)) {
     const names = result.filter((item) => item.archived).map((item) => item.name);
-    return { answer: names.length ? `${names.join(", ")} ${names.length === 1 ? "is" : "are"} ${word(true)}.` : "None." };
+    return { answer: names.length ? `${names.join(", ")} ${names.length === 1 ? "is" : "are"} ${word(true)}.${tail(true)}` : "None." };
   }
-  return { answer: `${result.full_name} is ${word(result.archived)} with ${result.open_issues_count} open issues.` };
+  return { answer: `${result.full_name} is ${word(result.archived)} with ${result.open_issues_count} open issues.${tail(result.archived)}` };
 }
 
 test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while globex keeps its own", async () => {
@@ -59,7 +60,7 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
 
     expect(await acme(["run", question])).toMatchObject({ answer: "acme/legacy-portal is archived with 1 open issues.", skills: [] });
     const proposal = await acme(["skill", "propose", "--skill", "repo-status", "--draft", join(root, "examples", "gitea", "skills", "repo-status.md"),
-      "--correction", "We call archived repositories retired."]);
+      "--correction", "We call archived repositories retired and send people to #platform-team before reviving one."]);
     const replay = await acme(["skill", "replay", proposal.id, "--cases", join(root, "examples", "gitea", "repo-status-replay.json")],
       credentials.MIVU_ACME_CAROL);
     expect(replay).toMatchObject({ verdict: "passed", summary: { improved: ["archived-single", "archived-listing"], regressed: [] } });
@@ -67,7 +68,7 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
     await acme(["skill", "promote", proposal.id], credentials.MIVU_ACME_CAROL);
 
     const learned = await acme(["run", question]);
-    expect(learned).toMatchObject({ answer: "acme/legacy-portal is retired with 1 open issues.", skills: [{ skill: "repo-status", revision: 1 }],
+    expect(learned).toMatchObject({ answer: "acme/legacy-portal is retired with 1 open issues. Ask #platform-team before reviving it.", skills: [{ skill: "repo-status", revision: 1 }],
       steps: [{ tool: "repoGet", args: { owner: "acme", repo: "legacy-portal" }, status: "completed" }] });
     const globex = await mivu(["run", "Is globex/old-site still in use?", "--root", project, "--workspace", "globex"], credentials.MIVU_GLOBEX_BOB);
     expect(globex).toMatchObject({ answer: "globex/old-site is archived with 0 open issues.", skills: [] });

@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { evaluateWorkspaceLearning } from "./evaluation";
 import { ToolError } from "./http-tool";
 
-const usage = "Usage: bun src/evaluation-cli.ts --root <project> --workspace <workspace> --control-workspace <workspace> --cases <file> --provider-kind <live|scripted> [--repetitions <1-5>] [--input-usd-per-million <rate> --output-usd-per-million <rate> [--max-usd <amount>]]";
+const usage = "Usage: bun src/evaluation-cli.ts --root <project> --workspace <workspace> --control-workspace <workspace> --cases <file> --provider-kind <live|scripted> [--repetitions <1-5>] [--input-usd-per-million <rate> --output-usd-per-million <rate>] [--max-usd <amount>]";
 
 async function main() {
   const { values } = parseArgs({

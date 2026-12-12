@@ -86,7 +86,7 @@ await Bun.write(config, [
   "APP_NAME = Mivu Gitea demo", "RUN_MODE = prod",
   "[database]", "DB_TYPE = sqlite3", "PATH = " + unix(join(hostDir, "gitea.db")), "SQLITE_JOURNAL_MODE = WAL",
   "[server]", "HTTP_ADDR = 127.0.0.1", "HTTP_PORT = " + port, "ROOT_URL = " + base + "/",
-  "APP_DATA_PATH = " + unix(join(hostDir, "data")), "OFFLINE_MODE = true", "DISABLE_SSH = true",
+  "APP_DATA_PATH = " + unix(join(hostDir, "data")), "OFFLINE_MODE = true", "DISABLE_SSH = true", "SSH_USER = git",
   "[repository]", "ROOT = " + unix(join(hostDir, "repositories")),
   "[security]", "INSTALL_LOCK = true", "SECRET_KEY = " + randomBytes(32).toString("hex"),
   "[service]", "DISABLE_REGISTRATION = true",
@@ -107,12 +107,18 @@ const stop = async () => {
 };
 
 async function api(method: string, path: string, auth?: string, body?: object) {
-  const response = await fetch(base + "/api/v1" + path, {
-    method,
-    headers: { ...(auth ? { Authorization: auth } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(10_000),
-  });
+  let response: Response;
+  try {
+    response = await fetch(base + "/api/v1" + path, {
+      method,
+      headers: { ...(auth ? { Authorization: auth } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      // Creating an initialized repository runs git and can be slow on a busy machine.
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (error) {
+    throw new Error(`${method} ${path} failed: ${error instanceof Error ? error.message : error}`);
+  }
   if (!response.ok) throw new Error(`${method} ${path} returned HTTP ${response.status}: ${await response.text()}`);
   return response.status === 204 ? null : response.json();
 }
