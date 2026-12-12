@@ -96,12 +96,21 @@ function readDecision(value: unknown, sequence: number) {
   };
 }
 
-async function run(command: string[], input: string, cwd: string) {
+/** Keeps a provider's own failure reason short and printable. */
+function readable(reason: unknown) {
+  if (typeof reason !== "string") return undefined;
+  const text = reason.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return text ? text.slice(0, 300) : undefined;
+}
+
+async function run(command: string[], input: string, cwd: string, reason: (stdout: string) => string | undefined) {
   const child = Bun.spawn(command, { cwd, env: childEnvironment(), stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => child.kill(), 180_000);
   try {
     const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    if (code !== 0) throw new ToolError("model_error", "The CLI model exited unsuccessfully (code " + code + ").");
+    if (code !== 0) {
+      throw new ToolError("model_error", reason(stdout) ?? "The CLI model exited unsuccessfully (code " + code + ").");
+    }
     return stdout;
   } catch (error) {
     if (error instanceof ToolError) throw error;
@@ -109,6 +118,26 @@ async function run(command: string[], input: string, cwd: string) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function claudeFailure(stdout: string) {
+  try {
+    const result = JSON.parse(stdout);
+    return isRecord(result) && result.is_error === true ? readable(result.result) : undefined;
+  } catch { return undefined; }
+}
+
+/** The last error `codex exec --json` reported, from a turn.failed or error event. */
+function codexFailure(stdout: string) {
+  let found: string | undefined;
+  for (const line of stdout.split("\n")) {
+    try {
+      const event = JSON.parse(line);
+      if (event?.type === "turn.failed" && isRecord(event.error)) found = readable(event.error.message) ?? found;
+      else if (event?.type === "error") found = readable(event.message) ?? found;
+    } catch { /* not an event line */ }
+  }
+  return found;
 }
 
 async function claudeCode(model: string | undefined, system: string, prompt: string, cwd: string) {
@@ -119,10 +148,12 @@ async function claudeCode(model: string | undefined, system: string, prompt: str
     Bun.env.MIVU_CLAUDE_EXECUTABLE ?? "claude", "-p", "--output-format", "json", "--tools", "",
     "--no-session-persistence", "--strict-mcp-config", "--system-prompt-file", systemFile,
     "--json-schema", JSON.stringify(decisionSchema), ...(model ? ["--model", model] : []),
-  ], prompt, cwd);
+  ], prompt, cwd, claudeFailure);
   let result: unknown;
   try { result = JSON.parse(stdout); } catch { throw new ToolError("invalid_model_response", "Claude Code returned invalid JSON."); }
-  if (!isRecord(result) || result.is_error === true) throw new ToolError("model_error", "Claude Code reported an error.");
+  if (!isRecord(result) || result.is_error === true) {
+    throw new ToolError("model_error", claudeFailure(stdout) ?? "Claude Code reported an error.");
+  }
   const usage = isRecord(result.usage) ? result.usage : {};
   const count = (key: string) => typeof usage[key] === "number" ? usage[key] as number : 0;
   return {
@@ -143,7 +174,7 @@ async function codex(model: string | undefined, system: string, prompt: string, 
     Bun.env.MIVU_CODEX_EXECUTABLE ?? "codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
     "--ignore-user-config", "-c", 'approval_policy="never"', "--json", "--output-schema", schema,
     "--output-last-message", output, ...(model ? ["--model", model] : []), "-",
-  ], system + "\n\n" + prompt, cwd);
+  ], system + "\n\n" + prompt, cwd, codexFailure);
   let usage: ModelUsage | null = null;
   for (const line of stdout.split("\n")) {
     try {

@@ -350,7 +350,7 @@ function RunTrace({ run }: { run: Trace }) {
       </div>
       <Steps steps={run.steps ?? []} />
       {run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
-        : <Failure code={run.error ?? "failed"} status={run.httpStatus} />}
+        : <Failure code={run.error ?? "failed"} status={run.httpStatus} message={run.message} />}
     </article>
   );
 }

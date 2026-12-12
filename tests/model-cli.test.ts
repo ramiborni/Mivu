@@ -74,3 +74,23 @@ test.each(["claude-code", "codex"] as const)("runs the agent loop through the %s
     Object.assign(Bun.env, saved);
   }
 }, 30_000);
+
+test.each(["claude-code", "codex"] as const)("reports why the %s CLI could not answer", async (provider) => {
+  const saved = { ...Bun.env };
+  Object.assign(Bun.env, {
+    MIVU_MODEL_PROVIDER: provider, MIVU_CLAUDE_EXECUTABLE: executable, MIVU_CODEX_EXECUTABLE: executable,
+    FAKE_CLI_FAIL: "You've hit your usage limit. Try again at 1:06 PM.",
+  });
+  try {
+    const outcome = await runAgentLoop({
+      model: openModel(), tools, workspace: "demo-a",
+      messages: agentMessages("What is the status of order ord-208?", { workspace: "demo-a" }),
+      dispatch: async () => { throw new Error("no tool call expected"); },
+    });
+    expect(outcome).toEqual({ status: "failed", error: "model_error", steps: [],
+      message: "You've hit your usage limit. Try again at 1:06 PM." });
+  } finally {
+    for (const key of Object.keys(Bun.env)) if (!(key in saved)) delete Bun.env[key];
+    Object.assign(Bun.env, saved);
+  }
+}, 30_000);

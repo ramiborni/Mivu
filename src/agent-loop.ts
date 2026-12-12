@@ -10,7 +10,7 @@ export type Step =
 
 export type LoopOutcome =
   | { status: "completed"; answer: string; steps: Step[] }
-  | { status: "failed"; error: string; httpStatus?: number; steps: Step[] };
+  | { status: "failed"; error: string; httpStatus?: number; message?: string; steps: Step[] };
 
 export const maxToolCalls = 5;
 const maxResultCharacters = 16_000;
@@ -88,7 +88,9 @@ export async function runAgentLoop(input: {
     return { status: "completed", answer, steps };
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
-    return { status: "failed", error: error.code, ...(error.status ? { httpStatus: error.status } : {}), steps };
+    // A model failure carries the provider's reason (a usage limit, a bad model name), which the user needs to act on.
+    return { status: "failed", error: error.code, ...(error.status ? { httpStatus: error.status } : {}),
+      ...(error.code.startsWith("model_") ? { message: error.message } : {}), steps };
   }
 }
 

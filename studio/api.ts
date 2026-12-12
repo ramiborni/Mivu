@@ -27,6 +27,8 @@ export type Trace = {
   steps?: Step[];
   error?: string;
   httpStatus?: number;
+  /** Why the model could not answer, as its provider reported it. */
+  message?: string;
 };
 
 export type Proposal = {
