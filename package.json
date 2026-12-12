@@ -13,6 +13,8 @@
     "@types/bun": "^1.4.5",
     "@types/react": "19",
     "@types/react-dom": "19",
+    "fast-png": "^8.0.0",
+    "gifenc": "^1.0.3",
     "typescript": "^7.0.2"
   },
   "dependencies": {
