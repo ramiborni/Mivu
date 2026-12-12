@@ -4,6 +4,10 @@ Mivu gives an existing application its own agents. Point it at your app's OpenAP
 
 > **Status: early.** v0.1 is in progress. Agents use read-only (GET) operations. Interfaces marked experimental may change. See the [roadmap](docs/ROADMAP.md).
 
+![Mivu Studio on the Gitea demo: acme asks whether acme/legacy-portal is still in use, the agent calls repoGet and says it is archived; a reviewer reads the repo-status skill beside its passed replay, approves and promotes it; the same question is now answered "Retired" with a pointer to #platform-team; globex, which has no skills, still says archived.](docs/media/studio-demo.gif)
+
+<sub>Recorded on the [Gitea quickstart](examples/gitea/README.md) with Claude Code; model waits are sped up. [How to regenerate it](docs/media/README.md).</sub>
+
 ## What it does
 
 - **Connects to the app you already have.** `mivu init` reads an OpenAPI 3 or Swagger 2 document and proposes tools with typed inputs. Nothing is registered until you approve it, and `--sync` shows what changes when the app's API does.
