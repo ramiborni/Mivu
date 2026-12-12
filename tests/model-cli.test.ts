@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentMessages, runAgentLoop } from "../src/agent-loop";
 import { openModel, type ModelUsage } from "../src/model";
+import { withEnv } from "./runtime-harness";
 
 let scratch: string;
 let executable: string;
@@ -27,13 +28,11 @@ const tools = [{ type: "function" as const, function: {
 
 test.each(["claude-code", "codex"] as const)("runs the agent loop through the %s CLI without exposing credentials", async (provider) => {
   const log = join(scratch, provider + ".log");
-  const saved = { ...Bun.env };
-  Object.assign(Bun.env, {
+  await withEnv({
     MIVU_MODEL_PROVIDER: provider, MIVU_MODEL: "small-model", FAKE_CLI_LOG: log,
     MIVU_CLAUDE_EXECUTABLE: executable, MIVU_CODEX_EXECUTABLE: executable,
     MIVU_ORDERS_TOKEN: "host-secret", GITEA_TOKEN_ALICE: "gitea-secret", MIVU_SKILLS_TOKEN: "workspace-secret",
-  });
-  try {
+  }, async () => {
     const usages: (ModelUsage | null)[] = [];
     const dispatched: string[] = [];
     const model = openModel((usage) => usages.push(usage));
@@ -69,19 +68,14 @@ test.each(["claude-code", "codex"] as const)("runs the agent loop through the %s
     }
     expect(calls[1].input).toContain("Result of call cli-1-0:");
     expect(calls[1].input).toContain('"status":"processing"');
-  } finally {
-    for (const key of Object.keys(Bun.env)) if (!(key in saved)) delete Bun.env[key];
-    Object.assign(Bun.env, saved);
-  }
+  });
 }, 30_000);
 
 test.each(["claude-code", "codex"] as const)("reports why the %s CLI could not answer", async (provider) => {
-  const saved = { ...Bun.env };
-  Object.assign(Bun.env, {
+  await withEnv({
     MIVU_MODEL_PROVIDER: provider, MIVU_CLAUDE_EXECUTABLE: executable, MIVU_CODEX_EXECUTABLE: executable,
     FAKE_CLI_FAIL: "You've hit your usage limit. Try again at 1:06 PM.",
-  });
-  try {
+  }, async () => {
     const outcome = await runAgentLoop({
       model: openModel(), tools, workspace: "demo-a",
       messages: agentMessages("What is the status of order ord-208?", { workspace: "demo-a" }),
@@ -89,8 +83,5 @@ test.each(["claude-code", "codex"] as const)("reports why the %s CLI could not a
     });
     expect(outcome).toEqual({ status: "failed", error: "model_error", steps: [],
       message: "You've hit your usage limit. Try again at 1:06 PM." });
-  } finally {
-    for (const key of Object.keys(Bun.env)) if (!(key in saved)) delete Bun.env[key];
-    Object.assign(Bun.env, saved);
-  }
+  });
 }, 30_000);
