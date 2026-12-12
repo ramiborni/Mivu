@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { environmentName, isBindingManifest, isRecord, routePattern, ToolError } from "./http-tool";
+import { environmentName, isBindingManifest, isRecord, routePattern, ToolError, type QueryParameter } from "./http-tool";
 
 export type Binding = {
   method: "GET";
   path: string;
   baseUrlEnv: string;
   bearerTokenEnv: string;
+  query?: QueryParameter[];
+  description?: string;
 };
 
 export type ContractSource = { path: string; sha256: string };

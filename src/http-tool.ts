@@ -3,6 +3,33 @@ import { join } from "node:path";
 export const routePattern = /^(?:\/(?:[A-Za-z0-9_-]+|\{[A-Za-z][A-Za-z0-9_]*\}))+$/;
 export const argumentPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const environmentName = /^[A-Z][A-Z0-9_]*$/i;
+export const queryNamePattern = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+
+export type QueryType = "string" | "integer" | "number" | "boolean";
+export type QueryParameter = { name: string; type: QueryType; required: boolean };
+
+const queryValuePatterns: Record<QueryType, RegExp> = {
+  string: /^[^\u0000-\u001f\u007f]{1,500}$/,
+  integer: /^-?\d{1,15}$/,
+  number: /^-?\d{1,15}(?:\.\d{1,15})?$/,
+  boolean: /^(?:true|false)$/,
+};
+
+function readQueryParameters(value: unknown, path: string): QueryParameter[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 30) return null;
+  const names = new Set(pathParameters(path));
+  const parameters: QueryParameter[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.name !== "string" || !queryNamePattern.test(entry.name) || names.has(entry.name)
+      || typeof entry.type !== "string" || !Object.hasOwn(queryValuePatterns, entry.type) || typeof entry.required !== "boolean") {
+      return null;
+    }
+    names.add(entry.name);
+    parameters.push({ name: entry.name, type: entry.type as QueryType, required: entry.required });
+  }
+  return parameters;
+}
 
 export function pathParameters(path: string): string[] {
   return [...new Set(Array.from(path.matchAll(/\{([^}]+)\}/g), (match) => match[1]))];
@@ -41,16 +68,21 @@ function readBinding(tools: Record<string, unknown>, name: string) {
   }
 
   const binding = tools[name];
+  const query = isRecord(binding) && typeof binding.path === "string" ? readQueryParameters(binding.query, binding.path) : null;
   if (
-    !isRecord(binding) ||
+    !isRecord(binding) || !query ||
     binding.method !== "GET" ||
     typeof binding.path !== "string" || !routePattern.test(binding.path) ||
     typeof binding.baseUrlEnv !== "string" || !environmentName.test(binding.baseUrlEnv) ||
-    typeof binding.bearerTokenEnv !== "string" || !environmentName.test(binding.bearerTokenEnv)
+    typeof binding.bearerTokenEnv !== "string" || !environmentName.test(binding.bearerTokenEnv) ||
+    (binding.description !== undefined && (typeof binding.description !== "string" || binding.description.length > 300))
   ) {
     throw new ToolError("invalid_binding", "Expected a GET binding with a path and environment variable references.");
   }
-  return { path: binding.path, baseUrlEnv: binding.baseUrlEnv, bearerTokenEnv: binding.bearerTokenEnv };
+  return {
+    path: binding.path, baseUrlEnv: binding.baseUrlEnv, bearerTokenEnv: binding.bearerTokenEnv, query,
+    description: binding.description as string | undefined,
+  };
 }
 
 export async function openHttpToolSession(root: string, tokenEnv?: string) {
@@ -60,15 +92,19 @@ export async function openHttpToolSession(root: string, tokenEnv?: string) {
       throw new ToolError("invalid_binding", "Tool names used by a model must contain 1–64 letters, digits, underscores, or hyphens.");
     }
     const binding = readBinding(tools, name);
-    const required = pathParameters(binding.path);
+    const path = pathParameters(binding.path);
     return {
       type: "function" as const,
       function: {
         name,
+        ...(binding.description ? { description: binding.description } : {}),
         parameters: {
           type: "object",
-          properties: Object.fromEntries(required.map((key) => [key, { type: "string", pattern: argumentPattern.source }])),
-          required,
+          properties: Object.fromEntries([
+            ...path.map((key) => [key, { type: "string", pattern: argumentPattern.source }]),
+            ...binding.query.map(({ name: key, type }) => [key, { type }]),
+          ]),
+          required: [...path, ...binding.query.filter((entry) => entry.required).map((entry) => entry.name)],
           additionalProperties: false,
         },
       },
@@ -93,10 +129,21 @@ async function dispatchHttpTool(binding: ReturnType<typeof readBinding>, args: R
       throw new ToolError("invalid_arguments", "A required path argument is missing or invalid.");
     }
   }
-  if (args.size !== parameters.length) {
+  const search = new URLSearchParams();
+  for (const { name, type, required } of binding.query) {
+    const value = args.get(name);
+    if (value === undefined) {
+      if (required) throw new ToolError("invalid_arguments", "A required query argument is missing.");
+      continue;
+    }
+    if (!queryValuePatterns[type].test(value)) throw new ToolError("invalid_arguments", "A query argument has an invalid value.");
+    search.set(name, value);
+  }
+  if ([...args.keys()].some((key) => !parameters.includes(key) && !binding.query.some((entry) => entry.name === key))) {
     throw new ToolError("invalid_arguments", "An argument is not declared in the binding.");
   }
-  const path = binding.path.replace(/\{([^}]+)\}/g, (_, name: string) => encodeURIComponent(args.get(name)!));
+  const path = binding.path.replace(/\{([^}]+)\}/g, (_, name: string) => encodeURIComponent(args.get(name)!))
+    + (search.size ? "?" + search.toString() : "");
 
   const baseUrl = Bun.env[binding.baseUrlEnv];
   const token = Bun.env[tokenEnv];

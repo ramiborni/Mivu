@@ -1,7 +1,10 @@
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { argumentPattern, environmentName, isRecord, pathParameters, routePattern, ToolError } from "./http-tool";
+import {
+  argumentPattern, environmentName, isRecord, pathParameters, queryNamePattern, routePattern, ToolError,
+  type QueryParameter, type QueryType,
+} from "./http-tool";
 import { changeApproval, digest, withRegistryLock, type ContractApproval } from "./binding-registry";
 
 const methods = ["get", "head", "options", "trace", "post", "put", "patch", "delete"] as const;
@@ -12,12 +15,18 @@ const swaggerPathParameterFields = new Set(["name", "in", "description", "requir
 export type Environment = { baseUrlEnv: string; bearerTokenEnv: string };
 export type BearerMapping = { operationId: string; scheme: string };
 type SwaggerAuthentication = { alternatives: string[][]; bearerChoices: string[]; mappedBearer?: string };
+type Property = { type: QueryType; pattern?: string; enum?: (string | number | boolean)[]; description?: string };
 type InputSchema = {
   type: "object";
-  properties: Record<string, { type: "string"; pattern: string }>;
+  properties: Record<string, Property>;
   required: string[];
   additionalProperties: false;
 };
+const queryTypes = new Set<QueryType>(["string", "integer", "number", "boolean"]);
+const swaggerQueryFields = new Set(["name", "in", "description", "required", "type", "format", "default", "enum",
+  "minimum", "maximum", "maxLength", "minLength"]);
+const schemaQueryFields = new Set(["type", "format", "default", "enum", "minimum", "maximum", "maxLength", "minLength",
+  "title", "description"]);
 export type Candidate = {
   operationId: string | null;
   method: string;
@@ -25,6 +34,8 @@ export type Candidate = {
   effect: "read" | "write";
   evidence: string;
   inputSchema: InputSchema | null;
+  query?: QueryParameter[];
+  description?: string;
   eligible: boolean;
   reason: string | null;
   authentication?: SwaggerAuthentication;
@@ -50,15 +61,42 @@ function resolveParameter(parameter: unknown, document: Record<string, unknown>,
   return Object.hasOwn(definitions, name) ? definitions[name] : null;
 }
 
+function shortText(value: unknown) {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, 300) : undefined;
+}
+
+/** Reads a query parameter. Returns null when its type is unsupported. */
+function readQuery(parameter: Record<string, unknown>, swagger: boolean): (QueryParameter & { property: Property }) | null {
+  const name = parameter.name as string;
+  const definition = swagger ? parameter : parameter.schema;
+  if (!isRecord(definition)) return null;
+  const allowed = swagger ? swaggerQueryFields : schemaQueryFields;
+  if (Object.keys(definition).some((key) => !allowed.has(key) && !key.startsWith("x-"))) return null;
+  if (!swagger && ((parameter.style !== undefined && parameter.style !== "form") || parameter.allowReserved === true)) return null;
+  const type = definition.type as QueryType;
+  if (!queryTypes.has(type)) return null;
+  const values = definition.enum;
+  if (values !== undefined && (!Array.isArray(values) || !values.length || values.length > 50
+    || values.some((item) => !["string", "number", "boolean"].includes(typeof item)))) return null;
+  const description = shortText(parameter.description ?? definition.description);
+  return {
+    name, type, required: parameter.required === true,
+    property: { type, ...(values ? { enum: values as Property["enum"] } : {}), ...(description ? { description } : {}) },
+  };
+}
+
 function readInputs(
   path: string,
   item: Record<string, unknown>,
   operation: Record<string, unknown>,
   document: Record<string, unknown>,
   swagger: boolean,
-): InputSchema | null {
+): { schema: InputSchema; query: QueryParameter[] } | null {
   if (!routePattern.test(path)) return null;
   const required = pathParameters(path);
+  // Operation-level parameters override path-item parameters with the same name and location.
   const parameters = new Map<string, Record<string, unknown>>();
   for (const list of [item.parameters, operation.parameters]) {
     if (list === undefined) continue;
@@ -66,14 +104,35 @@ function readInputs(
     const seen = new Set<string>();
     for (const entry of list) {
       const parameter = resolveParameter(entry, document, swagger);
-      if (!isRecord(parameter) || parameter.in !== "path" || typeof parameter.name !== "string"
-        || !required.includes(parameter.name) || seen.has(parameter.name)) return null;
-      parameters.set(parameter.name, parameter);
-      seen.add(parameter.name);
+      if (!isRecord(parameter) || typeof parameter.name !== "string" || typeof parameter.in !== "string") return null;
+      const key = parameter.in + ":" + parameter.name;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      parameters.set(key, parameter);
     }
   }
+  const query: QueryParameter[] = [];
+  const queryProperties: [string, Property][] = [];
+  for (const parameter of parameters.values()) {
+    const name = parameter.name as string;
+    if (parameter.in === "path") {
+      if (!required.includes(name)) return null;
+      continue;
+    }
+    if (parameter.in === "query") {
+      const accepted = queryNamePattern.test(name) && !required.includes(name) ? readQuery(parameter, swagger) : null;
+      if (accepted) {
+        const { property, ...entry } = accepted;
+        query.push(entry);
+        queryProperties.push([name, property]);
+        continue;
+      }
+    }
+    // Optional inputs Mivu cannot express are left out of the tool. A required one makes the operation ineligible.
+    if (parameter.required === true || parameter.in === "body" || parameter.in === "formData") return null;
+  }
   for (const name of required) {
-    const parameter = parameters.get(name);
+    const parameter = parameters.get("path:" + name);
     if (parameter?.required !== true) return null;
     if (swagger) {
       if (parameter.type !== "string" || (parameter.pattern !== undefined && parameter.pattern !== argumentPattern.source)
@@ -88,10 +147,16 @@ function readInputs(
       || (parameter.explode !== undefined && parameter.explode !== false)) return null;
   }
   return {
-    type: "object",
-    properties: Object.fromEntries(required.map((name) => [name, { type: "string", pattern: argumentPattern.source }])),
-    required,
-    additionalProperties: false,
+    schema: {
+      type: "object",
+      properties: Object.fromEntries([
+        ...required.map((name): [string, Property] => [name, { type: "string", pattern: argumentPattern.source }]),
+        ...queryProperties,
+      ]),
+      required: [...required, ...query.filter((entry) => entry.required).map((entry) => entry.name)],
+      additionalProperties: false,
+    },
+    query,
   };
 }
 
@@ -156,14 +221,16 @@ export function discover(document: unknown, mappings: ReadonlyMap<string, string
       const operationId = typeof operation.operationId === "string" && operationIdPattern.test(operation.operationId)
         ? operation.operationId : null;
       if (operationId) counts.set(operationId, (counts.get(operationId) ?? 0) + 1);
-      const inputSchema = sourcePath.startsWith("/") ? readInputs(path, item, operation, document, swagger) : null;
+      const inputs = sourcePath.startsWith("/") ? readInputs(path, item, operation, document, swagger) : null;
+      const inputSchema = inputs?.schema ?? null;
+      const description = shortText(operation.summary) ?? shortText(operation.description);
       const authentication = swagger ? swaggerAuthentication(operation, document) : undefined;
       const mapped = operationId ? mappings.get(operationId) : undefined;
       let reason: string | null = null;
       if (!operationId) reason = "Missing or invalid operationId.";
       else if (method !== "get") reason = "Only GET operations can be registered in this prototype.";
       else if (!inputSchema || Object.hasOwn(operation, "requestBody")) reason = swagger
-        ? "Unsupported or unresolved inputs. Use only supported required string path parameters."
+        ? "Unsupported or unresolved inputs. Use string path parameters and simple query parameters."
         : "Unsupported or unresolved input metadata.";
       else if (authentication) {
         if (mapped && authentication.bearerChoices.includes(mapped)) {
@@ -181,6 +248,8 @@ export function discover(document: unknown, mappings: ReadonlyMap<string, string
         effect: ["post", "put", "patch", "delete"].includes(method) ? "write" : "read",
         evidence: "#/paths/" + jsonPointer(sourcePath) + "/" + method,
         inputSchema,
+        ...(inputs?.query.length ? { query: inputs.query } : {}),
+        ...(description ? { description } : {}),
         eligible: reason === null,
         reason,
         ...(authentication && { authentication }),
@@ -258,30 +327,59 @@ export function describeApproval(
     : value));
   return {
     source: contract.source,
-    binding: { method: "GET", path: candidate.path, ...environment },
-    inputs: candidate.inputSchema?.required ?? [],
+    binding: {
+      method: "GET", path: candidate.path, ...environment,
+      ...(candidate.query?.length ? { query: candidate.query } : {}),
+      ...(candidate.description ? { description: candidate.description } : {}),
+    },
+    inputs: Object.keys(candidate.inputSchema?.properties ?? {}),
     auth: { fingerprint, schemes, mappedBearer },
   };
 }
 
-function buildProposal(contract: Awaited<ReturnType<typeof readContract>>, environment: Environment, bearerMapping?: BearerMapping) {
-  validateEnvironment(environment);
-  const candidates = discover(contract.document, bearerMapping && new Map([[bearerMapping.operationId, bearerMapping.scheme]]));
-  if (bearerMapping && !candidates.some((candidate) => candidate.operationId === bearerMapping.operationId
-    && candidate.eligible && candidate.authentication?.mappedBearer === bearerMapping.scheme)) {
-    throw new ToolError("invalid_auth_mapping", "Choose a standalone Authorization header scheme published for an eligible Swagger GET operation.");
+export function mappingTable(mappings: readonly BearerMapping[]) {
+  const table = new Map<string, string>();
+  for (const { operationId, scheme } of mappings) {
+    if (table.has(operationId)) throw new ToolError("invalid_auth_mapping", "Map each operation at most once.");
+    table.set(operationId, scheme);
   }
+  return table;
+}
+
+export function checkMappings(candidates: Candidate[], mappings: readonly BearerMapping[]) {
+  for (const mapping of mappings) {
+    if (!candidates.some((candidate) => candidate.operationId === mapping.operationId
+      && candidate.eligible && candidate.authentication?.mappedBearer === mapping.scheme)) {
+      throw new ToolError("invalid_auth_mapping",
+        "Choose a standalone Authorization header scheme published for an eligible Swagger GET operation (" + mapping.operationId + ").");
+    }
+  }
+}
+
+export function readMappings(value: unknown, error: () => ToolError): BearerMapping[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.length) throw error();
+  return value.map((mapping) => {
+    if (!isRecord(mapping) || typeof mapping.operationId !== "string" || typeof mapping.scheme !== "string") throw error();
+    return { operationId: mapping.operationId, scheme: mapping.scheme };
+  });
+}
+
+function buildProposal(contract: Awaited<ReturnType<typeof readContract>>, environment: Environment, bearerMappings: readonly BearerMapping[] = []) {
+  validateEnvironment(environment);
+  const candidates = discover(contract.document, mappingTable(bearerMappings));
+  checkMappings(candidates, bearerMappings);
   return {
     schemaVersion: 1,
     source: contract.source,
     environment,
-    ...(bearerMapping && { bearerMapping }),
+    ...(bearerMappings.length ? { bearerMappings: [...bearerMappings] } : {}),
     candidates,
   };
 }
 
-export async function createProposal(root: string, openapi: string, environment: Environment, bearerMapping?: BearerMapping) {
-  return buildProposal(await readContract(root, openapi), environment, bearerMapping);
+export async function createProposal(root: string, openapi: string, environment: Environment, bearerMappings: readonly BearerMapping[] = []) {
+  return buildProposal(await readContract(root, openapi), environment, bearerMappings);
 }
 
 async function readApprovedProposal(file: string) {
@@ -297,20 +395,14 @@ async function readApprovedProposal(file: string) {
     || typeof draft.environment.bearerTokenEnv !== "string") {
     throw new ToolError("invalid_proposal", "Expected a version 1 Mivu proposal.");
   }
-  const mapping = draft.bearerMapping;
-  let bearerMapping: BearerMapping | undefined;
-  if (mapping !== undefined) {
-    if (!isRecord(mapping) || typeof mapping.operationId !== "string" || typeof mapping.scheme !== "string") {
-      throw new ToolError("invalid_proposal", "Expected a bearer mapping with an operation ID and a security scheme.");
-    }
-    bearerMapping = { operationId: mapping.operationId, scheme: mapping.scheme };
-  }
+  const bearerMappings = readMappings(draft.bearerMappings,
+    () => new ToolError("invalid_proposal", "Expected bearer mappings with an operation ID and a security scheme."));
   return {
     draft,
     path: draft.source.path,
     digest: draft.source.sha256,
     environment: { baseUrlEnv: draft.environment.baseUrlEnv, bearerTokenEnv: draft.environment.bearerTokenEnv },
-    bearerMapping,
+    bearerMappings,
   };
 }
 
@@ -325,12 +417,12 @@ async function registerBinding(root: string, name: string, approval: ContractApp
 }
 
 export async function applyProposal(root: string, file: string, name: string) {
-  const { draft, path, digest, environment, bearerMapping } = await readApprovedProposal(file);
+  const { draft, path, digest, environment, bearerMappings } = await readApprovedProposal(file);
   const contract = await readContract(root, resolve(root, path));
   if (contract.source.sha256 !== digest) {
     throw new ToolError("stale_proposal", "The OpenAPI source changed. Generate and review a fresh proposal.");
   }
-  const current = buildProposal(contract, environment, bearerMapping);
+  const current = buildProposal(contract, environment, bearerMappings);
   // Inspection notes are advisory and never participate in the executable binding.
   const { inspection: _inspection, ...bindingProposal } = draft;
   if (!isDeepStrictEqual(bindingProposal, current)) {

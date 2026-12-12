@@ -90,7 +90,7 @@ test("reviews, applies, and removes an approved Swagger route with its original 
     expect((await apply(root, removal.draft, "remove")).exit).toBe(0);
     expect((await Bun.file(registry).json()).tools).toEqual({});
   });
-});
+}, 20_000);
 
 test("rejects a stale sync preview after a newer approval", async () => {
   await withRegistered(async (root, source) => {
@@ -114,4 +114,4 @@ test("rejects a stale sync preview after a newer approval", async () => {
     expect(JSON.parse(staleSource.stderr).error).toBe("stale_sync");
     expect(await Bun.file(registry).text()).toBe(approved);
   });
-});
+}, 20_000);

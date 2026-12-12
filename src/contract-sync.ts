@@ -4,14 +4,14 @@ import { isDeepStrictEqual } from "node:util";
 import { changeApproval, readRegistry, withRegistryLock, type ContractApproval } from "./binding-registry";
 import { isRecord, ToolError } from "./http-tool";
 import {
-  describeApproval, discover, parseJson, readContract, validateEnvironment,
+  checkMappings, describeApproval, discover, mappingTable, parseJson, readContract, readMappings, validateEnvironment,
   type BearerMapping, type Candidate, type Environment,
 } from "./init";
 
 export type SyncAction = "add" | "update" | "remove" | "adopt";
 type Registry = Awaited<ReturnType<typeof readRegistry>>;
 type Contract = Awaited<ReturnType<typeof readContract>>;
-type Difference = "route" | "inputs" | "auth";
+type Difference = "route" | "inputs" | "auth" | "description";
 type Change = {
   operationId: string;
   status: SyncAction | "unchanged" | "blocked" | "unmanaged";
@@ -24,8 +24,10 @@ type Change = {
 function matchingChanges(previous: ContractApproval, after: ContractApproval): Difference[] {
   const changes: Difference[] = [];
   if (previous.binding.path !== after.binding.path) changes.push("route");
-  if (!isDeepStrictEqual(previous.inputs, after.inputs)) changes.push("inputs");
+  if (!isDeepStrictEqual(previous.inputs, after.inputs)
+    || !isDeepStrictEqual(previous.binding.query ?? [], after.binding.query ?? [])) changes.push("inputs");
   if (!isDeepStrictEqual(previous.auth, after.auth)) changes.push("auth");
+  if (previous.binding.description !== after.binding.description) changes.push("description");
   return changes;
 }
 
@@ -35,7 +37,7 @@ function keepEnvironment(previous: ContractApproval | null, defaults: Environmen
   return { baseUrlEnv, bearerTokenEnv };
 }
 
-function buildPreview(contract: Contract, registry: Registry, environment: Environment, bearerMapping?: BearerMapping) {
+function buildPreview(contract: Contract, registry: Registry, environment: Environment, bearerMappings: readonly BearerMapping[] = []) {
   validateEnvironment(environment);
   const { tools, contractSync } = registry.manifest;
   const localApprovals = new Map(Object.entries(contractSync?.approvals ?? {})
@@ -55,15 +57,12 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
       needsMapping.add(candidate.operationId);
     }
   }
-  if (bearerMapping) {
-    mappings.set(bearerMapping.operationId, bearerMapping.scheme);
-    needsMapping.delete(bearerMapping.operationId);
+  for (const [operationId, scheme] of mappingTable(bearerMappings)) {
+    mappings.set(operationId, scheme);
+    needsMapping.delete(operationId);
   }
   const candidates = mappings.size ? discover(contract.document, mappings) : base;
-  if (bearerMapping && !candidates.some((candidate) => candidate.operationId === bearerMapping.operationId
-    && candidate.eligible && candidate.authentication?.mappedBearer === bearerMapping.scheme)) {
-    throw new ToolError("invalid_auth_mapping", "Choose a standalone Authorization header scheme published for an eligible Swagger GET operation.");
-  }
+  checkMappings(candidates, bearerMappings);
   const proposed = new Map<string, Candidate>();
   for (const candidate of candidates) {
     if (candidate.operationId) proposed.set(candidate.operationId, candidate);
@@ -113,15 +112,15 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
     source: contract.source,
     registryDigest: registry.digest,
     environment,
-    ...(bearerMapping && { bearerMapping }),
+    ...(bearerMappings.length ? { bearerMappings: [...bearerMappings] } : {}),
     changes,
     omittedIneligible: omitted,
   };
 }
 
-export async function previewSync(root: string, openapi: string, environment: Environment, bearerMapping?: BearerMapping) {
+export async function previewSync(root: string, openapi: string, environment: Environment, bearerMappings: readonly BearerMapping[] = []) {
   const [contract, registry] = await Promise.all([readContract(root, openapi), readRegistry(root)]);
-  return buildPreview(contract, registry, environment, bearerMapping);
+  return buildPreview(contract, registry, environment, bearerMappings);
 }
 
 async function readPreview(file: string) {
@@ -138,26 +137,20 @@ async function readPreview(file: string) {
     || typeof draft.environment.bearerTokenEnv !== "string") {
     throw new ToolError("invalid_sync", "Expected a version 1 contract sync preview.");
   }
-  const mapping = draft.bearerMapping;
-  let bearerMapping: BearerMapping | undefined;
-  if (mapping !== undefined) {
-    if (!isRecord(mapping) || typeof mapping.operationId !== "string" || typeof mapping.scheme !== "string") {
-      throw new ToolError("invalid_sync", "Expected a bearer mapping with an operation ID and a security scheme.");
-    }
-    bearerMapping = { operationId: mapping.operationId, scheme: mapping.scheme };
-  }
+  const bearerMappings = readMappings(draft.bearerMappings,
+    () => new ToolError("invalid_sync", "Expected bearer mappings with an operation ID and a security scheme."));
   return {
     draft,
     path: draft.source.path,
     digest: draft.source.sha256,
     registryDigest: draft.registryDigest,
     environment: { baseUrlEnv: draft.environment.baseUrlEnv, bearerTokenEnv: draft.environment.bearerTokenEnv },
-    bearerMapping,
+    bearerMappings,
   };
 }
 
 export async function applySync(root: string, file: string, name: string, action: SyncAction) {
-  const { draft, path, digest, registryDigest, environment, bearerMapping } = await readPreview(file);
+  const { draft, path, digest, registryDigest, environment, bearerMappings } = await readPreview(file);
   return withRegistryLock(root, async (registry) => {
     if (registry.digest !== registryDigest) {
       throw new ToolError("stale_sync", "The bindings registry changed. Generate and review a fresh sync preview.");
@@ -166,7 +159,7 @@ export async function applySync(root: string, file: string, name: string, action
     if (contract.source.sha256 !== digest) {
       throw new ToolError("stale_sync", "The API contract changed. Generate and review a fresh sync preview.");
     }
-    const current = buildPreview(contract, registry, environment, bearerMapping);
+    const current = buildPreview(contract, registry, environment, bearerMappings);
     if (!isDeepStrictEqual(draft, current)) {
       throw new ToolError("invalid_sync", "The saved preview differs from current discovery output. Generate a fresh preview.");
     }

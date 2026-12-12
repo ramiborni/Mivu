@@ -230,7 +230,7 @@ test("registers the selected read and preserves the host's actual authorization"
     expect(manifest.schemaVersion).toBe(1);
     expect(manifest.tools).toEqual({
       getOrderStatus: {
-        method: "GET", path: operationPath,
+        method: "GET", path: operationPath, description: "Get an order's current status",
         baseUrlEnv: "MIVU_ORDERS_BASE_URL", bearerTokenEnv: "MIVU_ORDERS_TOKEN",
       },
     });
@@ -463,7 +463,7 @@ const orderStatusCall = { name: "getOrderStatus", args: { workspaceId: "demo-a",
 
 test.each([
   [{ ...orderStatusCall, name: "invented" }, "tool_not_found"],
-  [{ ...orderStatusCall, args: '{"workspaceId":"demo-a","orderId":7}' }, "invalid_arguments"],
+  [{ ...orderStatusCall, args: '{"workspaceId":"demo-a","orderId":{"id":7}}' }, "invalid_arguments"],
   [{ ...orderStatusCall, args: "not json" }, "invalid_arguments"],
 ] as const)("returns unsupported model requests to the model without host dispatch (%#)", async (call, error) => {
   let dispatched = 0;

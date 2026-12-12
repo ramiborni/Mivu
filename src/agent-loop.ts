@@ -55,8 +55,9 @@ function readArguments(text: string) {
 function stringArguments(values: Record<string, unknown>) {
   const args = new Map<string, string>();
   for (const [name, value] of Object.entries(values)) {
-    if (typeof value !== "string") return null;
-    args.set(name, value);
+    if (typeof value === "string") args.set(name, value);
+    else if ((typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean") args.set(name, String(value));
+    else return null;
   }
   return args;
 }

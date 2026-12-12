@@ -11,7 +11,7 @@ import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
-const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>] [--json] | --apply <proposal> --allow <operationId> | --sync <file> [--map-bearer <operationId>=<scheme>] [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
+const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>";
 const automationUsage = "Usage: mivu automation <propose|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace>";
@@ -24,23 +24,25 @@ async function init(args: string[]) {
       openapi: { type: "string" },
       json: { type: "boolean" },
       apply: { type: "string" },
-      allow: { type: "string" },
+      allow: { type: "string", multiple: true },
       inspect: { type: "string" },
       "inspection-file": { type: "string" },
       "base-url-env": { type: "string" },
       "bearer-token-env": { type: "string" },
-      "map-bearer": { type: "string" },
+      "map-bearer": { type: "string", multiple: true },
       sync: { type: "string" },
       "apply-sync": { type: "string" },
       action: { type: "string" },
     },
   });
   if (!values.root) throw new ToolError("invalid_command", initUsage);
-  const mapping = values["map-bearer"]?.split("=");
-  if (mapping && (mapping.length !== 2 || !mapping[0] || !mapping[1])) {
-    throw new ToolError("invalid_command", initUsage);
-  }
-  const bearerMapping = mapping && { operationId: mapping[0], scheme: mapping[1] };
+  const bearerMappings = (values["map-bearer"] ?? []).map((entry) => {
+    const mapping = entry.split("=");
+    if (mapping.length !== 2 || !mapping[0] || !mapping[1]) throw new ToolError("invalid_command", initUsage);
+    return { operationId: mapping[0], scheme: mapping[1] };
+  });
+  const mapping = bearerMappings.length > 0;
+  const allow = values.allow ?? [];
   const environment = {
     baseUrlEnv: values["base-url-env"] ?? "MIVU_HOST_URL",
     bearerTokenEnv: values["bearer-token-env"] ?? "MIVU_HOST_TOKEN",
@@ -48,19 +50,19 @@ async function init(args: string[]) {
 
   if (values["apply-sync"]) {
     const action = values.action as SyncAction | undefined;
-    if (!values.allow || !action || !syncActions.includes(action) || values.sync || values.openapi || values.apply
+    if (allow.length !== 1 || !action || !syncActions.includes(action) || values.sync || values.openapi || values.apply
       || values.inspect || values["inspection-file"] || values["base-url-env"] || values["bearer-token-env"] || mapping) {
       throw new ToolError("invalid_command", initUsage);
     }
-    console.log(JSON.stringify(await applySync(values.root, values["apply-sync"], values.allow, action)));
+    console.log(JSON.stringify(await applySync(values.root, values["apply-sync"], allow[0], action)));
     return;
   }
   if (values.action !== undefined) throw new ToolError("invalid_command", initUsage);
   if (values.sync) {
-    if (values.openapi || values.apply || values.allow || values.inspect || values["inspection-file"]) {
+    if (values.openapi || values.apply || allow.length || values.inspect || values["inspection-file"]) {
       throw new ToolError("invalid_command", initUsage);
     }
-    const preview = await previewSync(values.root, values.sync, environment, bearerMapping);
+    const preview = await previewSync(values.root, values.sync, environment, bearerMappings);
     if (values.json) {
       console.log(JSON.stringify(preview, null, 2));
       return;
@@ -78,17 +80,18 @@ async function init(args: string[]) {
   }
 
   if (values.apply) {
-    if (!values.allow || values.openapi || values.inspect || values["inspection-file"]
-      || values["base-url-env"] || values["bearer-token-env"] || values["map-bearer"] !== undefined) {
+    if (!allow.length || new Set(allow).size !== allow.length || values.openapi || values.inspect || values["inspection-file"]
+      || values["base-url-env"] || values["bearer-token-env"] || mapping) {
       throw new ToolError("invalid_command", initUsage);
     }
-    console.log(JSON.stringify(await applyProposal(values.root, values.apply, values.allow)));
+    // Each selected operation is registered on its own; a failure stops before later selections.
+    for (const name of allow) console.log(JSON.stringify(await applyProposal(values.root, values.apply, name)));
     return;
   }
-  if (!values.openapi || values.allow || (values.inspect !== undefined && values.inspect !== "codex")
+  if (!values.openapi || allow.length || (values.inspect !== undefined && values.inspect !== "codex")
     || (values.inspect && values["inspection-file"])) throw new ToolError("invalid_command", initUsage);
 
-  const proposal = await createProposal(values.root, values.openapi, environment, bearerMapping);
+  const proposal = await createProposal(values.root, values.openapi, environment, bearerMappings);
   const source = values.inspect === "codex" ? { analyzer: "codex" as const }
     : values["inspection-file"] ? { analyzer: "file" as const, path: values["inspection-file"] } : undefined;
   const inspection = source && await inspectProposal(values.root, proposal.candidates, source, [
@@ -118,7 +121,7 @@ async function init(args: string[]) {
     for (const item of inspection.unresolved) console.log(`- Review ${item.operationId}: ${item.question}`);
     if (inspection.discarded) console.log(`Discarded suggestions: ${inspection.discarded}`);
   }
-  console.log("Use --json to save the proposal, then --apply <proposal> --allow <operationId> to register a tool.");
+  console.log("Use --json to save the proposal, then --apply <proposal> --allow <operationId> (repeatable) to register tools.");
 }
 
 async function main(argv: string[]) {
