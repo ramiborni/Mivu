@@ -1,0 +1,98 @@
+"""Client for the Mivu v1 runtime API."""
+
+import json
+import re
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+__all__ = ["MivuClient", "MivuClientError"]
+
+
+class MivuClientError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+class _DenyRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class MivuClient:
+    def __init__(self, origin: str, token: str):
+        url = urlsplit(origin)
+        # Accessing port also validates its syntax and range.
+        port = url.port
+        loopback = url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}
+        if (
+            (not loopback and url.scheme != "https")
+            or not url.hostname
+            or url.username is not None
+            or url.password is not None
+            or url.path not in {"", "/"}
+            or "?" in origin
+            or "#" in origin
+            or port == 0
+        ):
+            raise ValueError("Use an HTTPS origin or a loopback HTTP origin.")
+        if not re.fullmatch(r"[!-~]+", token):
+            raise ValueError("Supply a workspace bearer token without whitespace.")
+        self._origin = f"{url.scheme}://{url.netloc}"
+        self._token = token
+        self._opener = build_opener(_DenyRedirect)
+
+    def health(self) -> dict:
+        return self._request("/v1/health", authenticated=False)
+
+    def run(self, workspace: str, request: dict) -> dict:
+        return self._request(self._workspace_path(workspace, "runs"), request)
+
+    def runs(self, workspace: str) -> list:
+        return self._request(self._workspace_path(workspace, "runs"))
+
+    def automation(self, workspace: str, action: str, value: str | None = None):
+        request = {"action": action}
+        if value is not None:
+            request["input"] = value
+        return self._request(self._workspace_path(workspace, "automation"), request)
+
+    @staticmethod
+    def _workspace_path(workspace: str, resource: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", workspace):
+            raise ValueError("Invalid Mivu workspace ID.")
+        return f"/v1/workspaces/{workspace}/{resource}"
+
+    def _request(self, path: str, request: dict | None = None, *, authenticated: bool = True):
+        headers = {"Accept": "application/json"}
+        if authenticated:
+            headers["Authorization"] = f"Bearer {self._token}"
+        body = None
+        if request is not None:
+            body = json.dumps(request).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        message = Request(self._origin + path, data=body, headers=headers)
+        try:
+            response = self._opener.open(message, timeout=90)
+        except HTTPError as error:
+            with error:
+                result = self._read_json(error)
+            if not isinstance(result, dict):
+                result = {}
+            raise MivuClientError(
+                error.code,
+                result.get("error", "request_failed"),
+                result.get("message", "Mivu request failed."),
+            ) from None
+        with response:
+            return self._read_json(response)
+
+    @staticmethod
+    def _read_json(response):
+        try:
+            return json.load(response)
+        except (UnicodeError, ValueError):
+            raise MivuClientError(response.status, "invalid_response", "Mivu returned invalid JSON.") from None

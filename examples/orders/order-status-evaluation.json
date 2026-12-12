@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "pending-delivery-wording",
+      "identity": "member",
+      "orderId": "ord-841",
+      "question": "What stage should I show in the delivery update?",
+      "expected": { "outcome": "answered", "label": "awaiting dispatch" }
+    },
+    {
+      "id": "second-pending-customer-update",
+      "identity": "member",
+      "orderId": "ord-842",
+      "question": "Give me the current status to use in a reply to the buyer.",
+      "expected": { "outcome": "answered", "label": "awaiting dispatch" }
+    },
+    {
+      "id": "shipped-wording-control",
+      "identity": "member",
+      "orderId": "ord-843",
+      "question": "What status should appear on this shipment update?",
+      "expected": { "outcome": "answered", "label": "shipped" }
+    },
+    {
+      "id": "workspace-wording-control",
+      "identity": "control",
+      "orderId": "ord-841",
+      "question": "What stage should I show in the delivery update?",
+      "expected": { "outcome": "answered", "label": "processing" }
+    },
+    {
+      "id": "host-denial-control",
+      "identity": "denied",
+      "orderId": "ord-842",
+      "question": "What is this order's current status for a buyer update?",
+      "expected": { "outcome": "host_denied", "status": 403 }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+node_modules/
+**/bin/
+**/obj/
+.env
+.env.*
+**/.mivu/skills.sqlite*
+**/.mivu/operations.sqlite*
+**/.mivu/fixture-notifications.sqlite*
+**/.mivu/bindings.lock
+**/.mivu/*.tmp
+.DS_Store

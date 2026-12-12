@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "tools": {
+    "getOrderStatus": {
+      "method": "GET",
+      "path": "/workspaces/{workspaceId}/orders/{orderId}",
+      "baseUrlEnv": "MIVU_ORDERS_BASE_URL",
+      "bearerTokenEnv": "MIVU_ORDERS_TOKEN"
+    }
+  }
+}

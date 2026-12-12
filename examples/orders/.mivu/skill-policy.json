@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "workspaces": {
+    "demo-a": [
+      { "id": "operator-a", "role": "contributor", "tokenEnv": "MIVU_DEMO_A_CONTRIBUTOR", "hostTokenEnv": "MIVU_FIXTURE_READER_A_TOKEN" },
+      { "id": "reviewer-a", "role": "reviewer", "tokenEnv": "MIVU_DEMO_A_REVIEWER", "hostTokenEnv": "MIVU_FIXTURE_READER_A_TOKEN" }
+    ],
+    "demo-b": [
+      { "id": "reviewer-b", "role": "reviewer", "tokenEnv": "MIVU_DEMO_B_REVIEWER", "hostTokenEnv": "MIVU_FIXTURE_READER_B_TOKEN" }
+    ]
+  }
+}

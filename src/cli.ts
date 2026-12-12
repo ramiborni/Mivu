@@ -1,0 +1,217 @@
+import { parseArgs } from "node:util";
+import { callHttpTool, ToolError } from "./http-tool";
+import { applyProposal, createProposal } from "./init";
+import { applySync, previewSync, type SyncAction } from "./contract-sync";
+import { inspectProposal } from "./inspect";
+import { runAgent } from "./agent";
+import { skillCommand, skillUsage } from "./skill-cli";
+import { authorizeSkillActor } from "./skill-policy";
+import { runWorkspaceAgent } from "./workspace-agent";
+import { automationAction, type AutomationAction } from "./automation";
+import { startStudio } from "./studio";
+
+const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
+const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>] [--json] | --apply <proposal> --allow <operationId> | --sync <file> [--map-bearer <operationId>=<scheme>] [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
+const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
+const runUsage = "Usage: mivu run --root <project> <question>";
+const automationUsage = "Usage: mivu automation <propose|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace>";
+
+async function init(args: string[]) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      root: { type: "string" },
+      openapi: { type: "string" },
+      json: { type: "boolean" },
+      apply: { type: "string" },
+      allow: { type: "string" },
+      inspect: { type: "string" },
+      "inspection-file": { type: "string" },
+      "base-url-env": { type: "string" },
+      "bearer-token-env": { type: "string" },
+      "map-bearer": { type: "string" },
+      sync: { type: "string" },
+      "apply-sync": { type: "string" },
+      action: { type: "string" },
+    },
+  });
+  if (!values.root) throw new ToolError("invalid_command", initUsage);
+  const mapping = values["map-bearer"]?.split("=");
+  if (mapping && (mapping.length !== 2 || !mapping[0] || !mapping[1])) {
+    throw new ToolError("invalid_command", initUsage);
+  }
+  const bearerMapping = mapping && { operationId: mapping[0], scheme: mapping[1] };
+  const environment = {
+    baseUrlEnv: values["base-url-env"] ?? "MIVU_HOST_URL",
+    bearerTokenEnv: values["bearer-token-env"] ?? "MIVU_HOST_TOKEN",
+  };
+
+  if (values["apply-sync"]) {
+    const action = values.action as SyncAction | undefined;
+    if (!values.allow || !action || !syncActions.includes(action) || values.sync || values.openapi || values.apply
+      || values.inspect || values["inspection-file"] || values["base-url-env"] || values["bearer-token-env"] || mapping) {
+      throw new ToolError("invalid_command", initUsage);
+    }
+    console.log(JSON.stringify(await applySync(values.root, values["apply-sync"], values.allow, action)));
+    return;
+  }
+  if (values.action !== undefined) throw new ToolError("invalid_command", initUsage);
+  if (values.sync) {
+    if (values.openapi || values.apply || values.allow || values.inspect || values["inspection-file"]) {
+      throw new ToolError("invalid_command", initUsage);
+    }
+    const preview = await previewSync(values.root, values.sync, environment, bearerMapping);
+    if (values.json) {
+      console.log(JSON.stringify(preview, null, 2));
+      return;
+    }
+    console.log(`Contract sync for ${JSON.stringify(preview.source.path)}`);
+    for (const change of preview.changes) {
+      const detail = change.differences.length ? ` (${change.differences.join(", ")})` : "";
+      console.log(`- ${change.operationId}: ${change.status}${detail}${change.reason ? ". " + change.reason : ""}`);
+    }
+    console.log("Use --json to save the preview, then --apply-sync <preview> --allow <operationId> --action <status> to apply one change.");
+    return;
+  }
+
+  if (values.apply) {
+    if (!values.allow || values.openapi || values.inspect || values["inspection-file"]
+      || values["base-url-env"] || values["bearer-token-env"] || values["map-bearer"] !== undefined) {
+      throw new ToolError("invalid_command", initUsage);
+    }
+    console.log(JSON.stringify(await applyProposal(values.root, values.apply, values.allow)));
+    return;
+  }
+  if (!values.openapi || values.allow || (values.inspect !== undefined && values.inspect !== "codex")
+    || (values.inspect && values["inspection-file"])) throw new ToolError("invalid_command", initUsage);
+
+  const proposal = await createProposal(values.root, values.openapi, environment, bearerMapping);
+  const source = values.inspect === "codex" ? { analyzer: "codex" as const }
+    : values["inspection-file"] ? { analyzer: "file" as const, path: values["inspection-file"] } : undefined;
+  const inspection = source && await inspectProposal(values.root, proposal.candidates, source, [
+    proposal.environment.bearerTokenEnv, "MIVU_MODEL_API_KEY",
+  ]);
+  if (values.json) {
+    console.log(JSON.stringify({ ...proposal, inspection }, null, 2));
+    return;
+  }
+  console.log(`OpenAPI proposal for ${JSON.stringify(proposal.source.path)}`);
+  for (const item of proposal.candidates) {
+    const status = item.eligible ? "eligible" : `ineligible (${item.reason})`;
+    const inputs = item.inputSchema?.required.join(", ") || "none";
+    console.log(`- ${item.operationId ?? "unnamed"} ${item.method} ${JSON.stringify(item.path)}: ${status}`);
+    console.log(`  Effect: ${item.effect}. Inputs: ${inputs}. Source: ${JSON.stringify(item.evidence)}`);
+    if (item.authentication) {
+      const { alternatives, bearerChoices, mappedBearer } = item.authentication;
+      console.log(`  Published auth alternatives: ${JSON.stringify(alternatives)}. Bearer mapping choices: ${JSON.stringify(bearerChoices)}.`);
+      if (mappedBearer) console.log(`  Confirmed bearer mapping: ${JSON.stringify(mappedBearer)}.`);
+    }
+  }
+  if (inspection) {
+    console.log(`Inspection (${inspection.analyzer}): ${inspection.status}`);
+    for (const item of inspection.suggestions) {
+      console.log(`- ${item.operationId}: ${item.description} (${item.evidence.path}:${item.evidence.line})`);
+    }
+    for (const item of inspection.unresolved) console.log(`- Review ${item.operationId}: ${item.question}`);
+    if (inspection.discarded) console.log(`Discarded suggestions: ${inspection.discarded}`);
+  }
+  console.log("Use --json to save the proposal, then --apply <proposal> --allow <operationId> to register a tool.");
+}
+
+async function main(argv: string[]) {
+  if (argv[0] === "studio") {
+    const { values } = parseArgs({ args: argv.slice(1), options: { root: { type: "string" }, port: { type: "string" } } });
+    const port = Number(values.port ?? "4310");
+    if (!values.root || !Number.isInteger(port) || port < 0 || port > 65535) throw new ToolError("invalid_command", "Supply a project root and TCP port.");
+    const studio = startStudio(values.root, port);
+    console.log(JSON.stringify({ url: studio.url.href }));
+    return;
+  }
+  if (argv[0] === "automation") {
+    const action = argv[1] as AutomationAction;
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
+      root: { type: "string" }, workspace: { type: "string" }, "simulate-uncertain": { type: "boolean" },
+      watch: { type: "boolean" },
+    } });
+    const scoped = values.workspace;
+    const root = values.root;
+    if (!root || !scoped || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(scoped)
+      || !["propose", "activate", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile"].includes(action)
+      || positionals.length !== (["list", "jobs", "tick"].includes(action) ? 0 : 1)
+      || (values["simulate-uncertain"] && action !== "deliver") || (values.watch && action !== "tick")) {
+      throw new ToolError("invalid_command", automationUsage);
+    }
+    do {
+      const actor = await authorizeSkillActor(root, scoped);
+      const result = await automationAction(root, scoped, actor, action, positionals[0], values["simulate-uncertain"]);
+      if (!values.watch || !("status" in result && result.status === "idle")) console.log(JSON.stringify(result));
+      if (values.watch) await Bun.sleep(1000);
+    } while (values.watch);
+    return;
+  }
+  if (argv[0] === "skill") {
+    console.log(JSON.stringify(await skillCommand(argv.slice(1))));
+    return;
+  }
+  if (argv[0] === "init") {
+    await init(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "run") {
+    const { values, positionals } = parseArgs({
+      args: argv.slice(1), allowPositionals: true, options: { root: { type: "string" }, workspace: { type: "string" } },
+    });
+    if (!values.root || positionals.length !== 1 || !positionals[0].trim()) {
+      throw new ToolError("invalid_command", runUsage);
+    }
+    if (values.workspace !== undefined) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(values.workspace)) throw new ToolError("invalid_command", runUsage);
+      const actor = await authorizeSkillActor(values.root, values.workspace);
+      const trace = await runWorkspaceAgent(values.root, values.workspace, actor, positionals[0]);
+      console.log(JSON.stringify(trace));
+      if (trace.status === "failed") process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify(await runAgent(values.root, positionals[0])));
+    return;
+  }
+  const [command, action, ...rest] = argv;
+  if (command !== "tool" || action !== "call") {
+    throw new ToolError("invalid_command", toolUsage);
+  }
+
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      root: { type: "string" },
+      arg: { type: "string", multiple: true },
+    },
+  });
+  if (!values.root || positionals.length !== 1) {
+    throw new ToolError("invalid_command", toolUsage);
+  }
+
+  const args = new Map<string, string>();
+  for (const entry of values.arg ?? []) {
+    const separator = entry.indexOf("=");
+    const name = entry.slice(0, separator);
+    if (separator < 1 || args.has(name)) {
+      throw new ToolError("invalid_arguments", "Use a unique name for each --arg key=value.");
+    }
+    args.set(name, entry.slice(separator + 1));
+  }
+  const result = await callHttpTool(values.root, positionals[0], args);
+  console.log(JSON.stringify(result));
+}
+
+try {
+  await main(Bun.argv.slice(2));
+} catch (error) {
+  const command = Bun.argv[2];
+  const usage = command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
+    : command === "automation" ? automationUsage : toolUsage;
+  const failure = error instanceof ToolError ? error : new ToolError("command_failed", usage);
+  console.error(JSON.stringify({ error: failure.code, message: failure.message, status: failure.status }));
+  process.exitCode = 1;
+}
