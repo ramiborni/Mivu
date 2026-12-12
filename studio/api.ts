@@ -131,6 +131,8 @@ export const studio = {
   overview: (c: Pick<Connection, "workspace" | "token">) => call<Overview>(c, { action: "overview" }),
   skill: (c: Connection, id: string) => call<Proposal & { replays: Replay[] }>(c, { action: "skill-show", id }),
   decideSkill: (c: Connection, id: string, approve: boolean) => call<Proposal>(c, { action: approve ? "skill-approve" : "skill-reject", id }),
+  deploySkill: (c: Connection, id: string, rollback: boolean) =>
+    call<{ skill: string; proposalId: string; revision: number }>(c, { action: rollback ? "skill-rollback" : "skill-promote", id }),
   decideJob: (c: Connection, id: string, approve: boolean) => call<Job>(c, { action: approve ? "job-approve" : "job-reject", id }),
 
   /** Runs the agent and reports each tool call as it happens. Resolves with the saved trace. */

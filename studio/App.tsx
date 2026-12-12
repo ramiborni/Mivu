@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
-import { studio, StudioError, type Connection, type Job, type Overview, type Proposal, type Replay, type Step, type Trace } from "./api";
+import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type Proposal, type Replay, type Step, type Trace } from "./api";
 import { ago, since, duration, hue, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
 type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" };
@@ -115,7 +115,7 @@ export function App() {
         )}
         {connecting || !active ? <Connect onConnected={connected} onCancel={connections.length ? () => setConnecting(false) : undefined} />
           : view.kind === "skills" ? <SkillsView overview={overview} onOpen={(id) => setView({ kind: "skill", id })} />
-          : view.kind === "skill" ? <SkillDetail connection={active} id={view.id} onDecided={refresh} onBack={() => setView({ kind: "skills" })} />
+          : view.kind === "skill" ? <SkillDetail connection={active} id={view.id} activeSkills={overview?.active ?? []} onDecided={refresh} onBack={() => setView({ kind: "skills" })} />
           : view.kind === "automations" ? <AutomationsView connection={active} overview={overview} onChanged={refresh}
               onOpenRun={(id) => setView({ kind: "run", id })} />
           : <Conversation overview={overview} run={run} pending={pending} onAsk={ask} />}
@@ -420,7 +420,7 @@ function ProposalList({ title, proposals, onOpen, empty }: { title: string; prop
   );
 }
 
-function SkillDetail({ connection, id, onDecided, onBack }: { connection: Connection; id: string; onDecided: () => Promise<void>; onBack: () => void }) {
+function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { connection: Connection; id: string; activeSkills: ActiveSkill[]; onDecided: () => Promise<void>; onBack: () => void }) {
   const [skill, setSkill] = useState<(Proposal & { replays: Replay[] }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -433,9 +433,19 @@ function SkillDetail({ connection, id, onDecided, onBack }: { connection: Connec
     catch (e) { setError(e instanceof Error ? e.message : "The decision failed."); }
     finally { setBusy(false); }
   };
+  const deploy = async (rollback: boolean) => {
+    setBusy(true);
+    setError(null);
+    try { await studio.deploySkill(connection, id, rollback); await load(); await onDecided(); }
+    catch (e) { setError(e instanceof Error ? e.message : rollback ? "The rollback failed." : "The promotion failed."); }
+    finally { setBusy(false); }
+  };
   if (!skill) return <div className="center muted">{error ?? "Loading…"}</div>;
   const replay = skill.replays[0];
   const reviewer = connection.role === "reviewer";
+  const isActive = activeSkills.some((a) => a.proposalId === skill.id);
+  const replayPassed = replay?.verdict === "passed";
+  const promoteBlocked = !reviewer ? "Only a workspace reviewer can promote" : !replayPassed ? "Promote after a passed replay of this draft" : undefined;
   return (
     <div className="page">
       <button className="back" onClick={onBack}><Icon name="chevron" size={14} style={{ transform: "rotate(180deg)" }} />All skills</button>
@@ -454,9 +464,23 @@ function SkillDetail({ connection, id, onDecided, onBack }: { connection: Connec
               <Icon name="check" />Approve skill</button>
           </div>
         )}
+        {skill.status === "approved" && !isActive && (
+          <div className="row">
+            <button className="button primary" disabled={busy || !!promoteBlocked} onClick={() => deploy(false)} title={promoteBlocked}>
+              <Icon name="check" />Promote skill</button>
+          </div>
+        )}
+        {isActive && (
+          <div className="row">
+            <button className="button ghost" disabled={busy || !reviewer} onClick={() => deploy(true)}
+              title={reviewer ? "Restore the previous promoted revision" : "Only a workspace reviewer can roll back"}>
+              <Icon name="chevron" style={{ transform: "rotate(180deg)" }} />Roll back</button>
+          </div>
+        )}
       </div>
       {error && <p className="field-error" role="alert">{error}</p>}
-      {skill.status === "approved" && <CopyLine label="Promote it from the CLI" text={`mivu skill promote --workspace ${connection.workspace} ${skill.id}`} />}
+      {skill.status === "approved" && !isActive && promoteBlocked && <p className="muted">{promoteBlocked}.</p>}
+      {isActive && !reviewer && <p className="muted">This is the active revision. Only a workspace reviewer can roll it back.</p>}
       <blockquote className="correction">{skill.correction}</blockquote>
       <div className="split">
         <section className="block">
