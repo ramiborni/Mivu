@@ -91,11 +91,13 @@ MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL \
 
 Replay runs each of the 4 cases with and without the draft, answering tool calls from recorded responses, so it never touches Gitea. That is 8 agent runs: with `claude-code`, expect about a minute and a half. It ends with `"verdict":"passed"`.
 
-Now review it in Studio. Start it in another terminal (it keeps running):
+Now review it in Studio. Studio checks credentials against the variables from step 2, so open a third terminal in the repository root, load them as in [step 2](#2-load-the-demo-credentials), and start it there (it keeps running):
 
 ```sh
 bun run --silent mivu studio --root .demo/gitea/project --port 4310
 ```
+
+If no credential variable is loaded, Studio prints a warning and refuses every credential.
 
 Open <http://127.0.0.1:4310>, enter workspace `acme`, and paste carol's credential as the **Credential**: print it with `echo $MIVU_ACME_CAROL` (PowerShell: `$env:MIVU_ACME_CAROL`). Open **Skills**, select the `repo-status` proposal, read the replay report, then press **Approve skill** and **Promote skill**. Promotion requires a reviewer's approval and a `passed` replay for this exact draft, so the buttons stay disabled until both hold. **Roll back** undoes the promotion.
 

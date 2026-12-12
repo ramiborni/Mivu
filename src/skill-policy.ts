@@ -60,3 +60,14 @@ export async function loadWorkspaceActor(root: string, workspace: string, id: st
 export function requireReviewer(actor: SkillActor) {
   if (actor.role !== "reviewer") throw new ToolError("skill_review_denied", "A workspace reviewer must make this decision.");
 }
+
+/** Credential variables named in the policy, when none of them is set in this process's environment. */
+export async function missingCredentialVariables(root: string): Promise<string[]> {
+  const policy: unknown = await Bun.file(join(root, ".mivu", "skill-policy.json")).json().catch(() => null);
+  if (!isRecord(policy) || !isRecord(policy.workspaces)) return [];
+  const names = Object.keys(policy.workspaces).flatMap((workspace) => {
+    const members = (policy.workspaces as Record<string, unknown>)[workspace];
+    return Array.isArray(members) ? members.flatMap((m) => isRecord(m) && typeof m.tokenEnv === "string" ? [m.tokenEnv] : []) : [];
+  });
+  return names.some((name) => Bun.env[name]) ? [] : names;
+}

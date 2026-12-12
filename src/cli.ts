@@ -6,7 +6,7 @@ import { applySync, previewSync, type SyncAction } from "./contract-sync";
 import { inspectProposal } from "./inspect";
 import { runAgent } from "./agent";
 import { skillCommand, skillUsage } from "./skill-cli";
-import { authorizeSkillActor } from "./skill-policy";
+import { authorizeSkillActor, missingCredentialVariables } from "./skill-policy";
 import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
@@ -135,6 +135,10 @@ async function main(argv: string[]) {
       throw new ToolError("dependencies_missing", "Studio needs its dependencies. Run `bun install` in the repository root first.");
     }
     const studio = startStudio(values.root, port);
+    const missing = await missingCredentialVariables(values.root);
+    if (missing.length) {
+      console.error(`Warning: none of the workspace credential variables (${missing.join(", ")}) is set, so every credential will be refused. Start Studio from a shell where they are loaded.`);
+    }
     console.log(JSON.stringify({ url: studio.url.href }));
     return;
   }
