@@ -1,0 +1,163 @@
+/** Typed calls to Studio's local /api endpoint. Every call carries the workspace credential as a bearer token. */
+
+export type Connection = { workspace: string; token: string; actor: string; role: string };
+
+export type Step = {
+  tool: string;
+  args: Record<string, unknown>;
+  status: "completed" | "failed";
+  result?: unknown;
+  error?: string;
+  httpStatus?: number;
+};
+
+export type SkillRef = { skill: string; proposalId: string; revision: number };
+
+export type Trace = {
+  id: string;
+  workspace: string;
+  actor: string;
+  mode?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  question?: string;
+  skills?: SkillRef[];
+  status: "completed" | "failed";
+  answer?: string;
+  steps?: Step[];
+  error?: string;
+  httpStatus?: number;
+};
+
+export type Proposal = {
+  id: string;
+  skill: string;
+  draft: string;
+  correction: string;
+  proposedBy: string;
+  proposedAt: string;
+  baseRevision: number;
+  revision: number | null;
+  status: "pending" | "approved" | "rejected";
+  decidedBy: string | null;
+  decidedAt: string | null;
+};
+
+export type ActiveSkill = { skill: string; proposalId: string; revision: number; draft: string };
+
+export type Schedule = { id: string; owner: string; question: string; everyMinutes: number; status: "draft" | "active"; nextDueAt: number | null };
+
+export type Job = {
+  id: string;
+  automationId: string;
+  dueAt: number;
+  state: "running" | "waiting_approval" | "failed" | "approved" | "rejected" | "delivered" | "uncertain";
+  runId: string | null;
+  notification: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  receipt: string | null;
+};
+
+export type ReplayArm = { status: string; answer?: string; error?: string; steps?: Step[]; failures: string[] };
+
+export type ReplayCase = {
+  id: string;
+  question: string;
+  baseline: ReplayArm;
+  candidate: ReplayArm;
+  baselinePassed: boolean;
+  candidatePassed: boolean;
+};
+
+export type Replay = {
+  id: string;
+  verdict: "passed" | "regressed" | "no_improvement" | "failed" | string;
+  recordedAt: string;
+  model: string;
+  host: string;
+  summary: { caseCount: number; baselinePassed: number; candidatePassed: number; improved: string[]; regressed: string[] };
+  cases: ReplayCase[];
+};
+
+export type Overview = {
+  workspace: string;
+  actor: { id: string; role: string };
+  tools: string[];
+  proposals: Proposal[];
+  active: ActiveSkill[];
+  runs: Trace[];
+  schedules: Schedule[];
+  jobs: Job[];
+};
+
+export class StudioError extends Error {
+  constructor(readonly code: string, message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+const messages: Record<string, string> = {
+  invalid_workspace: "Workspace IDs use letters, digits, - and _.",
+  skill_access_denied: "That credential cannot access this workspace.",
+  skill_review_denied: "Only a workspace reviewer can decide this.",
+};
+
+async function post(connection: Pick<Connection, "workspace" | "token">, body: Record<string, unknown>) {
+  let response: Response;
+  try {
+    response = await fetch("/api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + connection.token },
+      body: JSON.stringify({ workspace: connection.workspace, ...body }),
+    });
+  } catch {
+    throw new StudioError("offline", "Studio is not reachable. Is `mivu studio` still running?", 0);
+  }
+  return response;
+}
+
+async function call<T>(connection: Pick<Connection, "workspace" | "token">, body: Record<string, unknown>): Promise<T> {
+  const response = await post(connection, body);
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const code = data?.error ?? "request_failed";
+    throw new StudioError(code, messages[code] ?? data?.message ?? "The request failed.", response.status);
+  }
+  return data as T;
+}
+
+export const studio = {
+  overview: (c: Pick<Connection, "workspace" | "token">) => call<Overview>(c, { action: "overview" }),
+  skill: (c: Connection, id: string) => call<Proposal & { replays: Replay[] }>(c, { action: "skill-show", id }),
+  decideSkill: (c: Connection, id: string, approve: boolean) => call<Proposal>(c, { action: approve ? "skill-approve" : "skill-reject", id }),
+  decideJob: (c: Connection, id: string, approve: boolean) => call<Job>(c, { action: approve ? "job-approve" : "job-reject", id }),
+
+  /** Runs the agent and reports each tool call as it happens. Resolves with the saved trace. */
+  async run(c: Connection, question: string, onStep: (step: Step) => void): Promise<Trace> {
+    const response = await post(c, { action: "run-stream", question });
+    if (!response.ok || !response.body) {
+      const data = await response.json().catch(() => null);
+      const code = data?.error ?? "request_failed";
+      throw new StudioError(code, messages[code] ?? data?.message ?? "The run failed.", response.status);
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === "step") onStep(event.step);
+        else if (event.type === "trace") return event.trace;
+        else if (event.type === "error") throw new StudioError(event.error, event.message, 500);
+      }
+    }
+    throw new StudioError("incomplete_run", "The run ended without a result.", 500);
+  },
+};

@@ -4,7 +4,9 @@ Thanks for helping. The most useful contribution right now is a report of connec
 
 ## Set up
 
-You need [Bun](https://bun.sh) 1.4+, the [.NET 10 SDK](https://dotnet.microsoft.com/download) for the orders test host, and Python 3.11+ for the Python client test.
+You need [Bun](https://bun.sh) 1.4+, the [.NET 10 SDK](https://dotnet.microsoft.com/download) for the orders test host, and Python 3.11+ for the Python client test. The other SDK conformance tests run when their toolchain is installed (see [sdk/README.md](sdk/README.md)) and are skipped otherwise; CI runs all of them.
+
+Studio is a React app in `studio/`, served by `mivu studio` through Bun's HTML imports with no separate build step. Set `MIVU_STUDIO_DEV=1` to serve it unminified with hot reload while you work on it. `bun run typecheck` checks both the CLI and Studio.
 
 ```sh
 bun install

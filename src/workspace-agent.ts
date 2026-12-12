@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { agentMessages, runAgentLoop, type LoopOutcome } from "./agent-loop";
+import { agentMessages, runAgentLoop, type LoopOutcome, type Step } from "./agent-loop";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openModel, type ModelUsage } from "./model";
 import { openOperations } from "./operations";
@@ -12,6 +12,8 @@ export type SkillReference = { skill: string; proposalId: string; revision: numb
 export type WorkspaceRunOptions = {
   /** Restricts the offered tools, for example to a runtime policy allowlist. */
   allowedTools?: ReadonlySet<string>;
+  /** Called after each tool call, for example to stream progress to Studio. */
+  onStep?: (step: Step) => void;
   /** Pins the date given to the model, for reproducible evaluation. */
   today?: string;
   review?: {
@@ -50,7 +52,7 @@ export async function runWorkspaceAgent(
       ? session.definitions.filter(({ function: definition }) => options.allowedTools!.has(definition.name))
       : session.definitions;
     outcome = await runAgentLoop({
-      model: openModel(review?.onUsage), tools, dispatch: session.call, workspace,
+      model: openModel(review?.onUsage), tools, dispatch: session.call, workspace, onStep: options.onStep,
       messages: agentMessages(question, { workspace, skills: applied, today: options.today }),
     });
   } catch (error) {

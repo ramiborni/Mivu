@@ -7,10 +7,16 @@
     "test": "bun test",
     "demo": "bun test tests/host-call.test.ts -t \"rehearses Phase 0\"",
     "demo:phase1": "bun test tests/host-call.test.ts -t \"rehearses Phase 1\"",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p . && tsc -p studio"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "@types/react": "19",
+    "@types/react-dom": "19",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "react": "19",
+    "react-dom": "19"
   }
 }

@@ -51,7 +51,7 @@ For Swagger 2.0 documents, confirm which published scheme carries the bearer tok
 | `mivu skill propose\|replay\|approve\|reject\|promote\|rollback\|show\|list\|active` | Review and deploy workspace skills |
 | `mivu automation …` | Schedule a question and approve each result before delivery *(experimental)* |
 | `mivu studio` | Local page to try the agent and review proposals and actions |
-| `bun src/server-cli.ts` | HTTP runtime API with [TypeScript](sdk/typescript/client.ts) and [Python](sdk/python/mivu/__init__.py) clients *(experimental)* |
+| `bun src/server-cli.ts` | HTTP runtime API with [clients](sdk/README.md) for TypeScript, Python, Go, Rust, C#, Java, PHP, Ruby and C++ *(experimental)* |
 | `bun src/evaluation-cli.ts` | Compare the agent with and without its skills on held-out cases |
 
 The [orders walkthrough](examples/orders/README.md) covers every command in detail.

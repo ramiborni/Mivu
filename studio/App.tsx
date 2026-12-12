@@ -1,0 +1,645 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { studio, StudioError, type Connection, type Job, type Overview, type Proposal, type Replay, type Step, type Trace } from "./api";
+import { ago, since, duration, hue, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
+
+type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" };
+type Pending = { question: string; steps: Step[]; error?: string };
+
+const storageKey = "mivu.studio.connections";
+const keyOf = (c: Connection) => c.workspace + "/" + c.actor;
+
+function loadConnections(): Connection[] {
+  try { return JSON.parse(sessionStorage.getItem(storageKey) ?? "[]"); } catch { return []; }
+}
+
+export function App() {
+  const [connections, setConnections] = useState<Connection[]>(loadConnections);
+  const [activeKey, setActiveKey] = useState<string | null>(() => connections[0] ? keyOf(connections[0]) : null);
+  const [connecting, setConnecting] = useState(connections.length === 0);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [view, setView] = useState<View>({ kind: "new" });
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [inspector, setInspector] = useState(() => window.innerWidth >= 1280);
+  const active = connections.find((c) => keyOf(c) === activeKey) ?? null;
+
+  useEffect(() => { sessionStorage.setItem(storageKey, JSON.stringify(connections)); }, [connections]);
+
+  const refresh = useCallback(async () => {
+    if (!active) return;
+    try {
+      const next = await studio.overview(active);
+      setOverview(next);
+      setLoadError(null);
+    } catch (error) {
+      setLoadError(error instanceof StudioError ? error.message : "Studio could not load this workspace.");
+    }
+  }, [active?.workspace, active?.token]);
+
+  useEffect(() => {
+    setOverview(null);
+    setView({ kind: "new" });
+    void refresh();
+    const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 20_000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n" && active) {
+        event.preventDefault();
+        setConnecting(false);
+        setView({ kind: "new" });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+
+  const ask = async (question: string) => {
+    if (!active || pending) return;
+    setPending({ question, steps: [] });
+    setView({ kind: "new" });
+    try {
+      const trace = await studio.run(active, question, (step) =>
+        setPending((current) => current && { ...current, steps: [...current.steps, step] }));
+      await refresh();
+      setPending(null);
+      setView({ kind: "run", id: trace.id });
+    } catch (error) {
+      setPending((current) => current && { ...current, error: error instanceof Error ? error.message : "The run failed." });
+    }
+  };
+
+  const connected = (connection: Connection) => {
+    setConnections((list) => [...list.filter((c) => keyOf(c) !== keyOf(connection)), connection]);
+    setActiveKey(keyOf(connection));
+    setConnecting(false);
+  };
+
+  const disconnect = (connection: Connection) => {
+    const rest = connections.filter((c) => keyOf(c) !== keyOf(connection));
+    setConnections(rest);
+    setActiveKey(rest[0] ? keyOf(rest[0]) : null);
+    if (!rest.length) setConnecting(true);
+  };
+
+  const run = view.kind === "run" ? overview?.runs.find((item) => item.id === view.id) : undefined;
+  const title = connecting || !active ? "Connect a workspace"
+    : view.kind === "skills" ? "Skills" : view.kind === "skill" ? "Skill proposal"
+    : view.kind === "automations" ? "Automations" : run ? (run.question ?? "Run") : pending ? pending.question : "New run";
+
+  return (
+    <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "")}>
+      <Sidebar connections={connections} active={active} overview={overview} view={view} pending={pending}
+        onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); }}
+        onConnect={() => setConnecting(true)} onDisconnect={disconnect}
+        onView={(next) => { setConnecting(false); setView(next); }} />
+      <main className="main" id="main">
+        <header className="topbar">
+          <div className="crumbs">
+            {active && !connecting && <span className="crumb-ws">{active.workspace}</span>}
+            {active && !connecting && <span className="crumb-sep" aria-hidden="true">/</span>}
+            <h1 className="crumb-title" title={title}>{title}</h1>
+          </div>
+          {active && !connecting && (
+            <button className="icon-button" onClick={() => setInspector((open) => !open)}
+              aria-pressed={inspector} aria-label={inspector ? "Hide workspace panel" : "Show workspace panel"}>
+              <Icon name="panel" />
+            </button>
+          )}
+        </header>
+        {loadError && active && !connecting && (
+          <div className="banner" role="alert"><Icon name="alert" /><span>{loadError}</span>
+            <button className="button ghost small" onClick={() => void refresh()}>Retry</button></div>
+        )}
+        {connecting || !active ? <Connect onConnected={connected} onCancel={connections.length ? () => setConnecting(false) : undefined} />
+          : view.kind === "skills" ? <SkillsView overview={overview} onOpen={(id) => setView({ kind: "skill", id })} />
+          : view.kind === "skill" ? <SkillDetail connection={active} id={view.id} onDecided={refresh} onBack={() => setView({ kind: "skills" })} />
+          : view.kind === "automations" ? <AutomationsView connection={active} overview={overview} onChanged={refresh}
+              onOpenRun={(id) => setView({ kind: "run", id })} />
+          : <Conversation overview={overview} run={run} pending={pending} onAsk={ask} />}
+      </main>
+      {inspector && active && !connecting && <Inspector overview={overview} onOpenSkill={(id) => setView({ kind: "skill", id })} />}
+    </div>
+  );
+}
+
+function Sidebar(props: {
+  connections: Connection[]; active: Connection | null; overview: Overview | null; view: View; pending: Pending | null;
+  onSelect: (c: Connection) => void; onConnect: () => void; onDisconnect: (c: Connection) => void; onView: (v: View) => void;
+}) {
+  const { overview, view } = props;
+  const pendingSkills = overview?.proposals.filter((p) => p.status === "pending").length ?? 0;
+  const waitingJobs = overview?.jobs.filter((j) => j.state === "waiting_approval").length ?? 0;
+  return (
+    <nav className="sidebar" aria-label="Studio">
+      <div className="brand"><Mark /><span>Mivu Studio</span></div>
+      <button className="new-run" onClick={() => props.onView({ kind: "new" })} disabled={!props.active}>
+        <Icon name="plus" /><span>New run</span><span className="new-run-keys"><Kbd>Ctrl</Kbd><Kbd>N</Kbd></span>
+      </button>
+      <div className="nav-list">
+        <NavItem icon="runs" label="Runs" current={view.kind === "new" || view.kind === "run"} count={overview?.runs.length}
+          onClick={() => props.onView({ kind: "new" })} disabled={!props.active} />
+        <NavItem icon="skills" label="Skills" current={view.kind === "skills" || view.kind === "skill"} badge={pendingSkills}
+          onClick={() => props.onView({ kind: "skills" })} disabled={!props.active} />
+        <NavItem icon="clock" label="Automations" current={view.kind === "automations"} badge={waitingJobs}
+          onClick={() => props.onView({ kind: "automations" })} disabled={!props.active} />
+      </div>
+
+      <div className="section-label">
+        <span>Workspaces</span>
+        <button className="icon-button small" onClick={props.onConnect} aria-label="Connect a workspace"><Icon name="plus" size={14} /></button>
+      </div>
+      <div className="workspaces">
+        {props.connections.map((c) => {
+          const selected = props.active && keyOf(c) === keyOf(props.active);
+          return (
+            <div key={keyOf(c)} className={"workspace" + (selected ? " selected" : "")}>
+              <button className="workspace-main" onClick={() => props.onSelect(c)} aria-current={selected ? "true" : undefined}>
+                <span className="avatar" style={{ "--h": hue(c.workspace) } as CSSProperties}>{initials(c.workspace)}</span>
+                <span className="workspace-text">
+                  <span className="workspace-name">{c.workspace}</span>
+                  <span className="workspace-meta">{c.actor} · {c.role}</span>
+                </span>
+              </button>
+              <button className="icon-button small reveal" onClick={() => props.onDisconnect(c)} aria-label={"Disconnect " + c.actor + " from " + c.workspace}>
+                <Icon name="signOut" size={14} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {props.active && overview && (
+        <div className="history">
+          <div className="section-label"><span>Recent runs</span></div>
+          <ul className="history-list">
+            {props.pending && (
+              <li><span className="history-item current"><Dot value="running" /><span className="history-q">{props.pending.question}</span>
+                <span className="history-t">now</span></span></li>
+            )}
+            {overview.runs.slice(0, 40).map((run) => (
+              <li key={run.id}>
+                <button className={"history-item" + (view.kind === "run" && view.id === run.id ? " current" : "")}
+                  onClick={() => props.onView({ kind: "run", id: run.id })}>
+                  <Dot value={run.status} /><span className="history-q">{run.question ?? run.mode}</span>
+                  <span className="history-t">{ago(run.startedAt)}</span>
+                </button>
+              </li>
+            ))}
+            {!overview.runs.length && !props.pending && <li className="history-empty">No runs yet</li>}
+          </ul>
+        </div>
+      )}
+      <div className="sidebar-foot"><Icon name="shield" size={14} /><span>Local only · 127.0.0.1</span></div>
+    </nav>
+  );
+}
+
+function NavItem(props: { icon: "runs" | "skills" | "clock"; label: string; current: boolean; count?: number; badge?: number; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button className={"nav-item" + (props.current ? " current" : "")} onClick={props.onClick} disabled={props.disabled}
+      aria-current={props.current ? "page" : undefined}>
+      <Icon name={props.icon} /><span>{props.label}</span>
+      {props.badge ? <span className="badge" aria-label={props.badge + " waiting"}>{props.badge}</span>
+        : props.count !== undefined ? <span className="count">{props.count}</span> : null}
+    </button>
+  );
+}
+
+function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => void; onCancel?: () => void }) {
+  const [workspace, setWorkspace] = useState("");
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const overview = await studio.overview({ workspace: workspace.trim(), token: token.trim() });
+      onConnected({ workspace: overview.workspace, token: token.trim(), actor: overview.actor.id, role: overview.actor.role });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Studio could not connect.");
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="center">
+      <form className="connect" onSubmit={submit}>
+        <div className="connect-icon"><Icon name="plug" size={20} /></div>
+        <h2>Connect a workspace</h2>
+        <p className="muted">Use a member's workspace credential from <code>.mivu/skill-policy.json</code>. Studio keeps it in this tab only.</p>
+        <label className="field"><span>Workspace</span>
+          <input value={workspace} onChange={(e) => setWorkspace(e.target.value)} placeholder="acme" autoComplete="off" spellCheck={false} required autoFocus />
+        </label>
+        <label className="field"><span>Credential</span>
+          <input value={token} onChange={(e) => setToken(e.target.value)} type="password" autoComplete="off" required
+            aria-invalid={error ? true : undefined} aria-describedby={error ? "connect-error" : undefined} />
+        </label>
+        {error && <p className="field-error" id="connect-error" role="alert">{error}</p>}
+        <div className="row end">
+          {onCancel && <button type="button" className="button ghost" onClick={onCancel}>Cancel</button>}
+          <button className="button primary" disabled={busy || !workspace.trim() || !token.trim()}>{busy ? "Connecting…" : "Connect workspace"}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function Conversation({ overview, run, pending, onAsk }: { overview: Overview | null; run?: Trace; pending: Pending | null; onAsk: (q: string) => void }) {
+  const thread = useRef<HTMLDivElement>(null);
+  useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" }); }, [pending?.steps.length, run?.id]);
+  if (!run && !pending) {
+    return (
+      <div className="center">
+        <div className="empty">
+          <h2>What should {overview?.workspace ?? "this workspace"}’s agent check?</h2>
+          <p className="muted">{overview ? <>It answers with {overview.tools.length} read-only {overview.tools.length === 1 ? "tool" : "tools"}, as <strong>{overview.actor.id}</strong>, and your app decides what that user can see.</> : "Loading the workspace…"}</p>
+          <Composer overview={overview} busy={false} onAsk={onAsk} autoFocus />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="conversation">
+      <div className="thread" ref={thread}>
+        <div className="thread-inner">
+          {run ? <RunTrace run={run} /> : pending && <PendingRun pending={pending} />}
+        </div>
+      </div>
+      <div className="dock"><Composer overview={overview} busy={!!pending && !pending.error} onAsk={onAsk} /></div>
+    </div>
+  );
+}
+
+function Composer({ overview, busy, onAsk, autoFocus }: { overview: Overview | null; busy: boolean; onAsk: (q: string) => void; autoFocus?: boolean }) {
+  const [text, setText] = useState("");
+  const area = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 220) + "px";
+  }, [text]);
+  const send = () => {
+    const question = text.trim();
+    if (!question || busy || !overview) return;
+    onAsk(question);
+    setText("");
+  };
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
+  };
+  return (
+    <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      <label className="sr-only" htmlFor="question">Question</label>
+      <textarea id="question" ref={area} rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+        placeholder={busy ? "The agent is working…" : "Ask about this workspace"} autoFocus={autoFocus} maxLength={4096} />
+      <div className="composer-bar">
+        <div className="chips">
+          <span className="chip" title={overview?.tools.join(", ")}><Icon name="tool" size={13} />{overview?.tools.length ?? "–"} tools · read-only</span>
+          {overview?.active.map((skill) => (
+            <span key={skill.skill} className="chip accent"><Icon name="skills" size={13} />{skill.skill} r{skill.revision}</span>
+          ))}
+        </div>
+        <span className="hint">Enter to run · Shift+Enter for a new line</span>
+        <button className="send" disabled={!text.trim() || busy || !overview} aria-label="Run question">
+          {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowUp" />}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function RunTrace({ run }: { run: Trace }) {
+  return (
+    <article className="run">
+      <div className="question">{run.question}</div>
+      <div className="run-meta">
+        <span>{run.actor}</span><span>·</span><span>{since(run.startedAt)}</span>
+        {duration(run.startedAt, run.finishedAt) && <><span>·</span><span>{duration(run.startedAt, run.finishedAt)}</span></>}
+        {run.skills?.map((s) => <span key={s.skill} className="chip accent small"><Icon name="skills" size={12} />{s.skill} r{s.revision}</span>)}
+        {!run.skills?.length && <span className="chip small">no skills</span>}
+      </div>
+      <Steps steps={run.steps ?? []} />
+      {run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
+        : <Failure code={run.error ?? "failed"} status={run.httpStatus} />}
+    </article>
+  );
+}
+
+function PendingRun({ pending }: { pending: Pending }) {
+  return (
+    <article className="run">
+      <div className="question">{pending.question}</div>
+      <Steps steps={pending.steps} />
+      {pending.error ? <Failure code="run_failed" message={pending.error} />
+        : <div className="thinking" role="status"><span className="pulse" aria-hidden="true" />
+            {pending.steps.length ? "Reading the results…" : "Choosing a tool…"}</div>}
+    </article>
+  );
+}
+
+function Steps({ steps }: { steps: Step[] }) {
+  if (!steps.length) return null;
+  return <ol className="steps">{steps.map((step, index) => <StepCard key={index} step={step} index={index} />)}</ol>;
+}
+
+function StepCard({ step, index }: { step: Step; index: number }) {
+  const [open, setOpen] = useState(false);
+  const args = Object.entries(step.args).filter(([name]) => name !== "workspaceId");
+  return (
+    <li className={"step" + (open ? " open" : "")} style={{ "--i": index } as CSSProperties}>
+      <button className="step-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className={"step-icon tone-" + (step.status === "completed" ? "ok" : "bad")}><Icon name="tool" size={14} /></span>
+        <span className="step-tool">{step.tool}</span>
+        <span className="step-args">{args.map(([k, v]) => <span key={k}><i>{k}</i>={String(v)}</span>)}</span>
+        {step.status === "completed" ? <Pill value="completed" label="200" /> : <Pill value="failed" label={step.httpStatus ? String(step.httpStatus) : step.error ?? "failed"} />}
+        <Icon name="chevron" size={14} className="step-chevron" />
+      </button>
+      {open && <div className="step-body">{step.status === "completed" ? <Json value={step.result} /> : <Json value={{ error: step.error, httpStatus: step.httpStatus }} />}</div>}
+    </li>
+  );
+}
+
+function Failure({ code, status, message }: { code: string; status?: number; message?: string }) {
+  const text = message ?? (status === 401 || status === 403 || status === 404 || code === "host_denied"
+    ? "The host application refused this request for the acting user."
+    : "The run did not finish.");
+  return (
+    <div className="failure" role="alert"><Icon name="alert" /><div><strong>{code.replace(/_/g, " ")}{status ? " · HTTP " + status : ""}</strong><p>{text}</p></div></div>
+  );
+}
+
+function SkillsView({ overview, onOpen }: { overview: Overview | null; onOpen: (id: string) => void }) {
+  if (!overview) return <div className="center muted">Loading…</div>;
+  const pending = overview.proposals.filter((p) => p.status === "pending");
+  const decided = overview.proposals.filter((p) => p.status !== "pending");
+  return (
+    <div className="page">
+      <section className="block">
+        <h2>Active in {overview.workspace}</h2>
+        {overview.active.length ? (
+          <div className="cards">
+            {overview.active.map((skill) => (
+              <button key={skill.skill} className="card link" onClick={() => onOpen(skill.proposalId)}>
+                <span className="card-title"><Icon name="skills" />{skill.skill}<span className="rev">r{skill.revision}</span></span>
+                <span className="card-text">{firstLine(skill.draft)}</span>
+              </button>
+            ))}
+          </div>
+        ) : <p className="muted">No skill is promoted yet. The agent answers with its general behavior.</p>}
+      </section>
+      <ProposalList title="Waiting for review" proposals={pending} onOpen={onOpen} empty="Nothing to review." />
+      <ProposalList title="Decided" proposals={decided} onOpen={onOpen} empty="No decisions yet." />
+    </div>
+  );
+}
+
+function ProposalList({ title, proposals, onOpen, empty }: { title: string; proposals: Proposal[]; onOpen: (id: string) => void; empty: string }) {
+  return (
+    <section className="block">
+      <h2>{title}</h2>
+      {proposals.length ? (
+        <ul className="table">
+          {proposals.map((p) => (
+            <li key={p.id}>
+              <button className="table-row" onClick={() => onOpen(p.id)}>
+                <span className="mono">{p.skill}</span>
+                <span className="muted">{p.revision ? "r" + p.revision : p.baseRevision ? "edits r" + p.baseRevision : "new skill"}</span>
+                <span className="grow muted truncate">{p.correction}</span>
+                <span className="muted">{p.proposedBy} · {ago(p.proposedAt)}</span>
+                <Pill value={p.status} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="muted">{empty}</p>}
+    </section>
+  );
+}
+
+function SkillDetail({ connection, id, onDecided, onBack }: { connection: Connection; id: string; onDecided: () => Promise<void>; onBack: () => void }) {
+  const [skill, setSkill] = useState<(Proposal & { replays: Replay[] }) | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => studio.skill(connection, id).then(setSkill, (e) => setError(e.message)), [connection, id]);
+  useEffect(() => { void load(); }, [load]);
+  const decide = async (approve: boolean) => {
+    setBusy(true);
+    setError(null);
+    try { await studio.decideSkill(connection, id, approve); await load(); await onDecided(); }
+    catch (e) { setError(e instanceof Error ? e.message : "The decision failed."); }
+    finally { setBusy(false); }
+  };
+  if (!skill) return <div className="center muted">{error ?? "Loading…"}</div>;
+  const replay = skill.replays[0];
+  const reviewer = connection.role === "reviewer";
+  return (
+    <div className="page">
+      <button className="back" onClick={onBack}><Icon name="chevron" size={14} style={{ transform: "rotate(180deg)" }} />All skills</button>
+      <div className="detail-head">
+        <div>
+          <h2 className="detail-title"><span className="mono">{skill.skill}</span><Pill value={skill.status} /></h2>
+          <p className="muted">Proposed by {skill.proposedBy} {since(skill.proposedAt)}{skill.baseRevision ? <>, editing revision {skill.baseRevision}</> : <> as a new skill</>}.
+            {skill.decidedBy && <> {skill.status === "approved" ? "Approved" : "Rejected"} by {skill.decidedBy}.</>}</p>
+        </div>
+        {skill.status === "pending" && (
+          <div className="row">
+            <button className="button ghost" disabled={busy || !reviewer} onClick={() => decide(false)}
+              title={reviewer ? undefined : "Only a workspace reviewer can decide"}><Icon name="x" />Reject skill</button>
+            <button className="button primary" disabled={busy || !reviewer || replay?.verdict !== "passed"} onClick={() => decide(true)}
+              title={!reviewer ? "Only a workspace reviewer can decide" : replay?.verdict !== "passed" ? "Approve after a passed replay" : undefined}>
+              <Icon name="check" />Approve skill</button>
+          </div>
+        )}
+      </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      {skill.status === "approved" && <CopyLine label="Promote it from the CLI" text={`mivu skill promote --workspace ${connection.workspace} ${skill.id}`} />}
+      <blockquote className="correction">{skill.correction}</blockquote>
+      <div className="split">
+        <section className="block">
+          <h3>Draft</h3>
+          <pre className="draft">{skill.draft}</pre>
+        </section>
+        <section className="block">
+          <h3>Replay</h3>
+          {replay ? <ReplayReport replay={replay} /> : (
+            <>
+              <p className="muted">No replay yet. A reviewer replays the draft on held-out cases before it can be approved.</p>
+              <CopyLine label="Replay it" text={`mivu skill replay --workspace ${connection.workspace} ${skill.id} --cases <cases.json>`} />
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function ReplayReport({ replay }: { replay: Replay }) {
+  const s = replay.summary;
+  return (
+    <div className="replay">
+      <div className="replay-head">
+        <Pill value={replay.verdict} />
+        <span className="score">without <b>{s.baselinePassed}/{s.caseCount}</b><span aria-hidden="true">→</span>with <b className="up">{s.candidatePassed}/{s.caseCount}</b></span>
+        <span className="muted small-text">{replay.model} · {since(replay.recordedAt)}</span>
+      </div>
+      <ul className="cases">
+        {replay.cases.map((c) => <ReplayCaseRow key={c.id} c={c} />)}
+      </ul>
+    </div>
+  );
+}
+
+function ReplayCaseRow({ c }: { c: Replay["cases"][number] }) {
+  const [open, setOpen] = useState(false);
+  const change = !c.baselinePassed && c.candidatePassed ? "improved" : c.baselinePassed && !c.candidatePassed ? "regressed" : "";
+  return (
+    <li className={"case" + (open ? " open" : "")}>
+      <button className="case-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <Mark2 passed={c.baselinePassed} /><Mark2 passed={c.candidatePassed} />
+        <span className="mono truncate">{c.id}</span>
+        {change && <Pill value={change === "improved" ? "passed" : "regressed"} label={change} />}
+        <Icon name="chevron" size={14} className="step-chevron" />
+      </button>
+      {open && (
+        <div className="case-body">
+          <p className="case-q">{c.question}</p>
+          <div className="arms">
+            <Arm label="Without the draft" arm={c.baseline} />
+            <Arm label="With the draft" arm={c.candidate} />
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function Mark2({ passed }: { passed: boolean }) {
+  return <span className={"tick tone-" + (passed ? "ok" : "bad")} aria-label={passed ? "passed" : "failed"}><Icon name={passed ? "check" : "x"} size={12} /></span>;
+}
+
+function Arm({ label, arm }: { label: string; arm: Replay["cases"][number]["baseline"] }) {
+  return (
+    <div className="arm">
+      <span className="arm-label">{label}</span>
+      {arm.answer ? <Prose text={arm.answer} /> : <p className="muted">{arm.error ?? arm.status}</p>}
+      {arm.failures.map((f) => <p key={f} className="arm-failure"><Icon name="x" size={12} />{f}</p>)}
+    </div>
+  );
+}
+
+function AutomationsView({ connection, overview, onChanged, onOpenRun }: { connection: Connection; overview: Overview | null; onChanged: () => Promise<void>; onOpenRun: (id: string) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!overview) return <div className="center muted">Loading…</div>;
+  const questions = new Map(overview.schedules.map((s) => [s.id, s.question]));
+  const decide = async (job: Job, approve: boolean) => {
+    setBusy(job.id);
+    setError(null);
+    try { await studio.decideJob(connection, job.id, approve); await onChanged(); }
+    catch (e) { setError(e instanceof Error ? e.message : "The decision failed."); }
+    finally { setBusy(null); }
+  };
+  return (
+    <div className="page">
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <section className="block">
+        <h2>Schedules</h2>
+        {overview.schedules.length ? (
+          <ul className="table">
+            {overview.schedules.map((s) => (
+              <li key={s.id} className="table-row static">
+                <Icon name="clock" /><span className="grow truncate">{s.question}</span>
+                <span className="muted">every {s.everyMinutes} min</span><span className="muted">{s.owner}</span><Pill value={s.status} />
+              </li>
+            ))}
+          </ul>
+        ) : <p className="muted">No schedules. Propose one with <code>mivu automation propose "&lt;question&gt; every 60 minutes"</code>.</p>}
+      </section>
+      <section className="block">
+        <h2>Jobs</h2>
+        {overview.jobs.length ? (
+          <ul className="jobs">
+            {overview.jobs.map((job) => (
+              <li key={job.id} className="job">
+                <div className="job-head">
+                  <Pill value={job.state} />
+                  <span className="truncate grow">{questions.get(job.automationId) ?? job.automationId}</span>
+                  <span className="muted">{since(job.dueAt)}</span>
+                </div>
+                {job.notification && <div className="job-note"><Prose text={job.notification} /></div>}
+                <div className="row">
+                  {job.runId && <button className="button ghost small" onClick={() => onOpenRun(job.runId!)}>Open run</button>}
+                  {job.state === "waiting_approval" && (
+                    <>
+                      <button className="button ghost small" disabled={busy === job.id} onClick={() => decide(job, false)}>Reject action</button>
+                      <button className="button primary small" disabled={busy === job.id} onClick={() => decide(job, true)}>Approve action</button>
+                    </>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="muted">No jobs yet.</p>}
+      </section>
+    </div>
+  );
+}
+
+function Inspector({ overview, onOpenSkill }: { overview: Overview | null; onOpenSkill: (id: string) => void }) {
+  const stats = useMemo(() => {
+    const runs = overview?.runs ?? [];
+    return { runs: runs.length, failed: runs.filter((r) => r.status === "failed").length };
+  }, [overview]);
+  return (
+    <aside className="inspector" aria-label="Workspace panel">
+      {!overview ? <p className="muted">Loading…</p> : (
+        <>
+          <div className="panel">
+            <div className="panel-row"><span className="avatar" style={{ "--h": hue(overview.workspace) } as CSSProperties}>{initials(overview.workspace)}</span>
+              <div><div className="panel-title">{overview.workspace}</div><div className="muted small-text">{overview.actor.id} · {overview.actor.role}</div></div></div>
+            <div className="stats">
+              <div><b>{stats.runs}</b><span>runs</span></div>
+              <div><b>{stats.failed}</b><span>failed</span></div>
+              <div><b>{overview.active.length}</b><span>skills</span></div>
+            </div>
+          </div>
+          <div className="panel">
+            <div className="panel-label">Tools</div>
+            <ul className="tool-list">{overview.tools.map((t) => <li key={t} className="mono"><Icon name="tool" size={13} />{t}</li>)}</ul>
+            <p className="muted small-text">Each call runs with {overview.actor.id}’s own credential. Your app decides what it returns.</p>
+          </div>
+          <div className="panel">
+            <div className="panel-label">Active skills</div>
+            {overview.active.length ? overview.active.map((s) => (
+              <button key={s.skill} className="skill-link" onClick={() => onOpenSkill(s.proposalId)}>
+                <Icon name="skills" size={13} /><span className="mono">{s.skill}</span><span className="rev">r{s.revision}</span>
+              </button>
+            )) : <p className="muted small-text">None yet.</p>}
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}
+
+function CopyLine({ label, text }: { label: string; text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="copy-line">
+      <span className="muted small-text">{label}</span>
+      <code>{text}</code>
+      <button className="icon-button small" aria-label="Copy command" onClick={() => {
+        void navigator.clipboard?.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
+      }}><Icon name={copied ? "check" : "copy"} size={14} /></button>
+    </div>
+  );
+}
+
+function firstLine(markdown: string) {
+  return markdown.split("\n").map((l) => l.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim()).filter(Boolean).slice(1, 2).join(" ")
+    || markdown.slice(0, 120);
+}
