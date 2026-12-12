@@ -25,7 +25,7 @@ bun examples/gitea/demo.ts                  # downloads Gitea, seeds it, registe
 bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/legacy-portal still in use?"
 ```
 
-You need [Bun](https://bun.sh) 1.4+ and a model: any Chat Completions-compatible provider with tool calls, hosted or local, or a signed-in Claude Code or Codex CLI (`MIVU_MODEL_PROVIDER=claude-code` or `codex`). The quickstart includes [a recorded live run](examples/gitea/README.md#a-recorded-run) of the skill comparison.
+You need [Bun](https://bun.sh) 1.4+ and a model: any Chat Completions-compatible provider with tool calls, hosted or local, or a signed-in Claude Code or Codex CLI (`MIVU_MODEL_PROVIDER=claude-code` or `codex`). The quickstart includes [recorded live runs](examples/gitea/README.md#recorded-runs) of the skill comparison through both CLIs.
 
 ## Connect your own app
 

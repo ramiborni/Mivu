@@ -138,17 +138,20 @@ With `claude-code`, leave out the two rate flags: Claude Code reports the cost o
 
 The evaluation runs every case with and without the promoted skill against the live Gitea, using the same model, tools, and permissions. It reports improvements, regressions, host denials, whether globex stayed unaffected, latency, tokens, and estimated cost. `--max-usd` stops the run when the estimated cost reaches the limit.
 
-### A recorded run
+### Recorded runs
 
-[results/claude-code-sonnet-5-5.json](results/claude-code-sonnet-5-5.json) is one live run through Claude Code with `claude-sonnet-5-5`, recorded on 2026-12-12, with one repetition per case:
+Two live runs of this evaluation, one repetition per case, both recorded on 2026-12-12:
 
-| | Without the skill | With the skill |
-|---|---|---|
-| Cases passed | 3 of 5 | 5 of 5 |
-| Model requests | 11 | 11 |
-| Reported cost | $0.087 | $0.085 |
+| Provider | Model | Without the skill | With the skill | Requests (without / with) | Reported cost | Result file |
+|---|---|---|---|---|---|---|
+| `claude-code` | `claude-sonnet-5-5` | 3 of 5 | 5 of 5 | 11 / 11 | $0.17 | [claude-code-sonnet-5-5.json](results/claude-code-sonnet-5-5.json) |
+| `codex` | Codex CLI default (codex-cli 0.177.3) | 3 of 5 | 5 of 5 | 11 / 10 | not reported | [codex-default.json](results/codex-default.json) |
 
-Both archived-repository cases improved, nothing regressed, globex was unaffected, and Gitea refused eve in both runs. The same run's replay of the draft passed (2 of 4 held-out cases in the baseline, 4 of 4 with the draft). A single repetition shows the loop working end to end. It is not a benchmark.
+In both runs, both archived-repository cases improved, nothing regressed, globex was unaffected, and Gitea refused eve. Each run's replay of the draft passed (2 of 4 held-out cases without it, 4 of 4 with it).
+
+The Codex CLI reports tokens but not cost, so leave out `--max-usd` with `codex` or pass the two rate flags. Each Codex turn also carries the CLI's own context (about 13,000 input tokens), so a question takes about 20 seconds instead of about 11 with Claude Code.
+
+A single repetition shows the loop working end to end. It is not a benchmark.
 
 ## Clean up
 
