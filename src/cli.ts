@@ -70,6 +70,9 @@ async function init(args: string[]) {
       const detail = change.differences.length ? ` (${change.differences.join(", ")})` : "";
       console.log(`- ${change.operationId}: ${change.status}${detail}${change.reason ? ". " + change.reason : ""}`);
     }
+    if (preview.omittedIneligible) {
+      console.log(`${preview.omittedIneligible} unapproved operations are ineligible and omitted. Use mivu init --openapi to review them.`);
+    }
     console.log("Use --json to save the preview, then --apply-sync <preview> --allow <operationId> --action <status> to apply one change.");
     return;
   }

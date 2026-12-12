@@ -17,7 +17,7 @@ function contract(path: string | null) {
       [path]: { get: {
         operationId: "repoGet",
         parameters: [{ name: "owner", in: "path", type: "string", required: true }],
-      } },
+      }, patch: { operationId: "repoEdit", parameters: [{ name: "owner", in: "path", type: "string", required: true }] } },
     } : {},
   };
 }
@@ -51,7 +51,8 @@ async function preview(root: string, source: string, file = "sync.json", ...args
   expect(result.exit).toBe(0);
   const draft = join(root, file);
   await Bun.write(draft, result.stdout);
-  return { draft, changes: JSON.parse(result.stdout).changes };
+  const parsed = JSON.parse(result.stdout);
+  return { draft, changes: parsed.changes, omitted: parsed.omittedIneligible };
 }
 
 function apply(root: string, draft: string, action: string) {
@@ -62,9 +63,9 @@ test("reviews, applies, and removes an approved Swagger route with its original 
   await withRegistered(async (root, source) => {
     const registry = join(root, ".mivu", "bindings.json");
     const initial = await Bun.file(registry).text();
-    expect((await preview(root, source)).changes).toEqual([expect.objectContaining({
-      operationId: "repoGet", status: "unchanged",
-    })]);
+    const first = await preview(root, source);
+    expect(first.changes).toEqual([expect.objectContaining({ operationId: "repoGet", status: "unchanged" })]);
+    expect(first.omitted).toBe(1);
     expect(await Bun.file(registry).text()).toBe(initial);
 
     await Bun.write(source, JSON.stringify(contract(updatedPath)));

@@ -70,6 +70,7 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
   }
   const names = new Set([...proposed.keys(), ...localApprovals.keys()]);
   const changes: Change[] = [];
+  let omitted = 0;
   for (const operationId of names) {
     const previous = localApprovals.get(operationId) ?? null;
     const next = proposed.get(operationId) ?? null;
@@ -89,6 +90,8 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
         : { ...summary, status: "unmanaged", reason: "The installed binding is not tracked by this contract." });
     } else if (!next) {
       changes.push({ ...summary, status: "remove" });
+    } else if (!next.eligible && !previous) {
+      omitted += 1;
     } else if (!next.eligible) {
       const reason = needsMapping.has(operationId) && next.authentication?.bearerChoices.length
         ? "Published authentication changed. Confirm the current scheme with --map-bearer before applying."
@@ -112,6 +115,7 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
     environment,
     ...(bearerMapping && { bearerMapping }),
     changes,
+    omittedIneligible: omitted,
   };
 }
 

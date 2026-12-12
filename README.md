@@ -55,6 +55,19 @@ The expected result is `{"orderId":"ord-100","status":"shipped"}`. To choose dif
 
 For Swagger 2.0, review the published auth alternatives and verify which standalone Authorization header scheme accepts bearer tokens. Confirm that scheme for the selected operation with `--map-bearer <operationId>=<scheme>` when generating the proposal, then use the usual apply command with explicit approval. The [Gitea onboarding guide](examples/gitea/README.md) shows the end-to-end flow against an existing application.
 
+## Sync registered tools after the contract changes
+
+When the host publishes a new OpenAPI or Swagger document, preview what it changes for the tools you already approved:
+
+```powershell
+$sync = Join-Path $project 'sync.json'
+bun run --silent mivu init --root $project --sync $openapi
+bun run --silent mivu init --root $project --sync $openapi --json | Set-Content -LiteralPath $sync -Encoding utf8
+bun run --silent mivu init --root $project --apply-sync $sync --allow getOrderStatus --action update
+```
+
+Each approved operation is reported as `unchanged`, `update` (with the route, input, or auth differences), `remove`, or `blocked` when it is no longer eligible. Newly eligible operations appear as `add`, and a binding installed by hand that matches the contract can be `adopt`ed. Unapproved ineligible operations are summarized as a count. Approved Swagger bearer mappings carry over; pass `--map-bearer` again if the published auth changed or to add a new Swagger operation. Apply one change at a time with the action the preview reported. Mivu rechecks the contract digest and the registry at apply time and rejects a stale preview with `stale_sync`.
+
 ## Inspect host source with Codex
 
 Add `--inspect codex` when previewing or saving a proposal. Mivu invokes the installed Codex CLI using its saved authentication, in read-only mode with an ephemeral session. `MIVU_CODEX_EXECUTABLE` can point to a specific executable.
