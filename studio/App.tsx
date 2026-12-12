@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type Ref } from "react";
 import { studio, StudioError, type Connection, type Job, type Overview, type Proposal, type Replay, type Step, type Trace } from "./api";
+import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
 import { ago, since, duration, hue, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
 type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" };
@@ -22,6 +23,25 @@ export function App() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [inspector, setInspector] = useState(() => window.innerWidth >= 1280);
   const active = connections.find((c) => keyOf(c) === activeKey) ?? null;
+  const [menu, setMenu] = useState(drawerClosed);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const menuEvent = (event: DrawerEvent) => setMenu((state) => drawer(state, event));
+
+  useEffect(() => {
+    if (menu.focus === "drawer") sidebar.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    else if (menu.focus === "menu") menuButton.current?.focus();
+  }, [menu]);
+
+  useEffect(() => {
+    if (!menu.open) return;
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") menuEvent("escape"); };
+    const wide = window.matchMedia("(min-width: 761px)");
+    const onWide = () => { if (wide.matches) menuEvent("wide"); };
+    window.addEventListener("keydown", onKey);
+    wide.addEventListener("change", onWide);
+    return () => { window.removeEventListener("keydown", onKey); wide.removeEventListener("change", onWide); };
+  }, [menu.open]);
 
   useEffect(() => { sessionStorage.setItem(storageKey, JSON.stringify(connections)); }, [connections]);
 
@@ -90,13 +110,18 @@ export function App() {
     : view.kind === "automations" ? "Automations" : run ? (run.question ?? "Run") : pending ? pending.question : "New run";
 
   return (
-    <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "")}>
-      <Sidebar connections={connections} active={active} overview={overview} view={view} pending={pending}
-        onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); }}
-        onConnect={() => setConnecting(true)} onDisconnect={disconnect}
-        onView={(next) => { setConnecting(false); setView(next); }} />
+    <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "") + (menu.open ? " menu-open" : "")}>
+      {menu.open && <div className="scrim" aria-hidden="true" onClick={() => menuEvent("outside")} />}
+      <Sidebar ref={sidebar} connections={connections} active={active} overview={overview} view={view} pending={pending}
+        onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); menuEvent("navigate"); }}
+        onConnect={() => { setConnecting(true); menuEvent("navigate"); }} onDisconnect={disconnect}
+        onView={(next) => { setConnecting(false); setView(next); menuEvent("navigate"); }} />
       <main className="main" id="main">
         <header className="topbar">
+          <button ref={menuButton} className="icon-button menu-button" onClick={() => menuEvent("toggle")}
+            aria-label="Menu" aria-expanded={menu.open} aria-controls="studio-nav">
+            <Icon name={menu.open ? "x" : "menu"} />
+          </button>
           <div className="crumbs">
             {active && !connecting && <span className="crumb-ws">{active.workspace}</span>}
             {active && !connecting && <span className="crumb-sep" aria-hidden="true">/</span>}
@@ -126,6 +151,7 @@ export function App() {
 }
 
 function Sidebar(props: {
+  ref?: Ref<HTMLElement>;
   connections: Connection[]; active: Connection | null; overview: Overview | null; view: View; pending: Pending | null;
   onSelect: (c: Connection) => void; onConnect: () => void; onDisconnect: (c: Connection) => void; onView: (v: View) => void;
 }) {
@@ -133,7 +159,7 @@ function Sidebar(props: {
   const pendingSkills = overview?.proposals.filter((p) => p.status === "pending").length ?? 0;
   const waitingJobs = overview?.jobs.filter((j) => j.state === "waiting_approval").length ?? 0;
   return (
-    <nav className="sidebar" aria-label="Studio">
+    <nav ref={props.ref} id="studio-nav" className="sidebar" aria-label="Studio">
       <div className="brand"><Mark /><span>Mivu Studio</span></div>
       <button className="new-run" onClick={() => props.onView({ kind: "new" })} disabled={!props.active}>
         <Icon name="plus" /><span>New run</span><span className="new-run-keys"><Kbd>Ctrl</Kbd><Kbd>N</Kbd></span>

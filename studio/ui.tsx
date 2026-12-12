@@ -11,6 +11,7 @@ const paths = {
   check: "M5 12.5l4.5 4.5L19 7.5",
   x: "M6 6l12 12M18 6L6 18",
   chevron: "M9 6l6 6-6 6",
+  menu: "M4 7h16M4 12h16M4 17h16",
   panel: "M4 5h16v14H4zM15 5v14",
   plug: "M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5",
   signOut: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
