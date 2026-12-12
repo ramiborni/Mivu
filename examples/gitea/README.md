@@ -6,9 +6,14 @@ You need [Bun](https://bun.sh) 1.4 or later and a model that supports tool calls
 
 ## 1. Start Gitea and register the tools
 
+From the repository root:
+
 ```sh
+bun install
 bun examples/gitea/demo.ts
 ```
+
+`bun install` fetches Studio's two dependencies (React); the CLI needs none.
 
 The first run downloads Gitea 1.27.3 (about 100 MB) into `.demo/bin` and checks its SHA-256. The script then:
 
@@ -70,24 +75,38 @@ The trace shows the answer, the `repoGet` call made with alice's Gitea token, an
 
 ## 5. Teach acme its wording
 
-acme calls archived repositories *retired* and points people to #platform-team before anyone revives one. alice proposes [the skill](skills/repo-status.md); carol, the reviewer, replays it on [held-out cases](repo-status-replay.json), approves it, and promotes it.
+acme calls archived repositories *retired* and points people to #platform-team before anyone revives one. alice proposes [the skill](skills/repo-status.md); carol, the reviewer, replays it on [held-out cases](repo-status-replay.json), then approves and promotes it in Studio.
 
 ```sh
 bun run --silent mivu skill propose --root .demo/gitea/project --workspace acme --skill repo-status \
   --draft examples/gitea/skills/repo-status.md --correction "We call archived repositories retired and send people to #platform-team before reviving one."
 ```
 
-Copy the proposal `id` from the output, then switch to carol:
+The output is JSON. Copy its `id` (the proposal id), then replay the draft as carol:
+
+```sh
+MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL \
+  bun run --silent mivu skill replay --root .demo/gitea/project --workspace acme <id> --cases examples/gitea/repo-status-replay.json
+```
+
+Replay runs each of the 4 cases with and without the draft, answering tool calls from recorded responses, so it never touches Gitea. That is 8 agent runs: with `claude-code`, expect about a minute and a half. It ends with `"verdict":"passed"`.
+
+Now review it in Studio. Start it in another terminal (it keeps running):
+
+```sh
+bun run --silent mivu studio --root .demo/gitea/project --port 4310
+```
+
+Open <http://127.0.0.1:4310>, enter workspace `acme`, and paste carol's credential as the **Credential**: print it with `echo $MIVU_ACME_CAROL` (PowerShell: `$env:MIVU_ACME_CAROL`). Open **Skills**, select the `repo-status` proposal, read the replay report, then press **Approve skill** and **Promote skill**. Promotion requires a reviewer's approval and a `passed` replay for this exact draft, so the buttons stay disabled until both hold. **Roll back** undoes the promotion.
+
+Prefer the terminal? Approve and promote with the CLI instead:
 
 ```sh
 export MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL
-bun run --silent mivu skill replay  --root .demo/gitea/project --workspace acme <id> --cases examples/gitea/repo-status-replay.json
 bun run --silent mivu skill approve --root .demo/gitea/project --workspace acme <id>
 bun run --silent mivu skill promote --root .demo/gitea/project --workspace acme <id>
 export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
 ```
-
-Replay answers tool calls from recorded responses, so it never touches Gitea. Promotion requires a reviewer's approval and a `passed` replay for this exact draft.
 
 ## 6. Ask again, from each side
 
@@ -129,4 +148,4 @@ Both archived-repository cases improved, nothing regressed, globex was unaffecte
 
 ## Clean up
 
-Press Ctrl+C in the first terminal. Delete `.demo/` to remove Gitea, its data, and the demo project.
+Press Ctrl+C in the Gitea terminal and in the Studio terminal. Delete `.demo/` to remove Gitea, its data, and the demo project.

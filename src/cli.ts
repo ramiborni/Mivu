@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callHttpTool, ToolError } from "./http-tool";
 import { applyProposal, createProposal } from "./init";
@@ -129,6 +130,10 @@ async function main(argv: string[]) {
     const { values } = parseArgs({ args: argv.slice(1), options: { root: { type: "string" }, port: { type: "string" } } });
     const port = Number(values.port ?? "4310");
     if (!values.root || !Number.isInteger(port) || port < 0 || port > 65535) throw new ToolError("invalid_command", "Supply a project root and TCP port.");
+    // Bun bundles Studio on the first request; without node_modules it serves an empty page instead of failing.
+    if (!(await Bun.file(join(import.meta.dir, "..", "node_modules", "react", "package.json")).exists())) {
+      throw new ToolError("dependencies_missing", "Studio needs its dependencies. Run `bun install` in the repository root first.");
+    }
     const studio = startStudio(values.root, port);
     console.log(JSON.stringify({ url: studio.url.href }));
     return;
