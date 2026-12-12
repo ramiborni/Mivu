@@ -11,6 +11,9 @@ export type Step = {
   httpStatus?: number;
 };
 
+/** The Studio actions that change which revision of a skill is active. */
+export type SkillDeployAction = "skill-promote" | "skill-rollback";
+
 export type SkillRef = { skill: string; proposalId: string; revision: number };
 
 export type Trace = {
@@ -74,6 +77,9 @@ export type ReplayCase = {
 
 export type Replay = {
   id: string;
+  proposalId: string;
+  baseRevision: number | null;
+  candidateRevision: number | null;
   verdict: "passed" | "regressed" | "no_improvement" | "failed" | string;
   recordedAt: string;
   model: string;
@@ -133,8 +139,8 @@ export const studio = {
   overview: (c: Pick<Connection, "workspace" | "token">) => call<Overview>(c, { action: "overview" }),
   skill: (c: Connection, id: string) => call<Proposal & { replays: Replay[] }>(c, { action: "skill-show", id }),
   decideSkill: (c: Connection, id: string, approve: boolean) => call<Proposal>(c, { action: approve ? "skill-approve" : "skill-reject", id }),
-  deploySkill: (c: Connection, id: string, rollback: boolean) =>
-    call<{ skill: string; proposalId: string; revision: number }>(c, { action: rollback ? "skill-rollback" : "skill-promote", id }),
+  deploySkill: (c: Connection, id: string, action: SkillDeployAction) =>
+    call<{ skill: string; proposalId: string; revision: number }>(c, { action, id }),
   decideJob: (c: Connection, id: string, approve: boolean) => call<Job>(c, { action: approve ? "job-approve" : "job-reject", id }),
 
   /** Runs the agent and reports each tool call as it happens. Resolves with the saved trace. */

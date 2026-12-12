@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type Ref } from "react";
-import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type Proposal, type Replay, type Step, type Trace } from "./api";
+import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
 import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
 import { ago, since, duration, hue, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
@@ -459,18 +459,21 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
     catch (e) { setError(e instanceof Error ? e.message : "The decision failed."); }
     finally { setBusy(false); }
   };
-  const deploy = async (rollback: boolean) => {
+  const deploy = async (action: SkillDeployAction) => {
     setBusy(true);
     setError(null);
-    try { await studio.deploySkill(connection, id, rollback); await load(); await onDecided(); }
-    catch (e) { setError(e instanceof Error ? e.message : rollback ? "The rollback failed." : "The promotion failed."); }
+    try { await studio.deploySkill(connection, id, action); await load(); await onDecided(); }
+    catch (e) { setError(e instanceof Error ? e.message : action === "skill-rollback" ? "The rollback failed." : "The promotion failed."); }
     finally { setBusy(false); }
   };
   if (!skill) return <div className="center muted">{error ?? "Loading…"}</div>;
   const replay = skill.replays[0];
   const reviewer = connection.role === "reviewer";
   const isActive = activeSkills.some((a) => a.proposalId === skill.id);
-  const replayPassed = replay?.verdict === "passed";
+  // The server only promotes on a passed replay of this exact proposal and base, so mirror that here.
+  const replayOfDraft = !!replay && replay.proposalId === skill.id && replay.baseRevision === skill.baseRevision
+    && (replay.candidateRevision === null || replay.candidateRevision === skill.revision);
+  const replayPassed = replayOfDraft && replay.verdict === "passed";
   const promoteBlocked = !reviewer ? "Only a workspace reviewer can promote" : !replayPassed ? "Promote after a passed replay of this draft" : undefined;
   return (
     <div className="page">
@@ -492,13 +495,13 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
         )}
         {skill.status === "approved" && !isActive && (
           <div className="row">
-            <button className="button primary" disabled={busy || !!promoteBlocked} onClick={() => deploy(false)} title={promoteBlocked}>
+            <button className="button primary" disabled={busy || !!promoteBlocked} onClick={() => deploy("skill-promote")} title={promoteBlocked}>
               <Icon name="check" />Promote skill</button>
           </div>
         )}
         {isActive && (
           <div className="row">
-            <button className="button ghost" disabled={busy || !reviewer} onClick={() => deploy(true)}
+            <button className="button ghost" disabled={busy || !reviewer} onClick={() => deploy("skill-rollback")}
               title={reviewer ? "Restore the previous promoted revision" : "Only a workspace reviewer can roll back"}>
               <Icon name="chevron" style={{ transform: "rotate(180deg)" }} />Roll back</button>
           </div>

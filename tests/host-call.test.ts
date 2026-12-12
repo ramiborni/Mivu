@@ -680,7 +680,9 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       const view = await (await api("overview")).json();
       expect(view.runs.find((item: { id: string }) => item.id === job.runId))
         .toMatchObject({ steps: [{ tool: "getOrderStatus", status: "completed" }], skills: [{ revision: 1 }] });
-      expect((await (await api("skill-show", first.id)).json()).replays[0].verdict).toBe("passed");
+      const shown = await (await api("skill-show", first.id)).json();
+      // Studio enables Promote only when the latest replay is of this exact draft.
+      expect(shown.replays[0]).toMatchObject({ verdict: "passed", proposalId: first.id, baseRevision: shown.baseRevision });
       expect((await (await api("overview", undefined, "reviewer-b", "demo-b")).json()).jobs).toEqual([]);
       expect((await api("skill-show", first.id, "reviewer-b", "demo-b")).status).toBe(404);
       expect((await (await api("skill-approve", pending.id)).json()).status).toBe("approved");
