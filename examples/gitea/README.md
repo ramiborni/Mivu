@@ -4,6 +4,8 @@ Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, the
 
 You need [Bun](https://bun.sh) 1.4 or later and a model that supports tool calls (see [Choose a model](#choose-a-model)).
 
+**Measured:** one scripted rehearsal on 2026-12-12, from a fresh clone through step 7 with Claude Code and `claude-sonnet-5-5`, took 4 min 55 s on Windows: about 30 s to start Gitea (including its download), 1 min 36 s for the replay, 2 min for the evaluation, and under 20 s for each other step. Studio's approve and promote took seconds. That is one rehearsal, not a guarantee: download speed and model latency vary.
+
 ## 1. Start Gitea and register the tools
 
 From the repository root:
