@@ -31,6 +31,9 @@ jobs:
       - name: Gitea demo check (downloads a checksum-pinned Gitea)
         run: bun examples/gitea/demo.ts --check
       - run: bun test
+        env:
+          # Ubuntu runners ship Chrome, so the phone-width browser check must run there.
+          MIVU_BROWSER_REQUIRE: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
 
   sdks:
     runs-on: ubuntu-latest

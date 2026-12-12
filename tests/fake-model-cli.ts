@@ -13,7 +13,18 @@ const decision = result
   ? { action: "answer", calls: [], answer: `Order ${orderId} is ${JSON.parse(result).status ?? "unavailable"}.` }
   : { action: "call", calls: [{ name: "getOrderStatus", arguments: JSON.stringify({ workspaceId: "demo-a", orderId }) }], answer: "" };
 
-if (args[0] === "exec") {
+const failure = process.env.FAKE_CLI_FAIL;
+if (failure && args[0] === "exec") {
+  // What `codex exec --json` prints when the account cannot run a turn.
+  console.log(JSON.stringify({ type: "thread.started" }));
+  console.log(JSON.stringify({ type: "error", message: failure }));
+  console.log(JSON.stringify({ type: "turn.failed", error: { message: failure } }));
+  process.exit(1);
+} else if (failure) {
+  // What `claude -p --output-format json` prints for a failed turn.
+  console.log(JSON.stringify({ type: "result", is_error: true, result: failure }));
+  process.exit(1);
+} else if (args[0] === "exec") {
   writeFileSync(args[args.indexOf("--output-last-message") + 1], JSON.stringify(decision));
   console.log(JSON.stringify({ type: "thread.started" }));
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 300, cached_input_tokens: 0, output_tokens: 30 } }));

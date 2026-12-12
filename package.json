@@ -10,9 +10,12 @@
     "typecheck": "tsc -p . && tsc -p studio"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4",
     "@types/bun": "^1.4.5",
     "@types/react": "19",
     "@types/react-dom": "19",
+    "fast-png": "^8.0.0",
+    "gifenc": "^1.0.3",
     "typescript": "^7.0.2"
   },
   "dependencies": {

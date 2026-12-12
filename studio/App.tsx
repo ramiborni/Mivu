@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
-import { studio, StudioError, type Connection, type Job, type Overview, type Proposal, type Replay, type Step, type Trace } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type Ref } from "react";
+import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
+import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
 import { ago, since, duration, hue, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
 type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" };
@@ -22,6 +23,25 @@ export function App() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [inspector, setInspector] = useState(() => window.innerWidth >= 1280);
   const active = connections.find((c) => keyOf(c) === activeKey) ?? null;
+  const [menu, setMenu] = useState(drawerClosed);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const menuEvent = (event: DrawerEvent) => setMenu((state) => drawer(state, event));
+
+  useEffect(() => {
+    if (menu.focus === "drawer") sidebar.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    else if (menu.focus === "menu") menuButton.current?.focus();
+  }, [menu]);
+
+  useEffect(() => {
+    if (!menu.open) return;
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") menuEvent("escape"); };
+    const wide = window.matchMedia("(min-width: 761px)");
+    const onWide = () => { if (wide.matches) menuEvent("wide"); };
+    window.addEventListener("keydown", onKey);
+    wide.addEventListener("change", onWide);
+    return () => { window.removeEventListener("keydown", onKey); wide.removeEventListener("change", onWide); };
+  }, [menu.open]);
 
   useEffect(() => { sessionStorage.setItem(storageKey, JSON.stringify(connections)); }, [connections]);
 
@@ -90,13 +110,18 @@ export function App() {
     : view.kind === "automations" ? "Automations" : run ? (run.question ?? "Run") : pending ? pending.question : "New run";
 
   return (
-    <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "")}>
-      <Sidebar connections={connections} active={active} overview={overview} view={view} pending={pending}
-        onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); }}
-        onConnect={() => setConnecting(true)} onDisconnect={disconnect}
-        onView={(next) => { setConnecting(false); setView(next); }} />
+    <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "") + (menu.open ? " menu-open" : "")}>
+      {menu.open && <div className="scrim" aria-hidden="true" onClick={() => menuEvent("outside")} />}
+      <Sidebar ref={sidebar} connections={connections} active={active} overview={overview} view={view} pending={pending}
+        onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); menuEvent("navigate"); }}
+        onConnect={() => { setConnecting(true); menuEvent("navigate"); }} onDisconnect={disconnect}
+        onView={(next) => { setConnecting(false); setView(next); menuEvent("navigate"); }} />
       <main className="main" id="main">
         <header className="topbar">
+          <button ref={menuButton} className="icon-button menu-button" onClick={() => menuEvent("toggle")}
+            aria-label="Menu" aria-expanded={menu.open} aria-controls="studio-nav">
+            <Icon name={menu.open ? "x" : "menu"} />
+          </button>
           <div className="crumbs">
             {active && !connecting && <span className="crumb-ws">{active.workspace}</span>}
             {active && !connecting && <span className="crumb-sep" aria-hidden="true">/</span>}
@@ -115,7 +140,7 @@ export function App() {
         )}
         {connecting || !active ? <Connect onConnected={connected} onCancel={connections.length ? () => setConnecting(false) : undefined} />
           : view.kind === "skills" ? <SkillsView overview={overview} onOpen={(id) => setView({ kind: "skill", id })} />
-          : view.kind === "skill" ? <SkillDetail connection={active} id={view.id} onDecided={refresh} onBack={() => setView({ kind: "skills" })} />
+          : view.kind === "skill" ? <SkillDetail connection={active} id={view.id} activeSkills={overview?.active ?? []} onDecided={refresh} onBack={() => setView({ kind: "skills" })} />
           : view.kind === "automations" ? <AutomationsView connection={active} overview={overview} onChanged={refresh}
               onOpenRun={(id) => setView({ kind: "run", id })} />
           : <Conversation overview={overview} run={run} pending={pending} onAsk={ask} />}
@@ -126,6 +151,7 @@ export function App() {
 }
 
 function Sidebar(props: {
+  ref?: Ref<HTMLElement>;
   connections: Connection[]; active: Connection | null; overview: Overview | null; view: View; pending: Pending | null;
   onSelect: (c: Connection) => void; onConnect: () => void; onDisconnect: (c: Connection) => void; onView: (v: View) => void;
 }) {
@@ -133,7 +159,7 @@ function Sidebar(props: {
   const pendingSkills = overview?.proposals.filter((p) => p.status === "pending").length ?? 0;
   const waitingJobs = overview?.jobs.filter((j) => j.state === "waiting_approval").length ?? 0;
   return (
-    <nav className="sidebar" aria-label="Studio">
+    <nav ref={props.ref} id="studio-nav" className="sidebar" aria-label="Studio">
       <div className="brand"><Mark /><span>Mivu Studio</span></div>
       <button className="new-run" onClick={() => props.onView({ kind: "new" })} disabled={!props.active}>
         <Icon name="plus" /><span>New run</span><span className="new-run-keys"><Kbd>Ctrl</Kbd><Kbd>N</Kbd></span>
@@ -324,7 +350,7 @@ function RunTrace({ run }: { run: Trace }) {
       </div>
       <Steps steps={run.steps ?? []} />
       {run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
-        : <Failure code={run.error ?? "failed"} status={run.httpStatus} />}
+        : <Failure code={run.error ?? "failed"} status={run.httpStatus} message={run.message} />}
     </article>
   );
 }
@@ -420,7 +446,7 @@ function ProposalList({ title, proposals, onOpen, empty }: { title: string; prop
   );
 }
 
-function SkillDetail({ connection, id, onDecided, onBack }: { connection: Connection; id: string; onDecided: () => Promise<void>; onBack: () => void }) {
+function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { connection: Connection; id: string; activeSkills: ActiveSkill[]; onDecided: () => Promise<void>; onBack: () => void }) {
   const [skill, setSkill] = useState<(Proposal & { replays: Replay[] }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -433,9 +459,22 @@ function SkillDetail({ connection, id, onDecided, onBack }: { connection: Connec
     catch (e) { setError(e instanceof Error ? e.message : "The decision failed."); }
     finally { setBusy(false); }
   };
+  const deploy = async (action: SkillDeployAction) => {
+    setBusy(true);
+    setError(null);
+    try { await studio.deploySkill(connection, id, action); await load(); await onDecided(); }
+    catch (e) { setError(e instanceof Error ? e.message : action === "skill-rollback" ? "The rollback failed." : "The promotion failed."); }
+    finally { setBusy(false); }
+  };
   if (!skill) return <div className="center muted">{error ?? "Loading…"}</div>;
   const replay = skill.replays[0];
   const reviewer = connection.role === "reviewer";
+  const isActive = activeSkills.some((a) => a.proposalId === skill.id);
+  // The server only promotes on a passed replay of this exact proposal and base, so mirror that here.
+  const replayOfDraft = !!replay && replay.proposalId === skill.id && replay.baseRevision === skill.baseRevision
+    && (replay.candidateRevision === null || replay.candidateRevision === skill.revision);
+  const replayPassed = replayOfDraft && replay.verdict === "passed";
+  const promoteBlocked = !reviewer ? "Only a workspace reviewer can promote" : !replayPassed ? "Promote after a passed replay of this draft" : undefined;
   return (
     <div className="page">
       <button className="back" onClick={onBack}><Icon name="chevron" size={14} style={{ transform: "rotate(180deg)" }} />All skills</button>
@@ -454,9 +493,23 @@ function SkillDetail({ connection, id, onDecided, onBack }: { connection: Connec
               <Icon name="check" />Approve skill</button>
           </div>
         )}
+        {skill.status === "approved" && !isActive && (
+          <div className="row">
+            <button className="button primary" disabled={busy || !!promoteBlocked} onClick={() => deploy("skill-promote")} title={promoteBlocked}>
+              <Icon name="check" />Promote skill</button>
+          </div>
+        )}
+        {isActive && (
+          <div className="row">
+            <button className="button ghost" disabled={busy || !reviewer} onClick={() => deploy("skill-rollback")}
+              title={reviewer ? "Restore the previous promoted revision" : "Only a workspace reviewer can roll back"}>
+              <Icon name="chevron" style={{ transform: "rotate(180deg)" }} />Roll back</button>
+          </div>
+        )}
       </div>
       {error && <p className="field-error" role="alert">{error}</p>}
-      {skill.status === "approved" && <CopyLine label="Promote it from the CLI" text={`mivu skill promote --workspace ${connection.workspace} ${skill.id}`} />}
+      {skill.status === "approved" && !isActive && promoteBlocked && <p className="muted">{promoteBlocked}.</p>}
+      {isActive && !reviewer && <p className="muted">This is the active revision. Only a workspace reviewer can roll it back.</p>}
       <blockquote className="correction">{skill.correction}</blockquote>
       <div className="split">
         <section className="block">

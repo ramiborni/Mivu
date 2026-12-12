@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callHttpTool, ToolError } from "./http-tool";
 import { applyProposal, createProposal } from "./init";
@@ -5,7 +6,7 @@ import { applySync, previewSync, type SyncAction } from "./contract-sync";
 import { inspectProposal } from "./inspect";
 import { runAgent } from "./agent";
 import { skillCommand, skillUsage } from "./skill-cli";
-import { authorizeSkillActor } from "./skill-policy";
+import { authorizeSkillActor, missingCredentialVariables } from "./skill-policy";
 import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
@@ -129,7 +130,15 @@ async function main(argv: string[]) {
     const { values } = parseArgs({ args: argv.slice(1), options: { root: { type: "string" }, port: { type: "string" } } });
     const port = Number(values.port ?? "4310");
     if (!values.root || !Number.isInteger(port) || port < 0 || port > 65535) throw new ToolError("invalid_command", "Supply a project root and TCP port.");
+    // Bun bundles Studio on the first request; without node_modules it serves an empty page instead of failing.
+    if (!(await Bun.file(join(import.meta.dir, "..", "node_modules", "react", "package.json")).exists())) {
+      throw new ToolError("dependencies_missing", "Studio needs its dependencies. Run `bun install` in the repository root first.");
+    }
     const studio = startStudio(values.root, port);
+    const missing = await missingCredentialVariables(values.root);
+    if (missing.length) {
+      console.error(`Warning: none of the workspace credential variables (${missing.join(", ")}) is set, so every credential will be refused. Start Studio from a shell where they are loaded.`);
+    }
     console.log(JSON.stringify({ url: studio.url.href }));
     return;
   }

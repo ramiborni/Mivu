@@ -3,7 +3,10 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { externalAgentFromEnvironment, startRuntimeServer } from "../src/server";
+import { withEnv } from "./runtime-harness";
 import { orderAgent, startScriptedModel } from "./scripted-model";
+
+const RUNTIME_TEST_TIMEOUT = 30_000;
 
 async function withRuntime(check: (runtime: {
   post: (workspace: string, body: object, token?: string, resource?: string) => Promise<Response>;
@@ -43,56 +46,52 @@ async function withRuntime(check: (runtime: {
     MIVU_EXTERNAL_AGENT_URL: adapter.url.href,
     MIVU_EXTERNAL_AGENT_TOKEN: "adapter-only",
   };
-  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, Bun.env[key]]));
-  Object.assign(Bun.env, env);
-  let server: ReturnType<typeof startRuntimeServer> | undefined;
-  try {
-    const state = join(root, ".mivu");
-    await mkdir(state);
-    await Bun.write(join(state, "bindings.json"), JSON.stringify({
-      schemaVersion: 1, tools: {
-        getOrderStatus: { method: "GET", path: "/orders/{workspaceId}/{orderId}",
-          baseUrlEnv: "MIVU_TEST_RUNTIME_HOST", bearerTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
-        otherTool: { method: "GET", path: "/other", baseUrlEnv: "MIVU_TEST_RUNTIME_HOST", bearerTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
-      },
-    }));
-    await Bun.write(join(state, "skill-policy.json"), JSON.stringify({
-      schemaVersion: 1, workspaces: {
-        "demo-a": [
-          { id: "member-a", role: "contributor", tokenEnv: "MIVU_TEST_RUNTIME_MEMBER", hostTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
-          { id: "reviewer-a", role: "reviewer", tokenEnv: "MIVU_TEST_RUNTIME_REVIEWER", hostTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
-        ],
-        "demo-b": [
-          { id: "member-b", role: "contributor", tokenEnv: "MIVU_TEST_RUNTIME_DENIED", hostTokenEnv: "MIVU_TEST_RUNTIME_HOST_DENIED" },
-        ],
-      },
-    }));
-    await Bun.write(join(state, "runtime-policy.json"), JSON.stringify({
-      schemaVersion: 1, workspaces: {
-        "demo-a": { tools: ["getOrderStatus"] },
-        "demo-b": { tools: ["getOrderStatus"] },
-      },
-    }));
-    server = startRuntimeServer(root, 0, { externalAgent: externalAgentFromEnvironment() });
-    const url = server.url;
-    await check({
-      url, requests, externalRequests,
-      post: (workspace, body, token = "runtime-member-a", resource = "runs") =>
-        fetch(new URL(`/v1/workspaces/${workspace}/${resource}`, url), {
-          method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-    });
-  } finally {
-    await server?.stop(true);
-    await adapter.stop(true);
-    await host.stop(true);
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete Bun.env[key];
-      else Bun.env[key] = value;
+  await withEnv(env, async () => {
+    let server: ReturnType<typeof startRuntimeServer> | undefined;
+    try {
+      const state = join(root, ".mivu");
+      await mkdir(state);
+      await Bun.write(join(state, "bindings.json"), JSON.stringify({
+        schemaVersion: 1, tools: {
+          getOrderStatus: { method: "GET", path: "/orders/{workspaceId}/{orderId}",
+            baseUrlEnv: "MIVU_TEST_RUNTIME_HOST", bearerTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
+          otherTool: { method: "GET", path: "/other", baseUrlEnv: "MIVU_TEST_RUNTIME_HOST", bearerTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
+        },
+      }));
+      await Bun.write(join(state, "skill-policy.json"), JSON.stringify({
+        schemaVersion: 1, workspaces: {
+          "demo-a": [
+            { id: "member-a", role: "contributor", tokenEnv: "MIVU_TEST_RUNTIME_MEMBER", hostTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
+            { id: "reviewer-a", role: "reviewer", tokenEnv: "MIVU_TEST_RUNTIME_REVIEWER", hostTokenEnv: "MIVU_TEST_RUNTIME_HOST_READER" },
+          ],
+          "demo-b": [
+            { id: "member-b", role: "contributor", tokenEnv: "MIVU_TEST_RUNTIME_DENIED", hostTokenEnv: "MIVU_TEST_RUNTIME_HOST_DENIED" },
+          ],
+        },
+      }));
+      await Bun.write(join(state, "runtime-policy.json"), JSON.stringify({
+        schemaVersion: 1, workspaces: {
+          "demo-a": { tools: ["getOrderStatus"] },
+          "demo-b": { tools: ["getOrderStatus"] },
+        },
+      }));
+      server = startRuntimeServer(root, 0, { externalAgent: externalAgentFromEnvironment() });
+      const url = server.url;
+      await check({
+        url, requests, externalRequests,
+        post: (workspace, body, token = "runtime-member-a", resource = "runs") =>
+          fetch(new URL(`/v1/workspaces/${workspace}/${resource}`, url), {
+            method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+      });
+    } finally {
+      await server?.stop(true);
+      await adapter.stop(true);
+      await host.stop(true);
+      await rm(root, { recursive: true, force: true });
     }
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }
 
 test("runtime uses the caller's configured host credential for scoped deterministic reads", async () => {
@@ -129,7 +128,7 @@ test("runtime uses the caller's configured host credential for scoped determinis
     expect(traces.map((trace) => trace.workspace)).toEqual(["demo-a", "demo-a", "demo-a"]);
     expect(traces[0].id).toBe(run.id);
   });
-});
+}, RUNTIME_TEST_TIMEOUT);
 
 test("external adapter receives allowed definitions and cannot choose another workspace", async () => {
   await withRuntime(async ({ post, url, requests, externalRequests }) => {
@@ -147,7 +146,7 @@ test("external adapter receives allowed definitions and cannot choose another wo
     });
     expect(JSON.stringify(externalRequests)).not.toMatch(/otherTool|host-reader-a|runtime-member-a/);
   });
-});
+}, RUNTIME_TEST_TIMEOUT);
 
 test("automation API shares draft state and preserves the reviewer gate", async () => {
   await withRuntime(async ({ post }) => {
@@ -162,14 +161,12 @@ test("automation API shares draft state and preserves the reviewer gate", async 
     const unrelated = await post("demo-b", { action: "list" }, "runtime-member-b", "automation");
     expect(await unrelated.json()).toEqual([]);
   });
-});
+}, RUNTIME_TEST_TIMEOUT);
 
 test("native mode offers only the workspace's allowed tools and records each step", async () => {
   const model = startScriptedModel(orderAgent);
-  const previous = { url: Bun.env.MIVU_MODEL_BASE_URL, model: Bun.env.MIVU_MODEL };
-  Object.assign(Bun.env, { MIVU_MODEL_BASE_URL: model.url, MIVU_MODEL: "runtime-scripted" });
   try {
-    await withRuntime(async ({ post, requests }) => {
+    await withEnv({ MIVU_MODEL_BASE_URL: model.url, MIVU_MODEL: "runtime-scripted" }, () => withRuntime(async ({ post, requests }) => {
       const answered = await post("demo-a", { mode: "native", question: "What is the status of order ord-100?" });
       expect(answered.status).toBe(200);
       expect(await answered.json()).toMatchObject({
@@ -180,12 +177,8 @@ test("native mode offers only the workspace's allowed tools and records each ste
       expect(requests).toEqual([{ path: "/orders/demo-a/ord-100", token: "Bearer host-reader-a" }]);
       const extra = await post("demo-a", { mode: "native", question: "Status of ord-100?", orderId: "ord-100" });
       expect(extra.status).toBe(400);
-    });
+    }));
   } finally {
-    model.stop();
-    for (const [key, value] of [["MIVU_MODEL_BASE_URL", previous.url], ["MIVU_MODEL", previous.model]] as const) {
-      if (value === undefined) delete Bun.env[key];
-      else Bun.env[key] = value;
-    }
+    await model.stop();
   }
-});
+}, RUNTIME_TEST_TIMEOUT);

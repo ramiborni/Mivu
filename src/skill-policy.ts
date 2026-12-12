@@ -5,7 +5,8 @@ import { environmentName, isRecord, ToolError } from "./http-tool";
 export type SkillActor = { id: string; role: "contributor" | "reviewer"; hostTokenEnv?: string };
 type Member = SkillActor & { tokenEnv: string };
 
-async function membersFor(root: string, workspace: string): Promise<Member[]> {
+/** Reads `.mivu/skill-policy.json` and returns its workspaces, or throws `invalid_skill_policy`. */
+async function loadPolicyWorkspaces(root: string): Promise<Record<string, unknown>> {
   let policy: unknown;
   try {
     policy = await Bun.file(join(root, ".mivu", "skill-policy.json")).json();
@@ -15,7 +16,15 @@ async function membersFor(root: string, workspace: string): Promise<Member[]> {
   if (!isRecord(policy) || policy.schemaVersion !== 1 || !isRecord(policy.workspaces)) {
     throw new ToolError("invalid_skill_policy", "Expected a version 1 workspace skill policy.");
   }
-  const members = Object.hasOwn(policy.workspaces, workspace) ? policy.workspaces[workspace] : undefined;
+  return policy.workspaces;
+}
+
+async function membersFor(root: string, workspace: string): Promise<Member[]> {
+  return parseMembers(await loadPolicyWorkspaces(root), workspace);
+}
+
+function parseMembers(workspaces: Record<string, unknown>, workspace: string): Member[] {
+  const members = Object.hasOwn(workspaces, workspace) ? workspaces[workspace] : undefined;
   if (!Array.isArray(members)) {
     throw new ToolError("skill_access_denied", "The credential cannot access this workspace.");
   }
@@ -59,4 +68,16 @@ export async function loadWorkspaceActor(root: string, workspace: string, id: st
 
 export function requireReviewer(actor: SkillActor) {
   if (actor.role !== "reviewer") throw new ToolError("skill_review_denied", "A workspace reviewer must make this decision.");
+}
+
+/** Credential variables named in the policy, when none of them is set in this process's environment. */
+export async function missingCredentialVariables(root: string): Promise<string[]> {
+  let names: string[];
+  try {
+    const workspaces = await loadPolicyWorkspaces(root);
+    names = Object.keys(workspaces).flatMap((workspace) => parseMembers(workspaces, workspace)).map((member) => member.tokenEnv);
+  } catch {
+    return []; // A missing or invalid policy is reported when a request needs it; this is only a startup hint.
+  }
+  return names.some((name) => Bun.env[name]) ? [] : names;
 }

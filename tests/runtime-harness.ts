@@ -47,3 +47,20 @@ export async function runJson(args: string[], env: Record<string, string | undef
   try { return JSON.parse(output); }
   catch { throw new Error(args.join(" ") + " printed invalid JSON: " + output + diagnostics); }
 }
+
+/**
+ * Sets the given variables on `Bun.env` for the duration of `fn`, then restores each to its
+ * previous value (deleting any that were unset before). A value of `undefined` unsets the variable.
+ */
+export async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
+  const previous = Object.fromEntries(Object.keys(vars).map((key) => [key, Bun.env[key]]));
+  const apply = (values: Record<string, string | undefined>) => {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete Bun.env[key];
+      else Bun.env[key] = value;
+    }
+  };
+  apply(vars);
+  try { return await fn(); }
+  finally { apply(previous); }
+}

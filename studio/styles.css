@@ -23,6 +23,9 @@
   --sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, Consolas, monospace;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --shadow-drawer: 0 0 60px rgba(0, 0, 0, 0.6);
+  --shadow-composer: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 20px 50px -30px rgba(0, 0, 0, 0.9);
   color-scheme: dark;
 }
 
@@ -175,7 +178,7 @@ code { background: var(--raise-2); border: 1px solid var(--line); border-radius:
 .composer {
   position: relative; text-align: left; background: var(--raise); border: 1px solid var(--line-2); border-radius: var(--r-3);
   padding: 14px 14px 10px 16px; transition: border-color 0.15s, box-shadow 0.15s;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 20px 50px -30px rgba(0, 0, 0, 0.9);
+  box-shadow: var(--shadow-composer);
 }
 .composer::after {
   content: ""; position: absolute; left: 18px; right: 18px; bottom: -1px; height: 1px; border-radius: 1px; opacity: 0.55;
@@ -318,12 +321,33 @@ button.table-row:hover { background: var(--raise); }
   .inspector { display: none; }
   .split, .arms { grid-template-columns: 1fr; }
 }
+.menu-button { display: none; }
 @media (max-width: 760px) {
   .app, .app.with-inspector { grid-template-columns: 1fr; }
   .sidebar { display: none; }
+  .menu-button { display: grid; width: 44px; height: 44px; margin-left: -10px; flex: none; }
+  .topbar { height: 56px; padding: 0 12px 0 16px; }
+  .topbar .icon-button { width: 44px; height: 44px; }
+  .menu-open .sidebar {
+    display: flex; position: fixed; z-index: 20; inset: 0 auto 0 0; width: min(300px, 86vw);
+    border-right: 1px solid var(--line-2); box-shadow: var(--shadow-drawer); overflow-y: auto;
+    padding-top: max(12px, env(safe-area-inset-top)); animation: drawer-in 0.2s var(--ease) both;
+  }
+  .scrim { position: fixed; inset: 0; z-index: 19; background: var(--scrim); animation: fade-in 0.2s ease both; }
+  .new-run, .nav-item, .workspace-main, .history-item { min-height: 44px; }
+  .sidebar .icon-button.small { width: 44px; height: 44px; }
+  .reveal { opacity: 1; margin-right: 0; }
+  .send { width: 44px; height: 44px; }
+  .icon-button, .icon-button.small { width: 44px; height: 44px; }
+  .button, .button.small, .field input { height: 44px; }
+  .field input { font-size: 16px; }
+  .composer textarea { min-height: 44px; font-size: 16px; }
+  .center { padding: 24px 16px; }
   .hint { display: none; }
   .empty h2 { font-size: 24px; }
 }
+@keyframes drawer-in { from { transform: translateX(-100%); } }
+@keyframes fade-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
