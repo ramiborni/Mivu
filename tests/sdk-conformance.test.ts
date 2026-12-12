@@ -28,7 +28,7 @@ const sdks: Sdk[] = [
   ] },
   { name: "php", tools: ["php"], steps: (dir) => [{ cwd: dir, args: ["php", "conformance.php"] }] },
   { name: "ruby", tools: ["ruby"], steps: (dir) => [{ cwd: dir, args: ["ruby", "-Ilib", "conformance.rb"] }] },
-  { name: "cpp", tools: ["cmake"], steps: (dir) => [
+  { name: "cpp", tools: ["cmake", "curl-config"], steps: (dir) => [
     { cwd: dir, args: ["cmake", "-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE=Release"] },
     { cwd: dir, args: ["cmake", "--build", "build", "--config", "Release"] },
     { cwd: dir, args: [join(dir, "build", process.platform === "win32" ? "Release/mivu_conformance" + exe : "mivu_conformance")] },

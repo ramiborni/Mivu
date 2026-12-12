@@ -12,7 +12,7 @@ Clients for the Mivu runtime server (`mivu server`, protocol v1). The server is 
 | Java | [java](java) | Java 17+, no extra packages | `dev.mivu` |
 | PHP | [php](php) | PHP 8.1+ with `curl` and `json` | `mivu/client` |
 | Ruby | [ruby](ruby) | Ruby 3.1+, standard library only | `mivu` |
-| C++ | [cpp](cpp) | C++17, libcurl, CMake 3.20+ (fetches nlohmann/json) | `mivu::client` |
+| C++ | [cpp](cpp) | C++17, libcurl with its dev headers (`curl-config`), CMake 3.20+ (fetches nlohmann/json) | `mivu::client` |
 
 Every client is tested against a live Mivu server by [tests/sdk-conformance.test.ts](../tests/sdk-conformance.test.ts). Each one exposes the same five calls, with names in that language's usual style.
 
