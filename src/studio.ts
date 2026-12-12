@@ -64,6 +64,10 @@ export function startStudio(root: string, port: number) {
             requireReviewer(actor);
             return Response.json(skills.decide(id, data.action === "skill-approve" ? "approved" : "rejected", actor.id, null));
           }
+          if (id && (data.action === "skill-promote" || data.action === "skill-rollback")) {
+            requireReviewer(actor);
+            return Response.json(skills.deploy(id, actor.id, data.action === "skill-rollback"));
+          }
           return Response.json({ error: "invalid_action" }, { status: 400 });
         } finally { skills.close(); }
       } catch (error) {

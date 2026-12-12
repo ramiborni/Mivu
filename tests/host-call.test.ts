@@ -684,6 +684,15 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       expect((await (await api("overview", undefined, "reviewer-b", "demo-b")).json()).jobs).toEqual([]);
       expect((await api("skill-show", first.id, "reviewer-b", "demo-b")).status).toBe(404);
       expect((await (await api("skill-approve", pending.id)).json()).status).toBe("approved");
+      const contributorStudioPromotion = await api("skill-promote", next.id, "author-a");
+      expect(contributorStudioPromotion.status).toBe(403);
+      expect((await contributorStudioPromotion.json()).error).toBe("skill_review_denied");
+      expect((await (await api("skill-promote", pending.id)).json()).error).toBe("skill_replay_required");
+      expect((await (await api("skill-promote", next.id)).json()).revision).toBe(2);
+      expect((await (await api("overview")).json()).active).toMatchObject([{ proposalId: next.id, revision: 2 }]);
+      expect((await api("skill-rollback", next.id, "author-a")).status).toBe(403);
+      expect((await (await api("skill-rollback", next.id)).json())).toMatchObject({ proposalId: first.id, revision: 1 });
+      expect((await (await api("overview")).json()).active).toMatchObject([{ proposalId: first.id, revision: 1 }]);
       expect((await (await api("job-approve", job.id)).json()).state).toBe("approved");
 
       const revoked = await runCli(["automation", "deliver", job.id, "--root", project, "--workspace", "demo-a"], reader, baseUrl,
