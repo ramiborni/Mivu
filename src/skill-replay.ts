@@ -1,106 +1,115 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
+import { agentMessages, isDate, runAgentLoop, type AppliedSkill, type LoopOutcome } from "./agent-loop";
+import { grade, readExpectation, type Expectation } from "./expectations";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
-import { openModel, selectTool } from "./model";
+import { openModel } from "./model";
+import { activeSkills } from "./workspace-agent";
 
-import { orderMessages, readOrderAnswer, renderOrderAnswer, type OrderAnswer as Answer } from "./order-answer";
-type Observation = Answer | { outcome: "error"; code: string };
-type Fixture = { outcome: "ok"; status: string } | { outcome: "denied" };
-type ReplayCase = { id: string; orderId: string; question: string; host: Fixture; expected: Answer };
-type CaseResult = {
-  id: string;
-  orderId: string;
-  question: string;
-  fixture: Fixture;
-  expected: Answer;
-  baseline: Observation;
-  candidate: Observation;
-  baselinePassed: boolean;
-  candidatePassed: boolean;
-};
+/** A recorded host response the replay returns instead of calling the host. */
+type Fixture = { tool: string; args?: Record<string, string>; result?: unknown; status?: number };
+type ReplayCase = { id: string; question: string; today?: string; fixtures: Fixture[]; expect: Expectation };
+type Observation = LoopOutcome & { failures: string[] };
 type Revision = { id: string; skill: string; baseRevision: number; revision: number | null; draft: string };
 
-function validText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.trim().length > 0 && value.length <= max;
+function invalid(message: string) {
+  return new ToolError("invalid_replay_cases", message);
 }
 
-async function loadCases(file: string) {
+function readFixture(value: unknown, tools: ReadonlySet<string>): Fixture {
+  if (!isRecord(value) || typeof value.tool !== "string" || !tools.has(value.tool)) {
+    throw invalid("Each fixture must name a registered tool.");
+  }
+  const { tool, args, result, status } = value;
+  if (args !== undefined && (!isRecord(args) || Object.values(args).some((item) => typeof item !== "string"))) {
+    throw invalid("Fixture arguments must be string values.");
+  }
+  const hasStatus = status !== undefined;
+  if (hasStatus === (result !== undefined)
+    || (hasStatus && (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 599))) {
+    throw invalid("Each fixture needs either a result or an HTTP error status from 400 to 599.");
+  }
+  return { tool, ...(args ? { args: args as Record<string, string> } : {}), ...(hasStatus ? { status: status as number } : { result }) };
+}
+
+async function loadCases(file: string, tools: ReadonlySet<string>) {
   let text: string;
   let data: unknown;
   try {
     text = await Bun.file(file).text();
-    data = JSON.parse(text.replace(/^\uFEFF/, ""));
+    data = JSON.parse(text.replace(/^﻿/, ""));
   } catch {
-    throw new ToolError("invalid_replay_cases", "Unable to read the replay cases JSON file.");
+    throw invalid("Unable to read the replay cases JSON file.");
   }
-  if (!isRecord(data) || data.schemaVersion !== 1 || !Array.isArray(data.cases)
+  if (!isRecord(data) || data.schemaVersion !== 2 || !Array.isArray(data.cases)
     || data.cases.length === 0 || data.cases.length > 30) {
-    throw new ToolError("invalid_replay_cases", "Provide one to thirty cases in a version 1 replay file.");
+    throw invalid("Provide one to thirty cases in a version 2 replay file.");
   }
   const ids = new Set<string>();
   const cases: ReplayCase[] = [];
   for (const entry of data.cases) {
     if (!isRecord(entry) || typeof entry.id !== "string" || !argumentPattern.test(entry.id) || ids.has(entry.id)
-      || typeof entry.orderId !== "string" || !argumentPattern.test(entry.orderId) || !validText(entry.question, 1_000)
-      || !isRecord(entry.host)) {
-      throw new ToolError("invalid_replay_cases", "Each case needs a unique ID, order ID, question, and synthetic host outcome.");
+      || typeof entry.question !== "string" || !entry.question.trim() || entry.question.length > 1_000
+      || (entry.today !== undefined && !isDate(entry.today)) || !Array.isArray(entry.fixtures) || entry.fixtures.length > 20) {
+      throw invalid("Each case needs a unique ID, a question, an optional YYYY-MM-DD date, and up to twenty fixtures.");
     }
-    const expected = readOrderAnswer(entry.expected);
-    const host: Fixture | null = entry.host.outcome === "denied" ? { outcome: "denied" }
-      : entry.host.outcome === "ok" && validText(entry.host.status, 120)
-        ? { outcome: "ok", status: entry.host.status } : null;
-    if (!expected || !host || (host.outcome === "denied") !== (expected.outcome === "denied")) {
-      throw new ToolError("invalid_replay_cases", "Expected results must match the case's allowed or denied host outcome.");
-    }
+    const expectation = readExpectation(entry.expect);
+    if (!expectation) throw invalid("Each case needs at least one expectation: calls, denied, contains, or notContains.");
     ids.add(entry.id);
-    cases.push({ id: entry.id, orderId: entry.orderId, question: entry.question, host, expected });
+    cases.push({
+      id: entry.id, question: entry.question.trim(), ...(entry.today ? { today: entry.today as string } : {}),
+      fixtures: entry.fixtures.map((fixture) => readFixture(fixture, tools)), expect: expectation,
+    });
   }
   return { cases, digest: createHash("sha256").update(text).digest("hex") };
 }
 
-function score(expected: Answer, observed: Observation) {
-  return isDeepStrictEqual(expected, observed);
+function fixtureDispatch(fixtures: Fixture[]) {
+  return async (name: string, args: ReadonlyMap<string, string>) => {
+    const fixture = fixtures.find((item) => item.tool === name
+      && Object.entries(item.args ?? {}).every(([key, value]) => args.get(key) === value));
+    if (!fixture) throw new ToolError("fixture_missing", "The replay case has no recorded response for this call.");
+    if (fixture.status === 401 || fixture.status === 403) throw new ToolError("host_denied", "The host denied the tool call.", fixture.status);
+    if (fixture.status) throw new ToolError("host_error", "The host could not complete the tool call.", fixture.status);
+    return fixture.result;
+  };
 }
 
+/**
+ * Compares the workspace's current skills (baseline) with the same set where this proposal's draft
+ * replaces its skill (candidate). Tool calls are answered from case fixtures; replay never dispatches to the host.
+ */
 export async function replaySkill(root: string, workspace: string, proposal: Revision, file: string) {
-  const { cases, digest } = await loadCases(file);
-  // Only the public tool definition is used. Replay has no HTTP tool dispatch path.
+  // Only the public tool definitions are used. Replay has no HTTP dispatch path.
   const { definitions } = await openHttpToolSession(root);
-  const tool = definitions.find(({ function: definition }) => definition.name === "getOrderStatus");
-  if (!tool || !isDeepStrictEqual([...tool.function.parameters.required].sort(), ["orderId", "workspaceId"])) {
-    throw new ToolError("invalid_replay_tool", "Replay requires a registered getOrderStatus tool with workspaceId and orderId.");
-  }
+  const { cases, digest } = await loadCases(file, new Set(definitions.map(({ function: definition }) => definition.name)));
+  const active = activeSkills(root, workspace);
+  const baselineSkills: AppliedSkill[] = active;
+  const candidateSkills: AppliedSkill[] = [
+    ...active.filter((item) => item.skill !== proposal.skill),
+    { skill: proposal.skill, revision: proposal.revision, draft: proposal.draft },
+  ].sort((a, b) => a.skill.localeCompare(b.skill));
 
   const model = openModel();
-  async function observe(entry: ReplayCase, draft?: string): Promise<Observation> {
-    const messages = orderMessages(entry.question + "\nOrder: " + entry.orderId, workspace, draft);
-    try {
-      const request = await selectTool(model, messages, [tool]);
-      if (request.name !== "getOrderStatus" || request.args.size !== 2 || request.args.get("workspaceId") !== workspace
-        || request.args.get("orderId") !== entry.orderId) {
-        return { outcome: "error", code: "unexpected_fixture_call" };
-      }
-      const response = entry.host.outcome === "denied" ? { error: "host_denied", status: 403 }
-        : { orderId: entry.orderId, status: entry.host.status };
-      return await renderOrderAnswer(model, messages, request, response);
-    } catch (error) {
-      return { outcome: "error", code: error instanceof ToolError ? (error.code === "invalid_order_answer" ? "invalid_replay_answer" : error.code) : "replay_error" };
-    }
+  async function observe(entry: ReplayCase, skills: AppliedSkill[]): Promise<Observation> {
+    const outcome = await runAgentLoop({
+      model, tools: definitions, dispatch: fixtureDispatch(entry.fixtures), workspace,
+      messages: agentMessages(entry.question, { workspace, skills, today: entry.today }),
+    });
+    return { ...outcome, failures: grade(entry.expect, outcome).failures };
   }
 
-  const results: CaseResult[] = [];
+  const results = [];
   for (const entry of cases) {
-    const baseline = await observe(entry);
-    const candidate = await observe(entry, proposal.draft);
+    const baseline = await observe(entry, baselineSkills);
+    const candidate = await observe(entry, candidateSkills);
     results.push({
-      id: entry.id, orderId: entry.orderId, question: entry.question, fixture: entry.host,
-      expected: entry.expected, baseline, candidate,
-      baselinePassed: score(entry.expected, baseline), candidatePassed: score(entry.expected, candidate),
+      id: entry.id, question: entry.question, expect: entry.expect, baseline, candidate,
+      baselinePassed: baseline.failures.length === 0, candidatePassed: candidate.failures.length === 0,
     });
   }
   const improved = results.filter((row) => !row.baselinePassed && row.candidatePassed).map((row) => row.id);
   const regressed = results.filter((row) => row.baselinePassed && !row.candidatePassed).map((row) => row.id);
-  const errors = results.filter((row) => row.baseline.outcome === "error" || row.candidate.outcome === "error").map((row) => row.id);
+  const errors = results.filter((row) => row.baseline.status === "failed" || row.candidate.status === "failed").map((row) => row.id);
   const candidateFailures = results.filter((row) => !row.candidatePassed).map((row) => row.id);
   const verdict = regressed.length ? "regressed"
     : (!errors.length && !candidateFailures.length && improved.length ? "passed" : "inconclusive");
@@ -116,8 +125,8 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
     caseSetSha256: digest,
     recordedAt: new Date().toISOString(),
     model: model.model,
-    host: "synthetic-order-fixture",
-    baseline: "agent-without-skill",
+    host: "replay-fixtures",
+    baseline: { skills: baselineSkills.map(({ skill, revision }) => ({ skill, revision })) },
     verdict,
     summary: {
       caseCount: results.length,

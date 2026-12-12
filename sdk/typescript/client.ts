@@ -72,7 +72,7 @@ export class MivuClient {
       redirect: "error",
       signal: AbortSignal.timeout(90_000),
     });
-    let result;
+    let result: any;
     try { result = await response.json(); }
     catch { throw new MivuClientError(response.status, "invalid_response", "Mivu returned invalid JSON."); }
     if (!response.ok) {

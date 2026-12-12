@@ -17,7 +17,7 @@ type ToolDefinition = Awaited<ReturnType<typeof openHttpToolSession>>["definitio
 export type ExternalAgent = (input: { workspace: string; question: string; tools: ToolDefinition[] }) => Promise<unknown>;
 type RunInput =
   | { mode: "workflow"; tool: string; args: Record<string, unknown> }
-  | { mode: "native"; question: string; orderId?: string }
+  | { mode: "native"; question: string }
   | { mode: "external"; question: string };
 
 function json(value: unknown, status = 200) {
@@ -25,15 +25,13 @@ function json(value: unknown, status = 200) {
 }
 
 function readRunInput(input: Record<string, unknown>): RunInput {
-  const { mode, question, orderId, tool, args } = input;
+  const { mode, question, tool, args } = input;
   if (mode === "workflow" && typeof tool === "string" && toolName.test(tool) && isRecord(args)) {
     return { mode, tool, args };
   }
-  if ((mode === "native" || mode === "external") && typeof question === "string" && question.trim() && question.length <= 4096) {
-    if (mode === "external" && orderId === undefined) return { mode, question: question.trim() };
-    if (mode === "native" && (orderId === undefined || (typeof orderId === "string" && argumentPattern.test(orderId)))) {
-      return { mode, question: question.trim(), orderId };
-    }
+  if ((mode === "native" || mode === "external") && typeof question === "string" && question.trim() && question.length <= 4096
+    && Object.keys(input).length === 2) {
+    return { mode, question: question.trim() };
   }
   throw new ToolError("invalid_run", "Supply workflow tool and args, or a question for native or external mode.");
 }
@@ -184,8 +182,8 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
         const input = readRunInput(body);
         const allowed = await allowedTools(root, workspace);
         if (input.mode === "native") {
-          if (!allowed.has("getOrderStatus")) throw new ToolError("workspace_tool_denied", "The workspace has not enabled getOrderStatus.");
-          return json(await runWorkspaceAgent(root, workspace, actor, input.question, input.orderId));
+          if (!allowed.size) throw new ToolError("workspace_tool_denied", "The workspace has no allowed tools.");
+          return json(await runWorkspaceAgent(root, workspace, actor, input.question, { allowedTools: allowed }));
         }
         return json(await runTool(root, workspace, actor, input, allowed, options.externalAgent));
       } catch (error) {

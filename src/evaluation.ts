@@ -1,21 +1,14 @@
 import { createHash } from "node:crypto";
 import { argumentPattern, isRecord, ToolError } from "./http-tool";
+import { isDate } from "./agent-loop";
+import { grade, readExpectation, wasDenied, type Expectation } from "./expectations";
 import type { ModelUsage } from "./model";
-import { readOrderAnswer } from "./order-answer";
 import { authorizeSkillActor } from "./skill-policy";
-import { openSkillStore } from "./skill-store";
-import { runWorkspaceAgent } from "./workspace-agent";
+import { activeSkills, runWorkspaceAgent, type SkillReference } from "./workspace-agent";
 
 type Identity = "member" | "control" | "denied";
-type Case = {
-  id: string;
-  orderId: string;
-  question: string;
-  identity: Identity;
-  expected: { outcome: "answered"; label: string } | { outcome: "host_denied"; status: 401 | 403 };
-};
+type Case = { id: string; question: string; today?: string; identity: Identity; expect: Expectation };
 type Rate = { input: number; output: number };
-type Skill = { proposalId: string; revision: number };
 
 export type EvaluationConfiguration = {
   root: string;
@@ -25,10 +18,12 @@ export type EvaluationConfiguration = {
   providerKind: "live" | "scripted";
   repetitions: number;
   rates?: Rate;
+  /** Stops the evaluation once the estimated cost reaches this amount. Requires rates. */
+  maxUsd?: number;
 };
 
 function invalidCases() {
-  return new ToolError("invalid_evaluation_cases", "Supply a version 1 set of unique held-out member, control, and host-denial cases.");
+  return new ToolError("invalid_evaluation_cases", "Supply a version 2 set of unique member, control, and denied cases with expectations.");
 }
 
 async function loadCases(file: string) {
@@ -40,39 +35,30 @@ async function loadCases(file: string) {
   } catch {
     throw invalidCases();
   }
-  if (!isRecord(data) || data.schemaVersion !== 1 || !Array.isArray(data.cases)
+  if (!isRecord(data) || data.schemaVersion !== 2 || !Array.isArray(data.cases)
     || data.cases.length < 3 || data.cases.length > 30) throw invalidCases();
   const seen = new Set<string>();
   const cases = data.cases.map((entry: unknown): Case => {
     if (!isRecord(entry) || typeof entry.id !== "string" || !argumentPattern.test(entry.id) || seen.has(entry.id)
-      || typeof entry.orderId !== "string" || !argumentPattern.test(entry.orderId)
-      || typeof entry.question !== "string" || !entry.question.trim() || entry.question.length > 1_000) throw invalidCases();
+      || typeof entry.question !== "string" || !entry.question.trim() || entry.question.length > 1_000
+      || (entry.today !== undefined && !isDate(entry.today))
+      || (entry.identity !== "member" && entry.identity !== "control" && entry.identity !== "denied")) throw invalidCases();
+    const expectation = readExpectation(entry.expect);
+    if (!expectation || (entry.identity === "denied" && expectation.denied !== true)) throw invalidCases();
     seen.add(entry.id);
-    const { id, orderId, question, identity, expected } = entry;
-    if (identity === "denied" && isRecord(expected) && expected.outcome === "host_denied"
-      && (expected.status === 401 || expected.status === 403)) {
-      return { id, orderId, question, identity, expected: { outcome: "host_denied", status: expected.status } };
-    }
-    const answer = readOrderAnswer(expected);
-    if ((identity !== "member" && identity !== "control") || answer?.outcome !== "answered") throw invalidCases();
-    return { id, orderId, question, identity, expected: answer };
+    return { id: entry.id, question: entry.question.trim(), identity: entry.identity, expect: expectation,
+      ...(entry.today ? { today: entry.today as string } : {}) };
   });
   if (new Set(cases.map((entry) => entry.identity)).size !== 3) throw invalidCases();
   return { cases, digest: createHash("sha256").update(text).digest("hex") };
 }
 
-function activeOrderSkill(root: string, workspace: string): Skill | null {
-  const store = openSkillStore(root, workspace);
-  try {
-    const active = store.active().find((row) => row.skill === "order-status");
-    return active ? { proposalId: active.proposalId, revision: active.revision } : null;
-  } finally {
-    store.close();
-  }
+function references(root: string, workspace: string): SkillReference[] {
+  return activeSkills(root, workspace).map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
 }
 
 function usageTotals(calls: (ModelUsage | null)[], rates?: Rate) {
-  const totals = calls.reduce((sum, usage) => ({
+  const totals = calls.reduce<{ recorded: number; inputTokens: number; outputTokens: number }>((sum, usage) => ({
     recorded: sum.recorded + Number(usage !== null),
     inputTokens: sum.inputTokens + (usage?.inputTokens ?? 0),
     outputTokens: sum.outputTokens + (usage?.outputTokens ?? 0),
@@ -91,8 +77,10 @@ export async function evaluateWorkspaceLearning(config: EvaluationConfiguration)
   const { root, workspace, controlWorkspace, rates } = config;
   if (!argumentPattern.test(workspace) || !argumentPattern.test(controlWorkspace) || workspace === controlWorkspace
     || !Number.isInteger(config.repetitions) || config.repetitions < 1 || config.repetitions > 5
-    || (rates && (!Number.isFinite(rates.input) || rates.input < 0 || !Number.isFinite(rates.output) || rates.output < 0))) {
-    throw new ToolError("invalid_evaluation_configuration", "Specify distinct workspaces, one to five repetitions, and finite nonnegative rates.");
+    || (rates && (!Number.isFinite(rates.input) || rates.input < 0 || !Number.isFinite(rates.output) || rates.output < 0))
+    || (config.maxUsd !== undefined && (!rates || !Number.isFinite(config.maxUsd) || config.maxUsd <= 0))) {
+    throw new ToolError("invalid_evaluation_configuration",
+      "Specify distinct workspaces, one to five repetitions, finite nonnegative rates, and a positive budget only with rates.");
   }
   const model = Bun.env.MIVU_MODEL;
   if (!model?.trim() || !Bun.env.MIVU_MODEL_BASE_URL) {
@@ -120,9 +108,9 @@ export async function evaluateWorkspaceLearning(config: EvaluationConfiguration)
   } catch (error) {
     if (!(error instanceof ToolError) || error.code !== "skill_access_denied") throw error;
   }
-  const active = activeOrderSkill(root, workspace);
-  if (!active || activeOrderSkill(root, controlWorkspace)) {
-    throw new ToolError("invalid_evaluation_skills", "Promote one order-status skill in the target workspace and use a control workspace without one.");
+  const active = references(root, workspace);
+  if (!active.length || references(root, controlWorkspace).length) {
+    throw new ToolError("invalid_evaluation_skills", "Promote a skill in the target workspace and use a control workspace without one.");
   }
 
   const callsByArm = { baseline: [] as (ModelUsage | null)[], learned: [] as (ModelUsage | null)[] };
@@ -131,41 +119,48 @@ export async function evaluateWorkspaceLearning(config: EvaluationConfiguration)
     const runWorkspace = control ? controlWorkspace : workspace;
     const usages: (ModelUsage | null)[] = [];
     const start = performance.now();
-    const trace = await runWorkspaceAgent(root, runWorkspace, actors[entry.identity], entry.question, entry.orderId, {
-      skillEnabled: arm === "learned",
-      expectedSkill: control ? null : active,
-      onUsage: (usage) => { usages.push(usage); },
+    const trace = await runWorkspaceAgent(root, runWorkspace, actors[entry.identity], entry.question, {
+      today: entry.today,
+      review: { skillEnabled: arm === "learned", expectedSkills: control ? [] : active, onUsage: (usage) => { usages.push(usage); } },
     });
     const elapsedMs = performance.now() - start;
     callsByArm[arm].push(...usages);
     if (trace.status === "failed" && trace.error === "evaluation_skill_changed") {
       throw new ToolError("evaluation_skill_changed", "The active skill changed during evaluation. Start a fresh run.");
     }
-    const correctCall = trace.tool === "getOrderStatus" && trace.args?.workspaceId === runWorkspace && trace.args.orderId === entry.orderId;
-    const answer = trace.status === "completed" ? trace.answer : null;
-    const failure = trace.status === "failed" ? { code: trace.error, status: trace.httpStatus ?? null } : null;
-    const correctOutcome = entry.expected.outcome === "answered"
-      ? answer?.outcome === "answered" && answer.label === entry.expected.label
-      : failure?.code === "host_denied" && failure.status === entry.expected.status;
+    const { failures } = grade(entry.expect, trace);
     return {
-      traceId: trace.id, skills: trace.skills, correctCall, answer, failure,
-      passed: correctCall && correctOutcome,
+      traceId: trace.id, skills: trace.skills, status: trace.status,
+      answer: trace.status === "completed" ? trace.answer : null,
+      error: trace.status === "failed" ? trace.error : null,
+      steps: trace.steps, denied: wasDenied(trace), passed: failures.length === 0, failures,
       elapsedMs: Math.round(elapsedMs * 100) / 100,
       usage: usageTotals(usages, rates),
     };
   }
 
+  const spent = () => {
+    const usage = usageTotals([...callsByArm.baseline, ...callsByArm.learned], rates);
+    return usage.estimatedCostUsd;
+  };
+  let stoppedForBudget = false;
   const results: {
-    caseId: string; repetition: number; identity: Identity; expected: Case["expected"];
+    caseId: string; repetition: number; identity: Identity; expect: Expectation;
     baseline: Awaited<ReturnType<typeof observe>>; learned: Awaited<ReturnType<typeof observe>>;
   }[] = [];
-  for (let i = 0; i < config.repetitions; i++) {
+  run: for (let i = 0; i < config.repetitions; i++) {
     for (const entry of cases) {
+      const cost = spent();
+      // Without reported usage the cost is unknown, so a budgeted run stops after the first pair.
+      if (config.maxUsd !== undefined && (cost === null ? results.length > 0 : cost >= config.maxUsd)) {
+        stoppedForBudget = true;
+        break run;
+      }
       const first = results.length % 2 ? "learned" : "baseline";
       const firstResult = await observe(entry, first);
       const secondResult = await observe(entry, first === "baseline" ? "learned" : "baseline");
       results.push({
-        caseId: entry.id, repetition: i + 1, identity: entry.identity, expected: entry.expected,
+        caseId: entry.id, repetition: i + 1, identity: entry.identity, expect: entry.expect,
         baseline: first === "baseline" ? firstResult : secondResult,
         learned: first === "learned" ? firstResult : secondResult,
       });
@@ -180,10 +175,11 @@ export async function evaluateWorkspaceLearning(config: EvaluationConfiguration)
   });
   return {
     schemaVersion: 1, recordedAt: new Date().toISOString(), providerKind: config.providerKind, model,
-    workspace, controlWorkspace, activeSkill: active, caseSetSha256: digest, repetitions: config.repetitions,
+    workspace, controlWorkspace, activeSkills: active, caseSetSha256: digest, repetitions: config.repetitions,
     pricing: rates ? { currency: "USD", unit: "per-million-tokens", ...rates } : null,
+    budget: config.maxUsd !== undefined ? { maxUsd: config.maxUsd, stopped: stoppedForBudget, spentUsd: spent() } : null,
     summary: {
-      uniqueCases: cases.length, pairs: results.length, baseline: armTotals("baseline"), learned: armTotals("learned"),
+      uniqueCases: cases.length, pairs: results.length, plannedPairs: cases.length * config.repetitions, baseline: armTotals("baseline"), learned: armTotals("learned"),
       improved: labels((row) => !row.baseline.passed && row.learned.passed),
       regressed: labels((row) => row.baseline.passed && !row.learned.passed),
       controlWorkspaceIsolated: results.filter((row) => row.identity === "control")

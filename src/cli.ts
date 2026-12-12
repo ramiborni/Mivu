@@ -175,7 +175,9 @@ async function main(argv: string[]) {
       if (trace.status === "failed") process.exitCode = 1;
       return;
     }
-    console.log(JSON.stringify(await runAgent(values.root, positionals[0])));
+    const outcome = await runAgent(values.root, positionals[0]);
+    console.log(JSON.stringify(outcome));
+    if (outcome.status === "failed") process.exitCode = 1;
     return;
   }
   const [command, action, ...rest] = argv;

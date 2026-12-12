@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { orderAgent, startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -409,80 +410,94 @@ test("keeps discovery available when inspection is malformed or Codex is absent"
   });
 });
 
+const lookup = (turn: Turn): Reply => turn.toolResults.length
+  ? { answer: turn.toolResults[0].error ? "I can't access that order." : "Order ord-100 is " + turn.toolResults[0].status + "." }
+  : { calls: [{ name: "getOrderStatus", args: { workspaceId: "demo-a", orderId: "ord-100" } }] };
+
 async function withScriptedModel(
-  calls: { name: string; arguments: string }[],
-  run: (modelEnv: Record<string, string>, requests: unknown[]) => Promise<void>,
+  reply: (turn: Turn) => Reply,
+  run: (modelEnv: Record<string, string>, requests: any[]) => Promise<void>,
 ) {
-  const requests: unknown[] = [];
-  const provider = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    async fetch(request) {
-      if (new URL(request.url).pathname !== "/v1/chat/completions" || request.method !== "POST"
-        || request.headers.get("Authorization") !== "Bearer fixture-model-key") return new Response(null, { status: 403 });
-      requests.push(await request.json());
-      return Response.json({
-        choices: [{ message: {
-          tool_calls: calls.map((fn, index) => ({ type: "function", id: "fixture-" + index, function: fn })),
-        } }],
-      });
-    },
-  });
+  const provider = startScriptedModel((turn) => turn.headers.get("Authorization") === "Bearer fixture-model-key"
+    ? reply(turn) : new Response(null, { status: 403 }));
   try {
     return await run({
       MIVU_MODEL: "fixture-scripted",
-      MIVU_MODEL_BASE_URL: provider.url.origin + "/v1",
+      MIVU_MODEL_BASE_URL: provider.url,
       MIVU_MODEL_API_KEY: "fixture-model-key",
-    }, requests);
+    }, provider.requests);
   } finally {
-    provider.stop(true);
+    provider.stop();
   }
 }
 
-const orderStatusCall = {
-  name: "getOrderStatus", arguments: JSON.stringify({ workspaceId: "demo-a", orderId: "ord-100" }),
-};
-
-test("runs a requested tool through the generated binding and keeps credentials out of model context", async () => {
+test("answers through the generated binding and keeps credentials out of model context", async () => {
   await withOpenApi(async (project, openapi) => {
     expect((await approve(project, await saveProposal(project, openapi))).exitCode).toBe(0);
-    await withScriptedModel([orderStatusCall], async (modelEnv, requests) => {
+    await withScriptedModel(lookup, async (modelEnv, requests) => {
       const args = ["run", "--root", project, "What's the status of order ord-100 in demo-a?"];
       const allowed = await runCli(args, reader, baseUrl, modelEnv);
       expect(allowed.exitCode).toBe(0);
       expect(JSON.parse(allowed.stdout)).toEqual({
-        status: "completed", tool: "getOrderStatus", result: { orderId: "ord-100", status: "shipped" },
+        status: "completed", answer: "Order ord-100 is shipped.",
+        steps: [{ tool: "getOrderStatus", args: { workspaceId: "demo-a", orderId: "ord-100" }, status: "completed",
+          result: { orderId: "ord-100", status: "shipped" } }],
       });
       const denied = await runCli(args, viewer, baseUrl, modelEnv);
-      expect(denied.exitCode).toBe(1);
-      expect(denied.stdout).toBe("");
-      expect(JSON.parse(denied.stderr)).toMatchObject({ error: "host_denied", status: 403 });
-      expect(requests).toHaveLength(2);
-      expect(requests[0]).toEqual(requests[1]);
-      expect(requests[0]).toMatchObject({ tools: [{ function: {
+      expect(denied.exitCode).toBe(0);
+      expect(JSON.parse(denied.stdout)).toMatchObject({ status: "completed", answer: "I can't access that order.",
+        steps: [{ status: "failed", error: "host_denied", httpStatus: 403 }] });
+      expect(denied.stdout).not.toContain("shipped");
+      expect(requests).toHaveLength(4);
+      expect(requests[0]).toEqual(requests[2]);
+      expect(requests[0]).toMatchObject({ tool_choice: "auto", tools: [{ function: {
         name: "getOrderStatus", parameters: { required: ["workspaceId", "orderId"], additionalProperties: false },
       } }] });
+      expect(requests[3].messages[3]).toMatchObject({ role: "tool", content: JSON.stringify({ error: "host_denied", httpStatus: 403 }) });
       expect(JSON.stringify(requests)).not.toMatch(/fixture-reader-a|fixture-viewer-a|fixture-model-key|MIVU_ORDERS_TOKEN|archiveOrder/);
     });
   });
 });
 
+const orderStatusCall = { name: "getOrderStatus", args: { workspaceId: "demo-a", orderId: "ord-100" } };
+
 test.each([
-  [[{ ...orderStatusCall, name: "invented" }], "tool_not_found"],
-  [[{ ...orderStatusCall, arguments: '{"workspaceId":"demo-a"}' }], "invalid_arguments"],
-  [[orderStatusCall, orderStatusCall], "tool_call_limit"],
-] as const)("blocks unsupported model requests before host dispatch (%#)", async (calls, error) => {
+  [{ ...orderStatusCall, name: "invented" }, "tool_not_found"],
+  [{ ...orderStatusCall, args: '{"workspaceId":"demo-a","orderId":7}' }, "invalid_arguments"],
+  [{ ...orderStatusCall, args: "not json" }, "invalid_arguments"],
+] as const)("returns unsupported model requests to the model without host dispatch (%#)", async (call, error) => {
   let dispatched = 0;
   const canary = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
     dispatched++;
     return Response.json({});
   } });
   try {
-    await withScriptedModel([...calls], async (modelEnv) => {
+    const reply = (turn: Turn): Reply => turn.toolResults.length ? { answer: "That request failed." } : { calls: [call] };
+    await withScriptedModel(reply, async (modelEnv) => {
       const result = await runCli(["run", "--root", hostRoot, "What is the order status?"], reader, canary.url.origin, modelEnv);
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr).error).toBe(error);
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ status: "completed", steps: [{ status: "failed", error }] });
       expect(dispatched).toBe(0);
+    });
+  } finally {
+    canary.stop(true);
+  }
+});
+
+test("stops a run that exceeds the tool call limit", async () => {
+  let dispatched = 0;
+  const canary = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    dispatched++;
+    return Response.json({ orderId: "ord-100", status: "shipped" });
+  } });
+  try {
+    await withScriptedModel(() => ({ calls: [orderStatusCall, orderStatusCall] }), async (modelEnv) => {
+      const result = await runCli(["run", "--root", hostRoot, "Keep checking order ord-100."], reader, canary.url.origin, modelEnv);
+      expect(result.exitCode).toBe(1);
+      const outcome = JSON.parse(result.stdout);
+      expect(outcome).toMatchObject({ status: "failed", error: "tool_call_limit" });
+      expect(outcome.steps).toHaveLength(5);
+      expect(dispatched).toBe(5);
     });
   } finally {
     canary.stop(true);
@@ -491,7 +506,7 @@ test.each([
 
 test("rehearses Phase 0 and measures manual and generated onboarding", async () => {
   await withOpenApi(async (project, openapi) => {
-    await withScriptedModel([orderStatusCall], async (modelEnv) => {
+    await withScriptedModel(lookup, async (modelEnv) => {
       const run = (root: string, token = reader) =>
         runCli(["run", "--root", root, "What is the status of order ord-100?"], token, baseUrl, modelEnv);
       const show = (step: string, output: string) =>
@@ -530,14 +545,15 @@ test("rehearses Phase 0 and measures manual and generated onboarding", async () 
       expect(JSON.parse(generated.stdout)).toEqual(JSON.parse(manual.stdout));
       show("generated binding call", generated.stdout);
 
+      const hostDenial = { steps: [{ status: "failed", error: "host_denied", httpStatus: 403 }] };
       const roleDenied = await run(project, viewer);
-      expect(roleDenied.exitCode).toBe(1);
-      expect(JSON.parse(roleDenied.stderr)).toMatchObject({ error: "host_denied", status: 403 });
-      show("role denial", roleDenied.stderr);
+      expect(roleDenied.exitCode).toBe(0);
+      expect(JSON.parse(roleDenied.stdout)).toMatchObject(hostDenial);
+      show("role denial", roleDenied.stdout);
       const crossWorkspace = await run(project, readerB);
-      expect(crossWorkspace.exitCode).toBe(1);
-      expect(JSON.parse(crossWorkspace.stderr)).toMatchObject({ error: "host_denied", status: 403 });
-      show("cross-workspace denial", crossWorkspace.stderr);
+      expect(crossWorkspace.exitCode).toBe(0);
+      expect(JSON.parse(crossWorkspace.stdout)).toMatchObject(hostDenial);
+      show("cross-workspace denial", crossWorkspace.stdout);
 
       const repeated = await approve(project, proposal);
       expect(repeated.exitCode).toBe(0);
@@ -574,29 +590,8 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       MIVU_FIXTURE_READER_A_TOKEN: reader, MIVU_FIXTURE_READER_B_TOKEN: readerB,
       MIVU_ORDERS_BASE_URL: baseUrl,
     };
-    const provider = Bun.serve({
-      port: 0, hostname: "127.0.0.1",
-      async fetch(request) {
-        const payload = await request.json();
-        const user = payload.messages[1].content;
-        const skill = payload.messages[0].content;
-        if (payload.tools) {
-          return Response.json({ choices: [{ message: { tool_calls: [{
-            id: "fixture", type: "function", function: { name: "getOrderStatus", arguments: JSON.stringify({
-              workspaceId: user.match(/Workspace: (demo-[ab])/)[1], orderId: user.match(/ord-\d+/)[0],
-            }) },
-          }] } }] });
-        }
-        const hostResponse = JSON.parse(payload.messages[3].content);
-        const label = skill.includes("Label every order") ? "awaiting dispatch"
-          : hostResponse.status !== "processing" ? hostResponse.status
-          : skill.includes("in fulfillment") ? "in fulfillment"
-            : skill.includes("awaiting dispatch") ? "awaiting dispatch" : hostResponse.status;
-        return Response.json({ choices: [{ message: { content: JSON.stringify(hostResponse.error
-          ? { outcome: "denied" } : { outcome: "answered", label }) } }] });
-      },
-    });
-    const configuration = { ...env, MIVU_MODEL: "phase-one-scripted", MIVU_MODEL_BASE_URL: provider.url.origin + "/v1" };
+    const provider = startScriptedModel(orderAgent);
+    const configuration = { ...env, MIVU_MODEL: "phase-one-scripted", MIVU_MODEL_BASE_URL: provider.url };
     const call = async (command: string, args: string[], token = "reviewer-a", workspace = "demo-a") =>
       runCli([command, ...args, "--root", project, "--workspace", workspace], reader, baseUrl,
         { ...configuration, MIVU_SKILLS_TOKEN: token });
@@ -615,7 +610,7 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
         "--correction", "Use the workspace wording for processing orders."], "author-a");
       const dataset = structuredClone(source);
       for (const entry of dataset.cases) {
-        if (entry.host.status === "processing") entry.expected.label = label;
+        if (entry.fixtures[0].result?.status === "processing") entry.expect.contains = [label];
       }
       await Bun.write(cases, JSON.stringify(dataset));
       return proposal;
@@ -623,7 +618,7 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
     let studio: ReturnType<typeof Bun.spawn> | undefined;
     try {
       const baseline = await result("run", [question], "author-a");
-      expect(baseline).toMatchObject({ skills: [], answer: { label: "processing" } });
+      expect(baseline).toMatchObject({ skills: [], answer: "Order ord-200 is processing." });
       const first = await propose("awaiting dispatch");
       const failedPromotion = await call("skill", ["promote", first.id]);
       expect(JSON.parse(failedPromotion.stderr).error).toBe("skill_not_approved");
@@ -634,9 +629,9 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       expect((await result("skill", ["promote", first.id])).revision).toBe(1);
       const firstRun = await result("run", [question], "author-a");
       expect(firstRun).toMatchObject({ workspace: "demo-a", skills: [{ proposalId: first.id, revision: 1 }],
-        answer: { label: "awaiting dispatch" } });
+        answer: "Order ord-200 is awaiting dispatch." });
       const otherRun = await result("run", [question], "reviewer-b", "demo-b");
-      expect(otherRun).toMatchObject({ workspace: "demo-b", skills: [], answer: { label: "processing" } });
+      expect(otherRun).toMatchObject({ workspace: "demo-b", skills: [], answer: "Order ord-200 is processing." });
 
       const next = await propose("in fulfillment");
       await result("skill", ["approve", next.id]);
@@ -645,7 +640,7 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       expect((await result("skill", ["replay", next.id, "--cases", cases])).verdict).toBe("passed");
       expect((await result("skill", ["promote", next.id])).revision).toBe(2);
       const secondRun = await result("run", [question], "author-a");
-      expect(secondRun).toMatchObject({ skills: [{ revision: 2 }], answer: { label: "in fulfillment" } });
+      expect(secondRun).toMatchObject({ skills: [{ revision: 2 }], answer: "Order ord-200 is in fulfillment." });
       expect((await result("skill", ["rollback", next.id])).revision).toBe(1);
 
       await Bun.write(draft, "Label every order as awaiting dispatch.");
@@ -661,7 +656,7 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       expect((await result("automation", ["tick"])).status).toBe("idle");
       expect((await result("automation", ["activate", schedule.id])).status).toBe("active");
       const job = await result("automation", ["tick"]);
-      expect(job).toMatchObject({ state: "waiting_approval", notification: "Order ord-200: awaiting dispatch" });
+      expect(job).toMatchObject({ state: "waiting_approval", notification: "Order ord-200 is awaiting dispatch." });
       const premature = await call("automation", ["deliver", job.id]);
       expect(JSON.parse(premature.stderr).error).toBe("job_delivery_denied");
 
@@ -684,7 +679,7 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       expect((await api("job-approve", job.id, "author-a")).status).toBe(403);
       const view = await (await api("overview")).json();
       expect(view.runs.find((item: { id: string }) => item.id === job.runId))
-        .toMatchObject({ tool: "getOrderStatus", skills: [{ revision: 1 }] });
+        .toMatchObject({ steps: [{ tool: "getOrderStatus", status: "completed" }], skills: [{ revision: 1 }] });
       expect((await (await api("skill-show", first.id)).json()).replays[0].verdict).toBe("passed");
       expect((await (await api("overview", undefined, "reviewer-b", "demo-b")).json()).jobs).toEqual([]);
       expect((await api("skill-show", first.id, "reviewer-b", "demo-b")).status).toBe(404);
@@ -714,13 +709,81 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       console.log(JSON.stringify({
         phase: 1, elapsedMs: Math.round(performance.now() - started),
         revisions: [firstRun.skills[0].revision, secondRun.skills[0].revision, 1],
-        unseenOrder: firstRun.answer.label, otherWorkspace: otherRun.answer.label,
+        unseenOrder: firstRun.answer, otherWorkspace: otherRun.answer,
         studioApprovals: 2, job: ["waiting_approval", "approved", "uncertain", "delivered"], notifications: 1,
       }));
     } finally {
       studio?.kill();
       await studio?.exited;
-      provider.stop(true);
+      provider.stop();
+    }
+  });
+}, 60_000);
+
+test("evaluates a promoted skill against the same agent without it on the live host", async () => {
+  await withOpenApi(async (project, openapi) => {
+    expect((await approve(project, await saveProposal(project, openapi))).exitCode).toBe(0);
+    await Bun.write(join(project, ".mivu", "skill-policy.json"), JSON.stringify({
+      schemaVersion: 1, workspaces: {
+        "demo-a": [
+          { id: "operator-a", role: "contributor", tokenEnv: "EVAL_AUTHOR", hostTokenEnv: "MIVU_FIXTURE_READER_A_TOKEN" },
+          { id: "reviewer-a", role: "reviewer", tokenEnv: "EVAL_REVIEWER", hostTokenEnv: "MIVU_FIXTURE_READER_A_TOKEN" },
+          { id: "viewer-a", role: "contributor", tokenEnv: "EVAL_VIEWER", hostTokenEnv: "MIVU_FIXTURE_VIEWER_A_TOKEN" },
+        ],
+        "demo-b": [{ id: "reviewer-b", role: "reviewer", tokenEnv: "EVAL_OTHER", hostTokenEnv: "MIVU_FIXTURE_READER_B_TOKEN" }],
+      },
+    }));
+    const provider = startScriptedModel(orderAgent);
+    const env: Record<string, string> = {
+      EVAL_AUTHOR: "eval-author", EVAL_REVIEWER: "eval-reviewer", EVAL_VIEWER: "eval-viewer", EVAL_OTHER: "eval-other",
+      MIVU_FIXTURE_READER_A_TOKEN: reader, MIVU_FIXTURE_VIEWER_A_TOKEN: viewer, MIVU_FIXTURE_READER_B_TOKEN: readerB,
+      MIVU_MODEL: "evaluation-scripted", MIVU_MODEL_BASE_URL: provider.url,
+    };
+    const skill = async (args: string[], token = "eval-reviewer") => {
+      const reply = await runCli(["skill", ...args, "--root", project, "--workspace", "demo-a"], reader, baseUrl,
+        { ...env, MIVU_SKILLS_TOKEN: token });
+      if (reply.exitCode !== 0) throw new Error(reply.stderr);
+      return JSON.parse(reply.stdout);
+    };
+    try {
+      const proposal = await skill(["propose", "--skill", "order-status", "--draft", join(hostRoot, "order-status-draft.md"),
+        "--correction", "Use awaiting dispatch for processing orders."], "eval-author");
+      expect((await skill(["replay", proposal.id, "--cases", join(hostRoot, "order-status-replay.json")])).verdict).toBe("passed");
+      await skill(["approve", proposal.id]);
+      await skill(["promote", proposal.id]);
+
+      const evaluate = (extra: string[] = []) => {
+        const child = Bun.spawn([process.execPath, "src/evaluation-cli.ts", "--root", project, "--workspace", "demo-a",
+          "--control-workspace", "demo-b", "--cases", join(hostRoot, "order-status-evaluation.json"),
+          "--provider-kind", "scripted", "--input-usd-per-million", "1", "--output-usd-per-million", "5", ...extra], {
+          cwd: root, stdout: "pipe", stderr: "pipe",
+          env: { ...Bun.env, ...env, MIVU_ORDERS_BASE_URL: baseUrl, MIVU_SKILLS_TOKEN: "eval-author",
+            MIVU_EVAL_CONTROL_TOKEN: "eval-other", MIVU_EVAL_DENIED_TOKEN: "eval-viewer" },
+        });
+        return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      };
+      const [exit, stdout, stderr] = await evaluate();
+      expect(stderr).toBe("");
+      expect(exit).toBe(0);
+      const report = JSON.parse(stdout);
+      expect(report.summary).toMatchObject({
+        uniqueCases: 5, pairs: 5, baseline: { passed: 3 }, learned: { passed: 5 },
+        improved: [{ caseId: "pending-delivery-wording" }, { caseId: "second-pending-customer-update" }],
+        regressed: [], controlWorkspaceIsolated: true, authorizationFailures: [],
+      });
+      // Each run is one tool call and one answer: 10 runs, 20 requests, 100 input and 20 output tokens each.
+      expect(report.summary.learned.usage).toMatchObject({ requests: 10, inputTokens: 1000, outputTokens: 200 });
+      const hostDenial = report.cases.find((row: any) => row.identity === "denied");
+      expect(hostDenial.learned).toMatchObject({ passed: true, denied: true, steps: [{ httpStatus: 403 }] });
+
+      const [budgetExit, budgetOut, budgetErr] = await evaluate(["--max-usd", "0.001"]);
+      const limited = JSON.parse(budgetOut);
+      expect(limited.budget).toMatchObject({ maxUsd: 0.001, stopped: true });
+      expect(limited.summary.pairs).toBeLessThan(5);
+      expect(JSON.parse(budgetErr)).toMatchObject({ warning: "budget_reached" });
+      expect(budgetExit).toBe(0);
+    } finally {
+      provider.stop();
     }
   });
 }, 60_000);

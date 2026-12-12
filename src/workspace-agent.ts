@@ -1,63 +1,64 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { agentMessages, runAgentLoop, type LoopOutcome } from "./agent-loop";
 import { openHttpToolSession, ToolError } from "./http-tool";
-import { openModel, selectTool, type ModelUsage } from "./model";
+import { openModel, type ModelUsage } from "./model";
 import { openOperations } from "./operations";
-import { orderMessages, renderOrderAnswer, type OrderAnswer } from "./order-answer";
 import type { SkillActor } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
 
-type ReviewRun = {
-  skillEnabled: boolean;
-  expectedSkill: { proposalId: string; revision: number } | null;
-  onUsage: (usage: ModelUsage | null) => void;
+export type SkillReference = { skill: string; proposalId: string; revision: number };
+
+export type WorkspaceRunOptions = {
+  /** Restricts the offered tools, for example to a runtime policy allowlist. */
+  allowedTools?: ReadonlySet<string>;
+  /** Pins the date given to the model, for reproducible evaluation. */
+  today?: string;
+  review?: {
+    skillEnabled: boolean;
+    expectedSkills: SkillReference[];
+    onUsage: (usage: ModelUsage | null) => void;
+  };
 };
 
+export function activeSkills(root: string, workspace: string) {
+  const store = openSkillStore(root, workspace);
+  try { return store.active(); }
+  finally { store.close(); }
+}
+
 export async function runWorkspaceAgent(
-  root: string, workspace: string, actor: SkillActor, question: string, orderId?: string, review?: ReviewRun,
+  root: string, workspace: string, actor: SkillActor, question: string, options: WorkspaceRunOptions = {},
 ) {
   const id = randomUUID();
   const startedAt = new Date().toISOString();
-  const skills = openSkillStore(root, workspace);
-  const deployed = (() => {
-    try { return skills.active().filter((item) => item.skill === "order-status"); }
-    finally { skills.close(); }
-  })();
-  const active = review?.skillEnabled === false ? [] : deployed;
-  const usedSkills = active.map(({ draft: _draft, ...reference }) => reference);
-  let tool: string | undefined;
-  let args: Record<string, string> | undefined;
-  let outcome: { status: "completed"; result: unknown; answer: OrderAnswer }
-    | { status: "failed"; error: string; httpStatus?: number };
+  const deployed = activeSkills(root, workspace);
+  const { review } = options;
+  const applied = review?.skillEnabled === false ? [] : deployed;
+  const skills: SkillReference[] = applied.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
+  let outcome: LoopOutcome;
   try {
-    if (review && (review.expectedSkill?.proposalId !== deployed[0]?.proposalId
-      || review.expectedSkill?.revision !== deployed[0]?.revision)) {
-      throw new ToolError("evaluation_skill_changed", "The active skill changed while the evaluation was running.");
+    if (review && !isDeepStrictEqual(review.expectedSkills,
+      deployed.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision })))) {
+      throw new ToolError("evaluation_skill_changed", "The active skills changed while the evaluation was running.");
     }
     if (!actor.hostTokenEnv || !Bun.env[actor.hostTokenEnv]) {
       throw new ToolError("missing_host_identity", "A host credential must be configured for this workspace actor.");
     }
     const session = await openHttpToolSession(root, actor.hostTokenEnv);
-    const definition = session.definitions.find((item) => item.function.name === "getOrderStatus");
-    if (!definition) throw new ToolError("no_tools", "Register getOrderStatus before running this workspace agent.");
-    const model = openModel(review?.onUsage);
-    const messages = orderMessages(orderId ? question + "\nOrder: " + orderId : question, workspace, active[0]?.draft);
-    const request = await selectTool(model, messages, [definition]);
-    tool = request.name;
-    if (request.name !== "getOrderStatus" || request.args.size !== 2 || request.args.get("workspaceId") !== workspace
-      || (orderId && request.args.get("orderId") !== orderId)) {
-      throw new ToolError("workspace_tool_denied", "The requested tool or arguments are outside this run's scope.");
-    }
-    args = Object.fromEntries(request.args);
-    const result = await session.call(request.name, request.args);
-    const answer = await renderOrderAnswer(model, messages, request, result);
-    outcome = { status: "completed", result, answer };
+    const tools = options.allowedTools
+      ? session.definitions.filter(({ function: definition }) => options.allowedTools!.has(definition.name))
+      : session.definitions;
+    outcome = await runAgentLoop({
+      model: openModel(review?.onUsage), tools, dispatch: session.call, workspace,
+      messages: agentMessages(question, { workspace, skills: applied, today: options.today }),
+    });
   } catch (error) {
-    outcome = error instanceof ToolError
-      ? { status: "failed", error: error.code, httpStatus: error.status }
-      : { status: "failed", error: "workspace_run_failed" };
+    if (!(error instanceof ToolError)) throw error;
+    outcome = { status: "failed", error: error.code, ...(error.status ? { httpStatus: error.status } : {}), steps: [] };
   }
   const trace = { id, workspace, actor: actor.id, mode: "native" as const, startedAt, finishedAt: new Date().toISOString(),
-    question, skills: usedSkills, tool, args, ...outcome };
+    question, skills, ...outcome };
   const operations = openOperations(root, workspace);
   try { operations.saveRun(id, trace); }
   finally { operations.close(); }

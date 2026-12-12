@@ -29,7 +29,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#18273e;color:#eff5ff
 <div class="row"><label>Workspace<input id="workspace" value="demo-a"></label>
 <label>Workspace credential<input id="token" type="password" autocomplete="off"></label>
 <button type="button" data-action="overview">Load workspace</button></div></section>
-<section><h2>Try an agent</h2><div class="row"><label>Question<input id="question" placeholder="What is the status of order ord-100?"></label>
+<section><h2>Try an agent</h2><div class="row"><label>Question<input id="question" placeholder="Ask the agent about this workspace"></label>
 <button type="button" data-action="run">Run</button></div></section>
 <section><h2>Review proposals and actions</h2><div class="row"><label>Proposal or job ID<input id="id"></label>
 <button type="button" data-action="skill-show">Inspect skill</button></div>

@@ -58,7 +58,7 @@ export async function readRegistry(root: string) {
   if (!isRecord(data) || !isBindingManifest(data)) {
     throw new ToolError("invalid_binding", "Expected a version 1 tool bindings manifest.");
   }
-  const state = data.contractSync;
+  const state = (data as Manifest).contractSync;
   if (state !== undefined && (!isRecord(state) || typeof state.revision !== "string"
     || !isRecord(state.approvals) || Object.values(state.approvals).some((approval) => !isApproval(approval)))) {
     throw new ToolError("invalid_binding", "Expected valid contract approval metadata.");

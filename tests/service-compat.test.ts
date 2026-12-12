@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MivuClient, MivuClientError } from "../sdk/typescript/client";
+import { orderAgent, startScriptedModel } from "./scripted-model";
 
 const project = join(import.meta.dir, "..");
 const contributorToken = "compat-workspace-a-contributor";
@@ -63,21 +64,7 @@ test("TypeScript and Python clients run the same workflow and separate workers r
       return Response.json({ orderId: "ord-100", status: "shipped" });
     },
   });
-  let modelRequests = 0;
-  const model = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    async fetch(request) {
-      modelRequests++;
-      const body = await request.json() as { tools?: unknown[] };
-      const message = body.tools ? {
-        content: null,
-        tool_calls: [{ id: "tool-1", type: "function", function: {
-          name: "getOrderStatus", arguments: JSON.stringify({ workspaceId: workspace, orderId: "ord-100" }),
-        } }],
-      } : { content: JSON.stringify({ outcome: "answered", label: "shipped" }) };
-      return Response.json({ choices: [{ message }] });
-    },
-  });
+  const model = startScriptedModel(orderAgent);
   let service: Awaited<ReturnType<typeof launch>> | undefined;
   try {
     const configDir = join(root, ".mivu");
@@ -97,7 +84,7 @@ test("TypeScript and Python clients run the same workflow and separate workers r
       MIVU_FIXTURE_READER_A_TOKEN: "compat-host-a",
       MIVU_FIXTURE_READER_B_TOKEN: "compat-host-b",
       MIVU_ORDERS_BASE_URL: host.url.origin,
-      MIVU_MODEL_BASE_URL: model.url.origin,
+      MIVU_MODEL_BASE_URL: model.url,
       MIVU_MODEL: "compat-scripted",
       MIVU_MODEL_API_KEY: "",
       MIVU_SKILLS_TOKEN: reviewerToken,
@@ -130,7 +117,7 @@ test("TypeScript and Python clients run the same workflow and separate workers r
     ].join("\n")], { ...env, MIVU_COMPAT_SERVICE: service.url, MIVU_COMPAT_WORKFLOW: JSON.stringify(workflow) });
     expect(pyRun).toMatchObject({ status: "completed", result: tsRun.result });
     expect(pyRun.id).not.toBe(tsRun.id);
-    expect(modelRequests).toBe(0);
+    expect(model.requests).toHaveLength(0);
     await expect(contributor.runs("demo-b")).rejects.toMatchObject<MivuClientError>({ status: 403, code: "skill_access_denied" });
 
     const schedule = await contributor.automation(workspace, { action: "propose", input: "Report order ord-100 every 60 minutes." }) as { id: string };
@@ -145,7 +132,7 @@ test("TypeScript and Python clients run the same workflow and separate workers r
     const ticks = await Promise.all([worker("tick"), worker("tick")]);
     expect(ticks.filter((result) => result.status === "idle")).toHaveLength(1);
     expect(ticks.filter((result) => result.state === "waiting_approval")).toHaveLength(1);
-    expect(modelRequests).toBe(2);
+    expect(model.requests).toHaveLength(2);
     await expect(contributor.automation(workspace, { action: "approve", input: "abandoned-job" })).rejects
       .toMatchObject({ status: 403, code: "skill_review_denied" });
     await service.close();
@@ -169,7 +156,7 @@ test("TypeScript and Python clients run the same workflow and separate workers r
   } finally {
     await service?.close();
     host.stop(true);
-    model.stop(true);
+    model.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 25_000);

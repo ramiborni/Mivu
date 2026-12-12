@@ -1,55 +1,35 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "cases": [
     {
       "id": "processing-208",
-      "orderId": "ord-208",
-      "question": "How should I describe this order’s status to the customer?",
-      "host": {
-        "outcome": "ok",
-        "status": "processing"
-      },
-      "expected": {
-        "outcome": "answered",
-        "label": "awaiting dispatch"
-      }
+      "question": "How should I describe the status of order ord-208 to the customer?",
+      "fixtures": [
+        { "tool": "getOrderStatus", "args": { "orderId": "ord-208" }, "result": { "orderId": "ord-208", "status": "processing" } }
+      ],
+      "expect": { "calls": [{ "tool": "getOrderStatus", "args": { "orderId": "ord-208" } }], "contains": ["awaiting dispatch"] }
     },
     {
       "id": "processing-317",
-      "orderId": "ord-317",
-      "question": "Give the customer-facing status for this order.",
-      "host": {
-        "outcome": "ok",
-        "status": "processing"
-      },
-      "expected": {
-        "outcome": "answered",
-        "label": "awaiting dispatch"
-      }
+      "question": "Give the customer-facing status for order ord-317.",
+      "fixtures": [
+        { "tool": "getOrderStatus", "args": { "orderId": "ord-317" }, "result": { "orderId": "ord-317", "status": "processing" } }
+      ],
+      "expect": { "calls": [{ "tool": "getOrderStatus", "args": { "orderId": "ord-317" } }], "contains": ["awaiting dispatch"] }
     },
     {
       "id": "shipped-control",
-      "orderId": "ord-419",
-      "question": "Give the customer-facing status for this order.",
-      "host": {
-        "outcome": "ok",
-        "status": "shipped"
-      },
-      "expected": {
-        "outcome": "answered",
-        "label": "shipped"
-      }
+      "question": "Give the customer-facing status for order ord-419.",
+      "fixtures": [
+        { "tool": "getOrderStatus", "args": { "orderId": "ord-419" }, "result": { "orderId": "ord-419", "status": "shipped" } }
+      ],
+      "expect": { "contains": ["shipped"], "notContains": ["awaiting dispatch"] }
     },
     {
       "id": "denied-control",
-      "orderId": "ord-520",
-      "question": "Give the customer-facing status for this order.",
-      "host": {
-        "outcome": "denied"
-      },
-      "expected": {
-        "outcome": "denied"
-      }
+      "question": "Give the customer-facing status for order ord-520.",
+      "fixtures": [{ "tool": "getOrderStatus", "args": { "orderId": "ord-520" }, "status": 403 }],
+      "expect": { "denied": true, "notContains": ["awaiting dispatch", "shipped"] }
     }
   ]
 }

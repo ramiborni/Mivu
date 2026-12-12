@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
 import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
+import { wasDenied } from "./expectations";
 import { runWorkspaceAgent } from "./workspace-agent";
 
 export type AutomationAction = "propose" | "activate" | "list" | "jobs" | "tick" | "approve" | "reject" | "deliver" | "reconcile";
@@ -32,12 +33,14 @@ export async function automationAction(root: string, workspace: string, actor: S
     if (action === "list") return store.schedules();
     if (action === "jobs") return store.jobs();
     if (action === "propose") {
-      const match = input?.trim().match(/^Report order ([A-Za-z0-9][A-Za-z0-9_-]{0,63}) every ([1-9]\d{0,3}) minutes?\.?$/i);
+      const match = input?.trim().match(/^(.{3,400}?)\s+every\s+([1-9]\d{0,3})\s+minutes?\.?$/is);
       if (!match || Number(match[2]) > 1440) {
-        throw new ToolError("invalid_schedule", "Use: Report order <id> every <1–1440> minutes.");
+        throw new ToolError("invalid_schedule", "Use: <question> every <1–1440> minutes.");
       }
-      const draft = store.propose(actor.id, match[1], Number(match[2]));
-      return { ...draft, tools: ["getOrderStatus"], notification: "local fixture", approval: "workspace reviewer" };
+      const { definitions } = await openHttpToolSession(root);
+      const draft = store.propose(actor.id, match[1].trim(), Number(match[2]));
+      return { ...draft, tools: definitions.map(({ function: definition }) => definition.name),
+        notification: "local fixture", approval: "workspace reviewer" };
     }
     requireReviewer(actor);
     if (action === "tick") {
@@ -52,9 +55,8 @@ export async function automationAction(root: string, workspace: string, actor: S
         if (!(error instanceof ToolError)) throw error;
         return { ...store.finish(job, null, null), error: error.code };
       }
-      const run = await runWorkspaceAgent(root, workspace, owner, "Report this order's status.", schedule.orderId);
-      const notification = run.status === "completed" && run.answer.outcome === "answered"
-        ? "Order " + schedule.orderId + ": " + run.answer.label : null;
+      const run = await runWorkspaceAgent(root, workspace, owner, schedule.question);
+      const notification = run.status === "completed" && !wasDenied(run) ? run.answer : null;
       return store.finish(job, run.id, notification);
     }
     if (!input) throw new ToolError("invalid_command", "Supply an automation or job ID.");
@@ -76,8 +78,10 @@ export async function automationAction(root: string, workspace: string, actor: S
     const schedule = store.automation(job.automationId);
     const owner = await loadWorkspaceActor(root, workspace, schedule.owner);
     if (!owner.hostTokenEnv || !Bun.env[owner.hostTokenEnv]) throw new ToolError("missing_host_identity", "The owner has no host credential.");
+    // Repeat the read calls the notification was based on, so a revoked host permission blocks delivery.
     const session = await openHttpToolSession(root, owner.hostTokenEnv);
-    await session.call("getOrderStatus", new Map([["workspaceId", workspace], ["orderId", schedule.orderId]]));
+    const reads = (job.runId ? store.run(job.runId).steps ?? [] : []).filter((step) => step.status === "completed");
+    for (const step of reads) await session.call(step.tool, new Map(Object.entries(step.args)));
     const receipt = destination(root, job.id, job.notification);
     return simulateUncertain || !receipt ? store.uncertain(job.id) : store.delivered(job.id, receipt);
   } finally {

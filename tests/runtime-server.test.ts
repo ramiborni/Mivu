@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { externalAgentFromEnvironment, startRuntimeServer } from "../src/server";
+import { orderAgent, startScriptedModel } from "./scripted-model";
 
 async function withRuntime(check: (runtime: {
   post: (workspace: string, body: object, token?: string, resource?: string) => Promise<Response>;
@@ -161,4 +162,30 @@ test("automation API shares draft state and preserves the reviewer gate", async 
     const unrelated = await post("demo-b", { action: "list" }, "runtime-member-b", "automation");
     expect(await unrelated.json()).toEqual([]);
   });
+});
+
+test("native mode offers only the workspace's allowed tools and records each step", async () => {
+  const model = startScriptedModel(orderAgent);
+  const previous = { url: Bun.env.MIVU_MODEL_BASE_URL, model: Bun.env.MIVU_MODEL };
+  Object.assign(Bun.env, { MIVU_MODEL_BASE_URL: model.url, MIVU_MODEL: "runtime-scripted" });
+  try {
+    await withRuntime(async ({ post, requests }) => {
+      const answered = await post("demo-a", { mode: "native", question: "What is the status of order ord-100?" });
+      expect(answered.status).toBe(200);
+      expect(await answered.json()).toMatchObject({
+        mode: "native", workspace: "demo-a", actor: "member-a", status: "completed", answer: "Order ord-100 is shipped.",
+        steps: [{ tool: "getOrderStatus", args: { workspaceId: "demo-a", orderId: "ord-100" }, status: "completed" }],
+      });
+      expect(model.requests[0].tools.map((tool: any) => tool.function.name)).toEqual(["getOrderStatus"]);
+      expect(requests).toEqual([{ path: "/orders/demo-a/ord-100", token: "Bearer host-reader-a" }]);
+      const extra = await post("demo-a", { mode: "native", question: "Status of ord-100?", orderId: "ord-100" });
+      expect(extra.status).toBe(400);
+    });
+  } finally {
+    model.stop();
+    for (const [key, value] of [["MIVU_MODEL_BASE_URL", previous.url], ["MIVU_MODEL", previous.model]] as const) {
+      if (value === undefined) delete Bun.env[key];
+      else Bun.env[key] = value;
+    }
+  }
 });

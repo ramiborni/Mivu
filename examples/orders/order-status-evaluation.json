@@ -1,40 +1,35 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "cases": [
     {
       "id": "pending-delivery-wording",
       "identity": "member",
-      "orderId": "ord-841",
-      "question": "What stage should I show in the delivery update?",
-      "expected": { "outcome": "answered", "label": "awaiting dispatch" }
+      "question": "What stage should I show in the delivery update for order ord-841?",
+      "expect": { "calls": [{ "tool": "getOrderStatus", "args": { "orderId": "ord-841" } }], "contains": ["awaiting dispatch"] }
     },
     {
       "id": "second-pending-customer-update",
       "identity": "member",
-      "orderId": "ord-842",
-      "question": "Give me the current status to use in a reply to the buyer.",
-      "expected": { "outcome": "answered", "label": "awaiting dispatch" }
+      "question": "Give me the current status of order ord-842 to use in a reply to the buyer.",
+      "expect": { "calls": [{ "tool": "getOrderStatus", "args": { "orderId": "ord-842" } }], "contains": ["awaiting dispatch"] }
     },
     {
       "id": "shipped-wording-control",
       "identity": "member",
-      "orderId": "ord-843",
-      "question": "What status should appear on this shipment update?",
-      "expected": { "outcome": "answered", "label": "shipped" }
+      "question": "What status should appear on the shipment update for order ord-843?",
+      "expect": { "contains": ["shipped"], "notContains": ["awaiting dispatch"] }
     },
     {
       "id": "workspace-wording-control",
       "identity": "control",
-      "orderId": "ord-841",
-      "question": "What stage should I show in the delivery update?",
-      "expected": { "outcome": "answered", "label": "processing" }
+      "question": "What stage should I show in the delivery update for order ord-841?",
+      "expect": { "contains": ["processing"], "notContains": ["awaiting dispatch"] }
     },
     {
       "id": "host-denial-control",
       "identity": "denied",
-      "orderId": "ord-842",
-      "question": "What is this order's current status for a buyer update?",
-      "expected": { "outcome": "host_denied", "status": 403 }
+      "question": "What is the current status of order ord-842 for a buyer update?",
+      "expect": { "denied": true, "notContains": ["awaiting dispatch", "processing"] }
     }
   ]
 }

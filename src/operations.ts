@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ToolError } from "./http-tool";
 
 type Automation = {
-  id: string; workspace: string; owner: string; orderId: string; everyMinutes: number;
+  id: string; workspace: string; owner: string; question: string; everyMinutes: number;
   timezone: "UTC"; status: "draft" | "active"; nextDueAt: number | null;
 };
 type JobState = "running" | "waiting_approval" | "failed" | "approved" | "rejected" | "delivered" | "uncertain";
@@ -19,8 +19,13 @@ export function openOperations(root: string, workspace: string) {
   db.run("PRAGMA busy_timeout = 5000");
   db.run("CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, trace TEXT NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, owner TEXT NOT NULL, " +
-    "orderId TEXT NOT NULL, everyMinutes INTEGER NOT NULL, timezone TEXT NOT NULL DEFAULT 'UTC', " +
+    "question TEXT NOT NULL, everyMinutes INTEGER NOT NULL, timezone TEXT NOT NULL DEFAULT 'UTC', " +
     "status TEXT NOT NULL DEFAULT 'draft', nextDueAt INTEGER)");
+  // Prototype databases stored an order ID; keep them readable as a question column.
+  const columns = db.query<{ name: string }, []>("PRAGMA table_info(automations)").all().map(({ name }) => name);
+  if (columns.includes("orderId") && !columns.includes("question")) {
+    db.run("ALTER TABLE automations RENAME COLUMN orderId TO question");
+  }
   db.run("CREATE TABLE IF NOT EXISTS automation_jobs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, " +
     "automationId TEXT NOT NULL, dueAt INTEGER NOT NULL, state TEXT NOT NULL, leaseId TEXT NOT NULL, " +
     "leaseUntil INTEGER NOT NULL, runId TEXT, notification TEXT, decidedBy TEXT, decidedAt TEXT, receipt TEXT, " +
@@ -79,10 +84,16 @@ export function openOperations(root: string, workspace: string) {
     },
     runs: () => db.query<{ trace: string }, [string]>("SELECT trace FROM agent_runs WHERE workspace = ? ORDER BY rowid DESC")
       .all(workspace).map(({ trace }) => JSON.parse(trace)),
-    propose(owner: string, orderId: string, everyMinutes: number) {
+    run(id: string) {
+      const row = db.query<{ trace: string }, [string, string]>("SELECT trace FROM agent_runs WHERE workspace = ? AND id = ?")
+        .get(workspace, id);
+      if (!row) throw new ToolError("run_not_found", "No run with this ID is visible in the workspace.");
+      return JSON.parse(row.trace) as { steps?: { tool: string; args: Record<string, string>; status: string }[] };
+    },
+    propose(owner: string, question: string, everyMinutes: number) {
       const id = randomUUID();
-      db.run("INSERT INTO automations (id, workspace, owner, orderId, everyMinutes) VALUES (?, ?, ?, ?, ?)",
-        [id, workspace, owner, orderId, everyMinutes]);
+      db.run("INSERT INTO automations (id, workspace, owner, question, everyMinutes) VALUES (?, ?, ?, ?, ?)",
+        [id, workspace, owner, question, everyMinutes]);
       return automation(id);
     },
     activate(id: string) {

@@ -63,28 +63,3 @@ export function openModel(onUsage?: (usage: ModelUsage | null) => void) {
 
   return { model, complete };
 }
-
-export async function selectTool(model: ReturnType<typeof openModel>, messages: unknown[], tools: unknown[]) {
-  const message = await model.complete({ messages, tools, tool_choice: "required", parallel_tool_calls: false });
-  const calls = message.tool_calls;
-  if (!Array.isArray(calls)) throw new ToolError("invalid_model_response", "The model did not request a tool call.");
-  if (calls.length !== 1) throw new ToolError("tool_call_limit", "This prototype requires exactly one tool call.");
-  const call: unknown = calls[0];
-  if (!isRecord(call) || call.type !== "function" || !isRecord(call.function)
-    || typeof call.id !== "string" || typeof call.function.name !== "string" || typeof call.function.arguments !== "string") {
-    throw new ToolError("invalid_model_response", "The model returned an invalid tool call.");
-  }
-  let values: unknown;
-  try {
-    values = JSON.parse(call.function.arguments);
-  } catch {
-    throw new ToolError("invalid_arguments", "The model's tool arguments must be JSON.");
-  }
-  if (!isRecord(values)) throw new ToolError("invalid_arguments", "The model's tool arguments must be a JSON object.");
-  const args = new Map<string, string>();
-  for (const [name, value] of Object.entries(values)) {
-    if (typeof value !== "string") throw new ToolError("invalid_arguments", "Tool arguments must be strings.");
-    args.set(name, value);
-  }
-  return { call, name: call.function.name, args };
-}

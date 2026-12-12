@@ -88,7 +88,7 @@ Set `MIVU_MODEL_BASE_URL` to a Chat Completions-compatible API base URL, such as
 bun run --silent mivu run --root $project "What's the status of order ord-100 in demo-a?"
 ```
 
-Mivu gives the model the registered tool definitions and accepts one tool request. The shared dispatch path validates its arguments and calls the host with the configured identity. The CLI prints the actual tool result on success or a structured error on denial. The host credential stays outside the model request.
+The agent offers the model every registered tool and loops until the model answers in plain text, with at most five tool calls per question. Mivu validates each request before dispatch and calls the host with the configured identity. Unknown tools, invalid arguments, and host refusals go back to the model as failed steps, so it can explain them instead of guessing. The CLI prints the answer and every step with its arguments and outcome, and exits with code 1 if the run itself fails. The host credential stays outside the model request.
 
 ## Propose and review a workspace skill
 
@@ -126,7 +126,7 @@ bun run --silent mivu skill replay --root $project --workspace demo-a $proposal.
 bun run --silent mivu skill show --root $project --workspace demo-a $proposal.id
 ```
 
-Both arms receive the same model, tool schema, question, and synthetic tool result. The candidate also receives the draft. Replay uses a simulated order lookup and has no path to dispatch a live host call. The baseline uses the prototype agent instructions without a workspace skill. The included cases use different order IDs from the live fixture and include a shipped-order control and an access-denied control.
+Both arms receive the same model, tools, question, and recorded tool results. The baseline uses the workspace's currently active skills; the candidate uses the same set with this draft in place of its skill. Each case lists `fixtures`, recorded host responses for the calls it expects, so replay never calls the live host. A case passes when every check in its `expect` block holds: `calls` (tools and arguments that must be requested), `denied` (whether the host refused access), and `contains` / `notContains` (text in the answer). A case can pin `today` for date-dependent lessons. The included cases use different order IDs from the live fixture and include a shipped-order control and an access-denied control.
 
 The report records the candidate and base revision, case data and digests, expected and observed answers, improvements, regressions, and execution failures. It is saved in the proposal's workspace and appears in `skill show`. A completed evaluation can report `passed`, `regressed`, or `inconclusive`. Model setup for a reproducible local scripted run is built into `bun test tests/skills.test.ts`. Replay evaluates proposals. Use the promotion command after the exact draft is approved and passes replay.
 
@@ -145,7 +145,7 @@ The scoped run uses the host credential referenced by the workspace actor in `.m
 
 ## Schedule and deliver a fixture notification
 
-A contributor can propose a recurring job with a phrase such as `Report order ord-200 every 5 minutes`. The draft shows the owner, interval, UTC schedule, tool, and destination. A reviewer activates it and starts a worker. The first occurrence becomes due on activation.
+A contributor can schedule any question with a phrase such as `Report order ord-200 every 5 minutes`. The draft shows the owner, interval, UTC schedule, available tools, and destination. Each occurrence runs the workspace agent as the owner, and the answer waits for a reviewer before delivery. A reviewer activates it and starts a worker. The first occurrence becomes due on activation.
 
 ```powershell
 $schedule = bun run --silent mivu automation propose --root $project --workspace demo-a "Report order ord-200 every 5 minutes" | ConvertFrom-Json
@@ -155,7 +155,7 @@ bun run --silent mivu automation approve --root $project --workspace demo-a $job
 bun run --silent mivu automation deliver --root $project --workspace demo-a $job.id
 ```
 
-Use `automation tick --watch` for polling. Use `automation jobs` to see paused and completed actions. A reviewer can reject an action while it waits for approval. Delivery rechecks the configured actor and the host authorization before writing a receipt to a separate local fixture database. A retry uses the same operation ID. The prototype's `--simulate-uncertain` flag models a lost acknowledgement after the fixture accepted the notification. Use `automation reconcile <job-id>` to look up the receipt.
+Use `automation tick --watch` for polling. Use `automation jobs` to see paused and completed actions. A reviewer can reject an action while it waits for approval. Delivery rechecks the configured actor and repeats the run's read calls with the owner's host credential before writing a receipt to a separate local fixture database. A retry uses the same operation ID. The prototype's `--simulate-uncertain` flag models a lost acknowledgement after the fixture accepted the notification. Use `automation reconcile <job-id>` to look up the receipt.
 
 ## Open local Studio
 

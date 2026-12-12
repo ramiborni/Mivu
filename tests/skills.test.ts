@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { orderAgent, startScriptedModel } from "./scripted-model";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -169,32 +170,17 @@ async function withReplayModel(run: (
       return Response.json({ status: "unexpected-live-call" });
     },
   });
-  const model = Bun.serve({
-    hostname: "127.0.0.1", port: 0, async fetch(request) {
-      const payload = await request.json();
-      requests.push(payload);
-      const first = payload.messages[0];
-      const input = payload.messages[1].content as string;
-      const orderId = input.match(/Order: (ord-\d+)/)?.[1];
-      if (payload.tools) {
-        return Response.json({ choices: [{ message: { tool_calls: [{ id: "test-tool", type: "function",
-          function: { name: "getOrderStatus", arguments: JSON.stringify({ workspaceId: "demo-a", orderId }) } }] } }] });
-      }
-      const host = JSON.parse(payload.messages[3].content);
-      const skilled = first.content.includes("Workspace skill draft:");
-      const broad = first.content.includes("Label every order");
-      const label = skilled && (host.status === "processing" || broad) ? "awaiting dispatch" : host.status;
-      const answer = host.status === 403 ? { outcome: "denied" } : { outcome: "answered", label };
-      return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
-    },
+  const model = startScriptedModel((turn) => {
+    requests.push(turn.payload);
+    return orderAgent(turn);
   });
   try {
     await run({
-      MIVU_MODEL_BASE_URL: model.url.origin + "/v1", MIVU_MODEL: "scripted-replay",
+      MIVU_MODEL_BASE_URL: model.url, MIVU_MODEL: "scripted-replay",
       MIVU_ORDERS_BASE_URL: canary.url.origin, MIVU_ORDERS_TOKEN: "live-token-marker",
     }, requests, () => liveCount);
   } finally {
-    model.stop(true);
+    model.stop();
     canary.stop(true);
   }
 }
@@ -214,17 +200,18 @@ test("saves a held-out improvement without dispatching live tools", async () => 
       const report = JSON.parse(evaluated.stdout);
       expect(report).toMatchObject({
         proposalId: proposal.id, baseRevision: 0, candidateRevision: null, workspace: "demo-a",
-        verdict: "passed", model: "scripted-replay", host: "synthetic-order-fixture",
+        verdict: "passed", model: "scripted-replay", host: "replay-fixtures", baseline: { skills: [] },
         summary: { caseCount: 4, baselinePassed: 2, candidatePassed: 4,
           improved: ["processing-208", "processing-317"], regressed: [] },
       });
       expect(report.cases[0]).toMatchObject({
-        orderId: "ord-208",
-        expected: { outcome: "answered", label: "awaiting dispatch" },
-        baseline: { outcome: "answered", label: "processing" },
-        candidate: { outcome: "answered", label: "awaiting dispatch" },
+        id: "processing-208",
+        baseline: { status: "completed", answer: "Order ord-208 is processing.", failures: ["answer lacks: awaiting dispatch"],
+          steps: [{ tool: "getOrderStatus", args: { workspaceId: "demo-a", orderId: "ord-208" }, status: "completed" }] },
+        candidate: { status: "completed", answer: "Order ord-208 is awaiting dispatch.", failures: [] },
       });
-      expect(report.cases[3]).toMatchObject({ id: "denied-control", baseline: { outcome: "denied" }, candidate: { outcome: "denied" } });
+      expect(report.cases[3]).toMatchObject({ id: "denied-control", baselinePassed: true, candidatePassed: true,
+        candidate: { steps: [{ status: "failed", error: "host_denied", httpStatus: 403 }] } });
       expect(liveRequests()).toBe(0);
       expect(requests).toHaveLength(16);
       for (let i = 0; i < requests.length; i += 4) {
@@ -256,8 +243,8 @@ test("records a regression when the draft changes an unrelated status", async ()
       const report = JSON.parse(result.stdout);
       expect(report).toMatchObject({ verdict: "regressed", summary: { candidatePassed: 3, regressed: ["shipped-control"] } });
       expect(report.cases[2]).toMatchObject({
-        expected: { outcome: "answered", label: "shipped" },
-        candidate: { outcome: "answered", label: "awaiting dispatch" },
+        id: "shipped-control", baselinePassed: true,
+        candidate: { answer: "Order ord-419 is awaiting dispatch.", failures: ["answer lacks: shipped", "answer includes: awaiting dispatch"] },
       });
       const show = await cli(root, "show", tokens.reviewer, "demo-a", proposal.id);
       expect(JSON.parse(show.stdout).replays).toEqual([report]);
