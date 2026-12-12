@@ -1,57 +1,109 @@
-# Gitea onboarding pilot
+# Gitea quickstart
 
-Mivu can discover `repoGet` directly from Gitea 1.27.3's published Swagger 2.0 document. Confirm the Authorization header mapping and approve the tool to read repository metadata with the caller's Gitea permissions.
+Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, then teach one organization's agent its own wording without changing the other's. Everything runs on your machine. Gitea itself enforces who can see what.
 
-## Prepare the host
+You need [Bun](https://bun.sh) 1.4 or later and a model that supports tool calls (see [Choose a model](#choose-a-model)).
 
-Start a local [Gitea 1.27.3 binary](https://dl.gitea.com/gitea/1.27.3/) on loopback, using SQLite if a database is needed. Create two ordinary accounts. As the first account, create a private repository and leave the second account without access. Create a `read:repository` personal access token for each account using Gitea's application settings. The pilot used `pilot-owner` and `mivu-private` as the repo owner and name. [Gitea installation](https://docs.gitea.com/1.27/installation/install-from-binary/) · [Gitea API authentication and scopes](https://docs.gitea.com/development/api-usage/)
+## 1. Start Gitea and register the tools
 
-## Preview the published contract
-
-Run the following from the Mivu project root with Bun and PowerShell 7.2 or later. Adjust the address to match the local Gitea instance.
-
-```powershell
-$env:MIVU_HOST_URL = 'http://127.0.0.1:3000'
-$project = Join-Path ([System.IO.Path]::GetTempPath()) ("mivu-gitea-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $project | Out-Null
-$swagger = Join-Path $project 'swagger.json'
-Invoke-WebRequest -Uri "$env:MIVU_HOST_URL/swagger.v1.json" -OutFile $swagger
-$preview = bun run --silent mivu init --root $project --openapi $swagger --json | ConvertFrom-Json
-$preview.candidates | Where-Object operationId -eq 'repoGet' | ConvertTo-Json -Depth 10
+```sh
+bun examples/gitea/demo.ts
 ```
 
-The preview shows the original source pointer, the full route `/api/v1/repos/{owner}/{repo}`, and the published auth alternatives. `repoGet` needs a developer mapping before it is eligible. Gitea lists `AuthorizationHeaderToken` as a scheme that uses the Authorization header. The pilot verified that the same release accepts personal access tokens with the bearer prefix Mivu sends.
+The first run downloads Gitea 1.27.3 (about 100 MB) into `.demo/bin` and checks its SHA-256. The script then:
 
-## Review and approve the read
+- starts Gitea on a random loopback port with a fresh database in `.demo/gitea`;
+- creates two private organizations, each a Mivu workspace: **acme** (alice contributes, carol reviews) and **globex** (bob reviews), plus **eve**, who belongs to neither;
+- creates private repositories: `acme/billing-api` (2 open issues), `acme/infra`, `acme/legacy-portal` (archived), `globex/storefront`, and `globex/old-site` (archived);
+- reads Gitea's published Swagger document with `mivu init`, confirms its Authorization header scheme for `repoGet` and `orgListRepos`, and registers both tools;
+- checks through Mivu that members can read their organization's repositories and that bob and eve get HTTP 404 for acme's.
 
-```powershell
-$proposal = Join-Path $project 'proposal.json'
-bun run --silent mivu init --root $project --openapi $swagger --map-bearer repoGet=AuthorizationHeaderToken --json |
-  Set-Content -LiteralPath $proposal -Encoding utf8
-$review = Get-Content -Raw -LiteralPath $proposal | ConvertFrom-Json
-$review.candidates | Where-Object operationId -eq 'repoGet' | ConvertTo-Json -Depth 10
+Leave it running. Pass `--gitea <path>` to use a Gitea binary you already have.
 
-bun run --silent mivu init --root $project --apply $proposal --allow repoGet
-```
+## 2. Load the demo credentials
 
-The proposal shows one eligible GET with required `owner` and `repo` arguments. Apply returns `registered` and creates `.mivu/bindings.json` in the temporary project.
-
-## Verify the host permission
-
-Replace the owner and repository names if you used different ones. At each prompt, paste the indicated local test token.
+Open a second terminal in the repository root:
 
 ```powershell
-try {
-  $env:MIVU_HOST_TOKEN = Read-Host 'Owner token' -MaskInput
-  bun run --silent mivu tool call --root $project repoGet --arg owner=pilot-owner --arg repo=mivu-private
-
-  $env:MIVU_HOST_TOKEN = Read-Host 'Token from the account without repo access' -MaskInput
-  bun run --silent mivu tool call --root $project repoGet --arg owner=pilot-owner --arg repo=mivu-private
-} finally {
-  Remove-Item Env:MIVU_HOST_TOKEN -ErrorAction SilentlyContinue
-}
+. .demo/gitea/env.ps1      # PowerShell
 ```
 
-The owner receives repository metadata with `private: true`. The other call exits with an error containing `host_error` and status `404`, with no repository data on stdout.
+```sh
+source .demo/gitea/env.sh  # bash or zsh
+```
 
-The [one-operation OpenAPI document](openapi.json) records the manual adaptation used to measure the original importer in Task 01.
+These are throwaway accounts on the local Gitea. `MIVU_SKILLS_TOKEN` selects who you are in Mivu; it starts as alice.
+
+## 3. Choose a model
+
+Mivu works with any Chat Completions-compatible endpoint that supports tool calls.
+
+```sh
+# OpenRouter (hosted)
+export MIVU_MODEL_BASE_URL=https://openrouter.ai/api/v1
+export MIVU_MODEL=<model id>
+export MIVU_MODEL_API_KEY=<your key>
+
+# Ollama (local)
+export MIVU_MODEL_BASE_URL=http://127.0.0.1:11434/v1
+export MIVU_MODEL=<a tool-capable model you have pulled>
+```
+
+In PowerShell, use `$env:MIVU_MODEL = '...'` instead of `export`, and set `$env:MIVU_SKILLS_TOKEN` before a command instead of prefixing it.
+
+## 4. Ask before teaching
+
+```sh
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/legacy-portal still in use?"
+```
+
+The trace shows the answer, the `repoGet` call made with alice's Gitea token, and `"skills": []`. The agent will typically describe the repository as archived.
+
+## 5. Teach acme its wording
+
+acme calls archived repositories *retired*. alice proposes [the skill](skills/repo-status.md); carol, the reviewer, replays it on [held-out cases](repo-status-replay.json), approves it, and promotes it.
+
+```sh
+bun run --silent mivu skill propose --root .demo/gitea/project --workspace acme --skill repo-status \
+  --draft examples/gitea/skills/repo-status.md --correction "We call archived repositories retired."
+```
+
+Copy the proposal `id` from the output, then switch to carol:
+
+```sh
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL
+bun run --silent mivu skill replay  --root .demo/gitea/project --workspace acme <id> --cases examples/gitea/repo-status-replay.json
+bun run --silent mivu skill approve --root .demo/gitea/project --workspace acme <id>
+bun run --silent mivu skill promote --root .demo/gitea/project --workspace acme <id>
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
+```
+
+Replay answers tool calls from recorded responses, so it never touches Gitea. Promotion requires a reviewer's approval and a `passed` replay for this exact draft.
+
+## 6. Ask again, from each side
+
+```sh
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/legacy-portal still in use?"
+
+MIVU_SKILLS_TOKEN=$MIVU_GLOBEX_BOB \
+  bun run --silent mivu run --root .demo/gitea/project --workspace globex "Is globex/old-site still in use?"
+
+MIVU_SKILLS_TOKEN=$MIVU_ACME_EVE \
+  bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/billing-api still in use?"
+```
+
+acme's trace lists `repo-status` revision 1 and the answer should use *retired*. globex has no skills and keeps its own wording. eve is in the acme workspace but Gitea refuses her token with HTTP 404, so the agent reports that it cannot access the repository.
+
+## 7. Measure what the skill changed
+
+```sh
+bun src/evaluation-cli.ts --root .demo/gitea/project --workspace acme --control-workspace globex \
+  --cases examples/gitea/repo-status-evaluation.json --provider-kind live \
+  --input-usd-per-million <rate> --output-usd-per-million <rate> --max-usd 1
+```
+
+The evaluation runs every case with and without the promoted skill against the live Gitea, using the same model, tools, and permissions. It reports improvements, regressions, host denials, whether globex stayed unaffected, latency, tokens, and estimated cost. `--max-usd` stops the run when the estimated cost reaches the limit.
+
+## Clean up
+
+Press Ctrl+C in the first terminal. Delete `.demo/` to remove Gitea, its data, and the demo project.

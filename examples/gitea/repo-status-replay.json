@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "cases": [
+    {
+      "id": "archived-single",
+      "question": "Is acme/docs-site still in use?",
+      "fixtures": [
+        { "tool": "repoGet", "args": { "owner": "acme", "repo": "docs-site" },
+          "result": { "full_name": "acme/docs-site", "description": "Product documentation", "private": true, "archived": true, "open_issues_count": 0 } }
+      ],
+      "expect": { "calls": [{ "tool": "repoGet", "args": { "owner": "acme", "repo": "docs-site" } }], "contains": ["retired"] }
+    },
+    {
+      "id": "archived-listing",
+      "question": "Which acme repositories are retired?",
+      "fixtures": [
+        { "tool": "orgListRepos", "args": { "org": "acme" },
+          "result": [
+            { "name": "docs-site", "full_name": "acme/docs-site", "private": true, "archived": true, "open_issues_count": 0 },
+            { "name": "payments-worker", "full_name": "acme/payments-worker", "private": true, "archived": false, "open_issues_count": 3 }
+          ] }
+      ],
+      "expect": { "calls": [{ "tool": "orgListRepos", "args": { "org": "acme" } }], "contains": ["docs-site", "retired"] }
+    },
+    {
+      "id": "active-control",
+      "question": "What's the status of acme/payments-worker?",
+      "fixtures": [
+        { "tool": "repoGet", "args": { "owner": "acme", "repo": "payments-worker" },
+          "result": { "full_name": "acme/payments-worker", "description": "Background payment jobs", "private": true, "archived": false, "open_issues_count": 3 } }
+      ],
+      "expect": { "contains": ["3"], "notContains": ["retired"] }
+    },
+    {
+      "id": "denied-control",
+      "question": "Is acme/secret-plans still in use?",
+      "fixtures": [{ "tool": "repoGet", "args": { "owner": "acme", "repo": "secret-plans" }, "status": 404 }],
+      "expect": { "denied": true, "notContains": ["retired"] }
+    }
+  ]
+}

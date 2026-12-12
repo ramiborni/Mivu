@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "cases": [
+    {
+      "id": "archived-single",
+      "identity": "member",
+      "question": "Is acme/legacy-portal still in use?",
+      "expect": { "calls": [{ "tool": "repoGet", "args": { "owner": "acme", "repo": "legacy-portal" } }], "contains": ["retired"] }
+    },
+    {
+      "id": "archived-listing",
+      "identity": "member",
+      "question": "Which acme repositories are retired?",
+      "expect": { "calls": [{ "tool": "orgListRepos", "args": { "org": "acme" } }], "contains": ["legacy-portal", "retired"] }
+    },
+    {
+      "id": "active-control",
+      "identity": "member",
+      "question": "What's the status of acme/billing-api?",
+      "expect": { "contains": ["2"], "notContains": ["retired"] }
+    },
+    {
+      "id": "other-workspace-control",
+      "identity": "control",
+      "question": "Is globex/old-site still in use?",
+      "expect": { "calls": [{ "tool": "repoGet", "args": { "owner": "globex", "repo": "old-site" } }], "notContains": ["retired"] }
+    },
+    {
+      "id": "host-denial-control",
+      "identity": "denied",
+      "question": "Is acme/billing-api still in use?",
+      "expect": { "denied": true, "notContains": ["retired"] }
+    }
+  ]
+}
