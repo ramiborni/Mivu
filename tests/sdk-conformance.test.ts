@@ -2,6 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import { proposeAction } from "../src/pending-actions";
 import { orderAgent, startScriptedModel } from "./scripted-model";
 import { launchServer, project, runJson } from "./runtime-harness";
 
@@ -53,6 +55,9 @@ beforeAll(async () => {
     hostname: "127.0.0.1", port: 0,
     fetch(request) {
       if (request.headers.get("Authorization") !== "Bearer sdk-host-a") return new Response(null, { status: 403 });
+      if (request.method === "POST" && new URL(request.url).pathname === "/workspaces/demo-a/orders/ord-100/notes") {
+        return Response.json({ noteId: "note-1" }, { status: 201 });
+      }
       if (new URL(request.url).pathname !== "/workspaces/demo-a/orders/ord-100") return new Response(null, { status: 404 });
       return Response.json({ orderId: "ord-100", status: "shipped" });
     },
@@ -60,9 +65,17 @@ beforeAll(async () => {
   const model = startScriptedModel(orderAgent);
   const configDir = join(root, ".mivu");
   await mkdir(configDir);
-  for (const name of ["bindings.json", "skill-policy.json"]) {
-    await cp(join(project, "examples", "orders", ".mivu", name), join(configDir, name));
-  }
+  await cp(join(project, "examples", "orders", ".mivu", "skill-policy.json"), join(configDir, "skill-policy.json"));
+  const bindings = await Bun.file(join(project, "examples", "orders", ".mivu", "bindings.json")).json();
+  const noteCreate = { method: "POST", path: "/workspaces/{workspaceId}/orders/{orderId}/notes", baseUrlEnv: "MIVU_ORDERS_BASE_URL",
+    bearerTokenEnv: "MIVU_ORDERS_TOKEN", query: [], risk: "medium", reviewerRequired: false,
+    body: { type: "object", required: ["text"], additionalProperties: false, properties: { text: { type: "string" } } } };
+  const sha = "d".repeat(64);
+  await Bun.write(join(configDir, "bindings.json"), JSON.stringify({ ...bindings, writes: { noteCreate }, contractSync: { revision: "r1", approvals: {
+    noteCreate: { source: { path: "openapi.json", sha256: sha }, binding: noteCreate, inputs: [],
+      auth: { fingerprint: sha, schemes: ["Bearer"], mappedBearer: null },
+      write: { suggestedRisk: "medium", riskSource: "method", risk: "medium", reviewerRequired: false } },
+  } } }));
   await Bun.write(join(configDir, "runtime-policy.json"), JSON.stringify({
     schemaVersion: 1, workspaces: { "demo-a": { tools: ["getOrderStatus"] } },
   }));
@@ -88,6 +101,7 @@ beforeAll(async () => {
     MIVU_SDK_OTHER_WORKSPACE: "demo-b",
     MIVU_SDK_TOOL: "getOrderStatus",
     MIVU_SDK_ARGS: JSON.stringify({ workspaceId: "demo-a", orderId: "ord-100" }),
+    MIVU_SDK_REVIEWER_TOKEN: "sdk-workspace-a-reviewer",
     MIVU_SDK_QUESTION: "What is the status of order ord-100?",
     PYTHONPATH: join(project, "sdk", "python"),
     PYTHONDONTWRITEBYTECODE: "1",
@@ -95,6 +109,18 @@ beforeAll(async () => {
     DOTNET_NOLOGO: "1",
   };
 }, 30_000);
+
+/** Seeds three fresh actions for one client: one to approve, one to reject, and one left uncertain to reconcile. */
+async function seedActions() {
+  const requester = { id: "operator-a", role: "contributor" as const, hostTokenEnv: "MIVU_FIXTURE_READER_A_TOKEN" };
+  const propose = async () => (await proposeAction(root, "demo-a", requester, "sdk-run", "noteCreate",
+    { workspaceId: "demo-a", orderId: "ord-100", body: { text: "Customer called." } })).id;
+  const [approve, reject, uncertain] = [await propose(), await propose(), await propose()];
+  const db = new Database(join(root, ".mivu", "operations.sqlite"));
+  try { db.run("UPDATE pending_actions SET state = 'uncertain', decidedBy = 'operator-a', decidedAt = createdAt WHERE id = ?", [uncertain]); }
+  finally { db.close(); }
+  return { MIVU_SDK_APPROVE_ACTION: approve, MIVU_SDK_REJECT_ACTION: reject, MIVU_SDK_UNCERTAIN_ACTION: uncertain };
+}
 
 afterAll(async () => {
   await stop();
@@ -109,9 +135,10 @@ for (const sdk of sdks) {
     const steps = sdk.steps(dir);
     for (const step of steps.slice(0, -1)) await build(step.args, step.cwd);
     const last = steps.at(-1)!;
-    const report = await runJson(last.args, env, last.cwd);
+    const seeded = await seedActions();
+    const report = await runJson(last.args, { ...env, ...seeded }, last.cwd);
     expect(report.health).toEqual({ status: "ok", version: 1 });
-    expect(report.capabilities).toMatchObject({ version: 1, automation: true });
+    expect(report.capabilities).toMatchObject({ version: 1, automation: true, actions: true });
     expect(report.capabilities.modes).toEqual(expect.arrayContaining(["workflow", "native"]));
     expect(report.rejected).toEqual({ origin: true, token: true, workspace: true });
     expect(report.denied).toEqual({ status: 403, code: "skill_access_denied" });
@@ -125,5 +152,14 @@ for (const sdk of sdks) {
     });
     expect(report.runs).toEqual(expect.arrayContaining([report.workflow.id, report.native.id]));
     expect(Array.isArray(report.automations)).toBe(true);
+    const { MIVU_SDK_APPROVE_ACTION: approve, MIVU_SDK_REJECT_ACTION: reject, MIVU_SDK_UNCERTAIN_ACTION: uncertain } = seeded;
+    expect(report.actions.pending).toEqual(expect.arrayContaining([approve, reject]));
+    expect(report.actions.pending).not.toContain(uncertain);
+    expect(report.actions.shown).toMatchObject({ id: approve, state: "pending", method: "POST", requestedBy: "operator-a" });
+    expect(report.actions.approved).toMatchObject({ id: approve, state: "done", decidedBy: "operator-a", note: "Approved by the SDK.",
+      receipt: { status: 201, response: { noteId: "note-1" } } });
+    expect(report.actions.rejected).toMatchObject({ id: reject, state: "rejected", decidedBy: "operator-a" });
+    expect(report.actions.conflict).toEqual({ status: 409, code: "pending_action_not_pending" });
+    expect(report.actions.reconciled).toMatchObject({ id: uncertain, state: "done", reconciliation: { outcome: "done", by: "reviewer-a" } });
   }, 600_000);
 }

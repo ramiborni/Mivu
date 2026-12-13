@@ -32,6 +32,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &workspace,
         &RunRequest::workflow(env("MIVU_SDK_TOOL"), args),
     )?;
+    let reviewer = Client::new(&origin, &env("MIVU_SDK_REVIEWER_TOKEN"))?;
+    let (approve_id, reject_id) = (
+        env("MIVU_SDK_APPROVE_ACTION"),
+        env("MIVU_SDK_REJECT_ACTION"),
+    );
+    let pending: Vec<Value> = client
+        .actions(&workspace, Some("pending"))?
+        .into_iter()
+        .map(|action| action["id"].clone())
+        .collect();
+    let actions = json!({
+        "pending": pending,
+        "shown": client.action(&workspace, &approve_id)?,
+        "approved": client.approve_action(&workspace, &approve_id, Some("Approved by the SDK."))?,
+        "rejected": client.reject_action(&workspace, &reject_id, None)?,
+        "conflict": failure(client.approve_action(&workspace, &reject_id, None)),
+        "reconciled": reviewer.reconcile_action(&workspace, &env("MIVU_SDK_UNCERTAIN_ACTION"), "done", None)?,
+    });
     let native = client.run(&workspace, &RunRequest::native(env("MIVU_SDK_QUESTION")))?;
     let runs: Vec<String> = client
         .runs(&workspace)?
@@ -52,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "native": native,
         "runs": runs,
         "automations": client.automation(&workspace, "list", None)?,
+        "actions": actions,
     });
     println!("{report}");
     Ok(())

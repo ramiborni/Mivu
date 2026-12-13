@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type Ref } from "react";
-import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
+import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type PendingAction, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
 import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
 import { ago, since, duration, hue, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
-type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" };
+type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" }
+  | { kind: "actions" } | { kind: "action"; id: string };
 type Pending = { question: string; steps: Step[]; error?: string };
 
 const storageKey = "mivu.studio.connections";
@@ -107,7 +108,8 @@ export function App() {
   const run = view.kind === "run" ? overview?.runs.find((item) => item.id === view.id) : undefined;
   const title = connecting || !active ? "Connect a workspace"
     : view.kind === "skills" ? "Skills" : view.kind === "skill" ? "Skill proposal"
-    : view.kind === "automations" ? "Automations" : run ? (run.question ?? "Run") : pending ? pending.question : "New run";
+    : view.kind === "automations" ? "Automations"
+    : view.kind === "actions" ? "Pending actions" : view.kind === "action" ? "Pending action" : run ? (run.question ?? "Run") : pending ? pending.question : "New run";
 
   return (
     <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "") + (menu.open ? " menu-open" : "")}>
@@ -143,7 +145,11 @@ export function App() {
           : view.kind === "skill" ? <SkillDetail connection={active} id={view.id} activeSkills={overview?.active ?? []} onDecided={refresh} onBack={() => setView({ kind: "skills" })} />
           : view.kind === "automations" ? <AutomationsView connection={active} overview={overview} onChanged={refresh}
               onOpenRun={(id) => setView({ kind: "run", id })} />
-          : <Conversation overview={overview} run={run} pending={pending} onAsk={ask} />}
+          : view.kind === "actions" ? <ActionsView connection={active} overview={overview} onChanged={refresh}
+              onOpen={(id) => setView({ kind: "action", id })} onOpenRun={(id) => setView({ kind: "run", id })} />
+          : view.kind === "action" ? <ActionDetail connection={active} id={view.id} onChanged={refresh}
+              onBack={() => setView({ kind: "actions" })} onOpenRun={(id) => setView({ kind: "run", id })} />
+          : <Conversation overview={overview} run={run} pending={pending} onAsk={ask} onOpenAction={(id) => setView({ kind: "action", id })} />}
       </main>
       {inspector && active && !connecting && <Inspector overview={overview} onOpenSkill={(id) => setView({ kind: "skill", id })} />}
     </div>
@@ -158,6 +164,7 @@ function Sidebar(props: {
   const { overview, view } = props;
   const pendingSkills = overview?.proposals.filter((p) => p.status === "pending").length ?? 0;
   const waitingJobs = overview?.jobs.filter((j) => j.state === "waiting_approval").length ?? 0;
+  const waitingActions = overview?.actions.filter((a) => a.state === "pending" || a.state === "uncertain").length ?? 0;
   return (
     <nav ref={props.ref} id="studio-nav" className="sidebar" aria-label="Studio">
       <div className="brand"><Mark /><span>Mivu Studio</span></div>
@@ -171,6 +178,8 @@ function Sidebar(props: {
           onClick={() => props.onView({ kind: "skills" })} disabled={!props.active} />
         <NavItem icon="clock" label="Automations" current={view.kind === "automations"} badge={waitingJobs}
           onClick={() => props.onView({ kind: "automations" })} disabled={!props.active} />
+        <NavItem icon="inbox" label="Pending actions" current={view.kind === "actions" || view.kind === "action"} badge={waitingActions}
+          onClick={() => props.onView({ kind: "actions" })} disabled={!props.active} />
       </div>
 
       <div className="section-label">
@@ -223,7 +232,7 @@ function Sidebar(props: {
   );
 }
 
-function NavItem(props: { icon: "runs" | "skills" | "clock"; label: string; current: boolean; count?: number; badge?: number; disabled?: boolean; onClick: () => void }) {
+function NavItem(props: { icon: "runs" | "skills" | "clock" | "inbox"; label: string; current: boolean; count?: number; badge?: number; disabled?: boolean; onClick: () => void }) {
   return (
     <button className={"nav-item" + (props.current ? " current" : "")} onClick={props.onClick} disabled={props.disabled}
       aria-current={props.current ? "page" : undefined}>
@@ -273,7 +282,7 @@ function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => vo
   );
 }
 
-function Conversation({ overview, run, pending, onAsk }: { overview: Overview | null; run?: Trace; pending: Pending | null; onAsk: (q: string) => void }) {
+function Conversation({ overview, run, pending, onAsk, onOpenAction }: { overview: Overview | null; run?: Trace; pending: Pending | null; onAsk: (q: string) => void; onOpenAction: (id: string) => void }) {
   const thread = useRef<HTMLDivElement>(null);
   useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" }); }, [pending?.steps.length, run?.id]);
   if (!run && !pending) {
@@ -291,7 +300,7 @@ function Conversation({ overview, run, pending, onAsk }: { overview: Overview | 
     <div className="conversation">
       <div className="thread" ref={thread}>
         <div className="thread-inner">
-          {run ? <RunTrace run={run} /> : pending && <PendingRun pending={pending} />}
+          {run ? <RunTrace run={run} onOpenAction={onOpenAction} /> : pending && <PendingRun pending={pending} onOpenAction={onOpenAction} />}
         </div>
       </div>
       <div className="dock"><Composer overview={overview} busy={!!pending && !pending.error} onAsk={onAsk} /></div>
@@ -338,7 +347,7 @@ function Composer({ overview, busy, onAsk, autoFocus }: { overview: Overview | n
   );
 }
 
-function RunTrace({ run }: { run: Trace }) {
+function RunTrace({ run, onOpenAction }: { run: Trace; onOpenAction: (id: string) => void }) {
   return (
     <article className="run">
       <div className="question">{run.question}</div>
@@ -348,18 +357,19 @@ function RunTrace({ run }: { run: Trace }) {
         {run.skills?.map((s) => <span key={s.skill} className="chip accent small"><Icon name="skills" size={12} />{s.skill} r{s.revision}</span>)}
         {!run.skills?.length && <span className="chip small">no skills</span>}
       </div>
-      <Steps steps={run.steps ?? []} />
-      {run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
+      <Steps steps={run.steps ?? []} onOpenAction={onOpenAction} />
+      {run.status === "pending_action" ? <p className="muted">The run ended with a proposed write. Nothing is sent until someone approves it.</p>
+        : run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
         : <Failure code={run.error ?? "failed"} status={run.httpStatus} message={run.message} />}
     </article>
   );
 }
 
-function PendingRun({ pending }: { pending: Pending }) {
+function PendingRun({ pending, onOpenAction }: { pending: Pending; onOpenAction: (id: string) => void }) {
   return (
     <article className="run">
       <div className="question">{pending.question}</div>
-      <Steps steps={pending.steps} />
+      <Steps steps={pending.steps} onOpenAction={onOpenAction} />
       {pending.error ? <Failure code="run_failed" message={pending.error} />
         : <div className="thinking" role="status"><span className="pulse" aria-hidden="true" />
             {pending.steps.length ? "Reading the results…" : "Choosing a tool…"}</div>}
@@ -367,9 +377,31 @@ function PendingRun({ pending }: { pending: Pending }) {
   );
 }
 
-function Steps({ steps }: { steps: Step[] }) {
+function Steps({ steps, onOpenAction }: { steps: Step[]; onOpenAction: (id: string) => void }) {
   if (!steps.length) return null;
-  return <ol className="steps">{steps.map((step, index) => <StepCard key={index} step={step} index={index} />)}</ol>;
+  return <ol className="steps">{steps.map((step, index) => step.status === "proposed"
+    ? <ProposedStep key={index} step={step} index={index} onOpenAction={onOpenAction} />
+    : <StepCard key={index} step={step} index={index} />)}</ol>;
+}
+
+/** A write the agent proposed: it is not sent; the step links to the pending action. */
+function ProposedStep({ step, index, onOpenAction }: { step: Step; index: number; onOpenAction: (id: string) => void }) {
+  const args = Object.entries(step.args).filter(([name]) => name !== "body");
+  return (
+    <li className="step proposed" style={{ "--i": index } as CSSProperties}>
+      <div className="step-head static">
+        <span className="step-icon tone-warn"><Icon name="inbox" size={14} /></span>
+        <span className="step-tool">{step.tool}</span>
+        <span className="step-args">{args.map(([k, v]) => <span key={k}><i>{k}</i>={String(v)}</span>)}</span>
+        <Pill value="pending" label="proposed" />
+      </div>
+      {step.actionId && (
+        <div className="step-foot">
+          <button className="button ghost small" onClick={() => onOpenAction(step.actionId!)}>Open pending action</button>
+        </div>
+      )}
+    </li>
+  );
 }
 
 function StepCard({ step, index }: { step: Step; index: number }) {
@@ -638,6 +670,164 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
           </ul>
         ) : <p className="muted">No jobs yet.</p>}
       </section>
+    </div>
+  );
+}
+
+/** Time left before a pending action expires, as "5h 12m left". */
+function timeLeft(expiresAt: string, now = Date.now()) {
+  const ms = Date.parse(expiresAt) - now;
+  if (ms <= 0) return "expired";
+  const minutes = Math.floor(ms / 60_000);
+  return (minutes >= 60 ? Math.floor(minutes / 60) + "h " : "") + (minutes % 60) + "m left";
+}
+
+function RiskBadge({ risk, reviewerRequired }: { risk: PendingAction["risk"]; reviewerRequired?: boolean }) {
+  return <span className={"risk risk-" + risk} title={reviewerRequired ? "A reviewer must approve this operation" : undefined}>
+    {risk} risk{reviewerRequired ? " · reviewer" : ""}</span>;
+}
+
+function RequestView({ action }: { action: PendingAction }) {
+  return (
+    <div className="request">
+      <div className="request-line"><span className={"method method-" + action.method.toLowerCase()}>{action.method}</span><code className="request-path">{action.path}</code></div>
+      {action.body !== null && action.body !== undefined ? <Json value={action.body} /> : <p className="muted small-text">No request body.</p>}
+    </div>
+  );
+}
+
+/** Approve and Reject for a pending action, or Done / Not done for an uncertain one; disabled with the reason when the actor cannot. */
+function ActionButtons({ connection, action, onChanged, onError }: { connection: Connection; action: PendingAction; onChanged: () => Promise<void>; onError: (m: string | null) => void }) {
+  const [busy, setBusy] = useState(false);
+  const act = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    onError(null);
+    try { await work(); await onChanged(); }
+    catch (e) { onError(e instanceof Error ? e.message : "The decision failed."); }
+    finally { setBusy(false); }
+  };
+  if (action.state === "pending") {
+    const reason = action.blocked.approve === action.blocked.reject ? action.blocked.approve : [action.blocked.approve, action.blocked.reject].filter(Boolean).join(" ");
+    return (
+      <div className="action-buttons">
+        <div className="row">
+          <button className="button ghost small" disabled={busy || !!action.blocked.reject} title={action.blocked.reject ?? undefined}
+            onClick={() => act(() => studio.decideAction(connection, action.id, false))}><Icon name="x" />Reject</button>
+          <button className="button primary small" disabled={busy || !!action.blocked.approve} title={action.blocked.approve ?? undefined}
+            onClick={() => act(() => studio.decideAction(connection, action.id, true))}><Icon name="check" />{busy ? "Sending…" : "Approve and send"}</button>
+        </div>
+        {reason && <p className="muted small-text blocked-reason">{reason}</p>}
+      </div>
+    );
+  }
+  if (action.state === "uncertain") {
+    return (
+      <div className="action-buttons">
+        <div className="row">
+          <button className="button ghost small" disabled={busy || !!action.blocked.reconcile} title={action.blocked.reconcile ?? undefined}
+            onClick={() => act(() => studio.reconcileAction(connection, action.id, "not_done"))}>Mark not done</button>
+          <button className="button primary small" disabled={busy || !!action.blocked.reconcile} title={action.blocked.reconcile ?? undefined}
+            onClick={() => act(() => studio.reconcileAction(connection, action.id, "done"))}><Icon name="check" />Mark done</button>
+        </div>
+        {action.blocked.reconcile && <p className="muted small-text blocked-reason">{action.blocked.reconcile}</p>}
+      </div>
+    );
+  }
+  return null;
+}
+
+function ActionCard({ connection, action, onChanged, onOpen, onOpenRun }: { connection: Connection; action: PendingAction; onChanged: () => Promise<void>; onOpen: () => void; onOpenRun: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <li className="action-card">
+      <div className="job-head">
+        <RiskBadge risk={action.risk} reviewerRequired={action.reviewerRequired} />
+        <span className="mono truncate grow">{action.operation}</span>
+        <Pill value={action.state} />
+      </div>
+      <RequestView action={action} />
+      <p className="muted small-text action-meta">
+        Requested by <strong>{action.requestedBy}</strong> {since(action.createdAt)}
+        {action.state === "pending" && <> · <span className="expiry">{timeLeft(action.expiresAt)}</span></>}
+        {action.receipt && <> · HTTP {action.receipt.status ?? "no response"}</>}
+      </p>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <div className="row action-row">
+        <button className="button ghost small" onClick={onOpenRun}>Source run</button>
+        <button className="button ghost small" onClick={onOpen}>Details</button>
+        <span className="grow" />
+        <ActionButtons connection={connection} action={action} onChanged={onChanged} onError={setError} />
+      </div>
+    </li>
+  );
+}
+
+function ActionsView({ connection, overview, onChanged, onOpen, onOpenRun }: { connection: Connection; overview: Overview | null; onChanged: () => Promise<void>; onOpen: (id: string) => void; onOpenRun: (id: string) => void }) {
+  if (!overview) return <div className="center muted">Loading…</div>;
+  const groups: [string, PendingAction[], string][] = [
+    ["Waiting for approval", overview.actions.filter((a) => a.state === "pending"), "Nothing waiting. When the agent proposes a write, it appears here."],
+    ["Uncertain", overview.actions.filter((a) => a.state === "uncertain"), "No uncertain writes. A write is uncertain when the host did not answer; a reviewer reconciles it."],
+    ["Decided", overview.actions.filter((a) => a.state !== "pending" && a.state !== "uncertain"), "No decisions yet."],
+  ];
+  return (
+    <div className="page">
+      {groups.map(([title, actions, empty]) => (
+        <section className="block" key={title} aria-label={title}>
+          <h2>{title}{actions.length ? <span className="count inline">{actions.length}</span> : null}</h2>
+          {actions.length ? (
+            <ul className="jobs">{actions.map((action) => <ActionCard key={action.id} connection={connection} action={action} onChanged={onChanged}
+              onOpen={() => onOpen(action.id)} onOpenRun={() => onOpenRun(action.runId)} />)}</ul>
+          ) : <p className="muted">{empty}</p>}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+const traceLabels = { proposed: "Proposed", approved: "Approved", rejected: "Rejected", expired: "Expired", receipt: "Receipt", reconciled: "Reconciled" } as const;
+
+function ActionDetail({ connection, id, onChanged, onBack, onOpenRun }: { connection: Connection; id: string; onChanged: () => Promise<void>; onBack: () => void; onOpenRun: (id: string) => void }) {
+  const [action, setAction] = useState<PendingAction | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => studio.action(connection, id).then(setAction, (e) => setError(e.message)), [connection, id]);
+  useEffect(() => { void load(); }, [load]);
+  if (!action) return <div className="center muted">{error ?? "Loading…"}</div>;
+  return (
+    <div className="page">
+      <button className="back" onClick={onBack}><Icon name="chevron" size={14} style={{ transform: "rotate(180deg)" }} />All pending actions</button>
+      <div className="detail-head">
+        <div>
+          <h2 className="detail-title"><span className="mono">{action.operation}</span><Pill value={action.state} /><RiskBadge risk={action.risk} reviewerRequired={action.reviewerRequired} /></h2>
+          <p className="muted">Requested by {action.requestedBy} {since(action.createdAt)}{action.state === "pending" && <>, {timeLeft(action.expiresAt)}</>}.</p>
+        </div>
+        <ActionButtons connection={connection} action={action} onChanged={async () => { await load(); await onChanged(); }} onError={setError} />
+      </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <div className="split">
+        <section className="block">
+          <h3>Request</h3>
+          <RequestView action={action} />
+          <button className="button ghost small" onClick={() => onOpenRun(action.runId)}>Open source run</button>
+        </section>
+        <section className="block">
+          <h3>Trace</h3>
+          <ol className="timeline">
+            {action.trace.map((entry, index) => (
+              <li key={index} className={"timeline-item event-" + entry.event}>
+                <span className="timeline-label">{traceLabels[entry.event]}</span>
+                <span className="muted small-text">
+                  {"by" in entry && entry.by ? entry.by + " · " : ""}{since(entry.at)}
+                  {entry.event === "receipt" && <> · {entry.status ? "HTTP " + entry.status : "no response"}{entry.error ? " · " + entry.error.replace(/_/g, " ") : ""}</>}
+                  {entry.event === "reconciled" && <> · {entry.outcome === "done" ? "done" : "not done"}</>}
+                </span>
+              </li>
+            ))}
+          </ol>
+          {action.note && <blockquote className="correction">{action.note}</blockquote>}
+          {action.receipt && <><h3>Receipt</h3><Json value={action.receipt} /></>}
+          {action.reconciliation && <><h3>Reconciliation</h3><Json value={action.reconciliation} /></>}
+        </section>
+      </div>
     </div>
   );
 }

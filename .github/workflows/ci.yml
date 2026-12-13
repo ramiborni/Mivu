@@ -30,6 +30,8 @@ jobs:
       - run: bun run typecheck
       - name: Gitea demo check (downloads a checksum-pinned Gitea)
         run: bun examples/gitea/demo.ts --check
+      - name: Vikunja demo check (downloads a checksum-pinned Vikunja)
+        run: bun examples/vikunja/demo.ts --check
       - run: bun test
         env:
           # Ubuntu runners ship Chrome, so the phone-width browser check must run there.

@@ -83,6 +83,27 @@ type Capabilities struct {
 	Version    int      `json:"version"`
 	Modes      []string `json:"modes"`
 	Automation bool     `json:"automation"`
+	Actions    bool     `json:"actions"`
+}
+
+// PendingAction is a write the agent proposed, with its decision, receipt and reconciliation once they exist.
+type PendingAction struct {
+	ID             string          `json:"id"`
+	Workspace      string          `json:"workspace"`
+	RunID          string          `json:"runId"`
+	Operation      string          `json:"operation"`
+	Method         string          `json:"method"`
+	Path           string          `json:"path"`
+	Body           json.RawMessage `json:"body"`
+	Risk           string          `json:"risk"`
+	RequestedBy    string          `json:"requestedBy"`
+	State          string          `json:"state"`
+	CreatedAt      string          `json:"createdAt"`
+	ExpiresAt      string          `json:"expiresAt"`
+	DecidedBy      *string         `json:"decidedBy"`
+	Note           *string         `json:"note"`
+	Receipt        json.RawMessage `json:"receipt"`
+	Reconciliation json.RawMessage `json:"reconciliation"`
 }
 
 // Client talks to one Mivu server with one workspace bearer token.
@@ -163,6 +184,74 @@ func (c *Client) Automation(ctx context.Context, workspace, action, input string
 		body["input"] = input
 	}
 	return out, c.do(ctx, http.MethodPost, path, body, true, &out)
+}
+
+// Actions lists the workspace's pending actions. Pass an empty state for all of them.
+func (c *Client) Actions(ctx context.Context, workspace, state string) ([]PendingAction, error) {
+	var out []PendingAction
+	path, err := workspacePath(workspace, "actions")
+	if err != nil {
+		return nil, err
+	}
+	if state != "" {
+		path += "?state=" + url.QueryEscape(state)
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// Action shows one pending action.
+func (c *Client) Action(ctx context.Context, workspace, id string) (PendingAction, error) {
+	var out PendingAction
+	path, err := actionPath(workspace, id)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// ApproveAction approves a pending action, which sends its request. Pass an empty note for none.
+func (c *Client) ApproveAction(ctx context.Context, workspace, id, note string) (PendingAction, error) {
+	return c.decide(ctx, workspace, id, "approve", note)
+}
+
+// RejectAction rejects a pending action. Pass an empty note for none.
+func (c *Client) RejectAction(ctx context.Context, workspace, id, note string) (PendingAction, error) {
+	return c.decide(ctx, workspace, id, "reject", note)
+}
+
+// ReconcileAction rules an uncertain action "done" or "not_done". Pass an empty check to skip the read check.
+func (c *Client) ReconcileAction(ctx context.Context, workspace, id, outcome, check string) (PendingAction, error) {
+	var out PendingAction
+	path, err := actionPath(workspace, id)
+	if err != nil {
+		return out, err
+	}
+	body := map[string]string{"outcome": outcome}
+	if check != "" {
+		body["check"] = check
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/reconcile", body, true, &out)
+}
+
+func (c *Client) decide(ctx context.Context, workspace, id, verb, note string) (PendingAction, error) {
+	var out PendingAction
+	path, err := actionPath(workspace, id)
+	if err != nil {
+		return out, err
+	}
+	body := map[string]string{}
+	if note != "" {
+		body["note"] = note
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/"+verb, body, true, &out)
+}
+
+func actionPath(workspace, id string) (string, error) {
+	path, err := workspacePath(workspace, "actions")
+	if err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(id), nil
 }
 
 func workspacePath(workspace, resource string) (string, error) {

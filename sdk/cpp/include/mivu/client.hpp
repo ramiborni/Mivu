@@ -78,11 +78,28 @@ public:
     nlohmann::json automation(const std::string& workspace, const std::string& action,
                               const std::optional<std::string>& input = std::nullopt) const;
 
+    /// Lists the workspace's pending actions, optionally only those in one state.
+    nlohmann::json actions(const std::string& workspace,
+                           const std::optional<std::string>& state = std::nullopt) const;
+    /// Shows one pending action.
+    nlohmann::json action(const std::string& workspace, const std::string& id) const;
+    /// Approves a pending action, which sends its request.
+    nlohmann::json approve_action(const std::string& workspace, const std::string& id,
+                                  const std::optional<std::string>& note = std::nullopt) const;
+    /// Rejects a pending action.
+    nlohmann::json reject_action(const std::string& workspace, const std::string& id,
+                                 const std::optional<std::string>& note = std::nullopt) const;
+    /// Rules an uncertain action "done" or "not_done", optionally after calling a read operation.
+    nlohmann::json reconcile_action(const std::string& workspace, const std::string& id, const std::string& outcome,
+                                    const std::optional<std::string>& check = std::nullopt) const;
+
     const std::string& origin() const noexcept { return origin_; }
 
 private:
     nlohmann::json send(const std::string& method, const std::string& path, const nlohmann::json* payload,
                         bool authenticated) const;
+    nlohmann::json decide(const std::string& workspace, const std::string& id, const std::string& verb,
+                          const std::optional<std::string>& note) const;
 
     std::string origin_;
     std::string token_;
