@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { launchServer, project } from "./runtime-harness";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { startWebhookReceiver } from "./webhook-receiver";
-import { deliverEvent, destinationAction, isPrivateAddress, webhookClock } from "../src/destinations";
+import { deliverEvent, destinationAction, isPrivateAddress } from "../src/destinations";
+import { manualClock, useClock } from "../src/clock";
 
 const sha = "c".repeat(64);
 const getIssue = { method: "GET", path: "/repos/{repo}/issues/{id}", baseUrlEnv: "TEST_WH_HOST_URL", bearerTokenEnv: "TEST_WH_BINDING_TOKEN", query: [] };
@@ -123,10 +124,9 @@ test("an approved notification is delivered as signed JSON with a delivery ID, a
 }, 30_000);
 
 test("rotation signs with both secrets for 24 hours, then only the new one", async () => {
-  const realNow = webhookClock.now;
-  let now = Date.now();
-  webhookClock.now = () => now;
-  const receiver = startWebhookReceiver({ now: () => now });
+  const time = manualClock(Date.now());
+  const restore = useClock(time);
+  const receiver = startWebhookReceiver({ now: time.now });
   const root = await mkdtemp(join(tmpdir(), "mivu-rotate-"));
   try {
     await mkdir(join(root, ".mivu"));
@@ -136,7 +136,7 @@ test("rotation signs with both secrets for 24 hours, then only the new one", asy
     expect(() => destinationAction(root, "team-a", { id: "dev-a", role: "contributor" }, "rotate", { name: "local" })).toThrow("reviewer");
     const rotated = destinationAction(root, "team-a", lead, "rotate", { name: "local" });
     expect(rotated.secret).not.toBe(old);
-    expect(rotated.previousSecretExpiresAt).toBe(new Date(now + 24 * 3600_000).toISOString());
+    expect(rotated.previousSecretExpiresAt).toBe(new Date(time.now() + 24 * 3600_000).toISOString());
 
     receiver.setSecrets([old]);
     expect((await send("a")).state).toBe("delivered");
@@ -144,7 +144,7 @@ test("rotation signs with both secrets for 24 hours, then only the new one", asy
     expect((await send("b")).state).toBe("delivered");
     expect(receiver.received.map((item) => item.signature!.split(",").length)).toEqual([3, 3]);
 
-    now += 24 * 3600_000 + 1;
+    time.advance(24 * 3600_000 + 1);
     expect(destinationAction(root, "team-a", lead, "list")[0].previousSecretExpiresAt).toBeNull();
     receiver.setSecrets([old]);
     expect((await send("c")).state).toBe("failed");
@@ -154,7 +154,7 @@ test("rotation signs with both secrets for 24 hours, then only the new one", asy
     expect(receiver.received.at(-1)!.verifiedWith).toBe(rotated.secret);
     expect(receiver.received.at(-1)!.signature!.split(",")).toHaveLength(2);
   } finally {
-    webhookClock.now = realNow;
+    restore();
     receiver.stop();
     await rm(root, { recursive: true, force: true });
   }

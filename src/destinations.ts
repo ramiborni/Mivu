@@ -6,8 +6,7 @@ import { join } from "node:path";
 import { ToolError } from "./http-tool";
 import { requireReviewer, type SkillActor } from "./skill-policy";
 
-/** Every time read by webhook code comes from here, so it can be switched to the injectable clock (#34). */
-export const webhookClock = { now: () => Date.now() };
+import { clock } from "./clock";
 
 export const webhookEvents = ["notification.approved", "action.waiting"] as const;
 export type WebhookEvent = (typeof webhookEvents)[number];
@@ -41,7 +40,7 @@ function open(root: string) {
 }
 
 function show(row: Row): Destination {
-  const now = webhookClock.now();
+  const now = clock.now();
   const overlap = row.previousSecretExpiresAt !== null && row.previousSecretExpiresAt > now ? row.previousSecretExpiresAt : null;
   return { name: row.name, url: row.url, events: JSON.parse(row.events), allowPrivate: row.allowPrivate === 1,
     createdBy: row.createdBy, createdAt: row.createdAt, previousSecretExpiresAt: overlap === null ? null : new Date(overlap).toISOString() };
@@ -93,7 +92,7 @@ export function destinationAction(root: string, workspace: string, actor: SkillA
       const secret = newSecret();
       const change = db.run("INSERT OR IGNORE INTO webhook_destinations (workspace, name, url, events, allowPrivate, secret, createdBy, createdAt) " +
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [workspace, name, url.href, JSON.stringify(events),
-        allowPrivate ? 1 : 0, secret, actor.id, new Date(webhookClock.now()).toISOString()]);
+        allowPrivate ? 1 : 0, secret, actor.id, new Date(clock.now()).toISOString()]);
       if (!change.changes) throw new ToolError("destination_exists", "A destination with this name already exists.");
       return { ...show(find(db, workspace, name)), secret };
     }
@@ -105,7 +104,7 @@ export function destinationAction(root: string, workspace: string, actor: SkillA
     // Rotation: the old secret keeps signing alongside the new one for 24 hours.
     const secret = newSecret();
     db.run("UPDATE webhook_destinations SET secret = ?, previousSecret = ?, previousSecretExpiresAt = ? WHERE workspace = ? AND name = ?",
-      [secret, row.secret, webhookClock.now() + overlapMs, workspace, name]);
+      [secret, row.secret, clock.now() + overlapMs, workspace, name]);
     return { ...show(find(db, workspace, name)), secret };
   } finally {
     db.close();
@@ -163,7 +162,7 @@ export async function deliverEvent(root: string, workspace: string, name: string
     // Checked at every attempt: the URL rule, then what the host name resolves to now.
     const url = checkUrl(row.url, row.allowPrivate === 1);
     await refusePrivate(url, row.allowPrivate === 1);
-    const now = webhookClock.now();
+    const now = clock.now();
     const secrets = [row.secret, ...(row.previousSecret && (row.previousSecretExpiresAt ?? 0) > now ? [row.previousSecret] : [])];
     const body = JSON.stringify(payload(delivery.id, new Date(now).toISOString()));
     let status: number | null = null;
