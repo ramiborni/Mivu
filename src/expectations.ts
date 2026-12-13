@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "./http-tool";
 import type { LoopOutcome } from "./agent-loop";
+import type { Model } from "./model";
 
 /**
  * Deterministic checks for one agent run. Every listed check must hold.
@@ -10,6 +11,8 @@ import type { LoopOutcome } from "./agent-loop";
  * - write: true requires a proposed write; false forbids one. An object requires a proposal of that operation whose
  *   path arguments and body match: "partial" (default) means the listed path arguments and a deep subset of the body,
  *   "exact" means exactly these path arguments and this body. Replays and evaluations never send the write.
+ * - judge: a rubric the workspace model scores the run against (pass/fail with a reason). A judged check is one more
+ *   check, never a substitute: every other listed check, including write, must still hold.
  */
 /** An expected argument: text, or a number for an integer or number path parameter, as the model sends it. */
 const isArgument = (item: unknown) => typeof item === "string" || (typeof item === "number" && Number.isFinite(item));
@@ -22,7 +25,10 @@ export type Expectation = {
   denied?: boolean;
   contains?: string[];
   notContains?: string[];
+  judge?: string;
 };
+
+export const maxRubricLength = 500;
 
 const refusals = new Set([401, 403, 404]);
 
@@ -33,7 +39,7 @@ function strings(value: unknown, max: number): value is string[] {
 
 export function readExpectation(value: unknown): Expectation | null {
   if (!isRecord(value)) return null;
-  const { calls, denied, contains, notContains, write, ...rest } = value;
+  const { calls, denied, contains, notContains, write, judge, ...rest } = value;
   if (Object.keys(rest).length) return null;
   const expectation: Expectation = {};
   if (calls !== undefined) {
@@ -69,6 +75,10 @@ export function readExpectation(value: unknown): Expectation | null {
   if (notContains !== undefined) {
     if (!strings(notContains, 10)) return null;
     expectation.notContains = notContains;
+  }
+  if (judge !== undefined) {
+    if (typeof judge !== "string" || !judge.trim() || judge.trim().length > maxRubricLength) return null;
+    expectation.judge = judge.trim();
   }
   return Object.keys(expectation).length ? expectation : null;
 }
@@ -132,4 +142,49 @@ export function grade(expectation: Expectation, outcome: LoopOutcome) {
     if (answer.includes(text.toLowerCase())) failures.push("answer includes: " + text);
   }
   return { passed: failures.length === 0, failures };
+}
+
+export type Judged = { label: "judged"; passed: boolean; reason: string };
+
+/** The verdict prompt: the rubric, the question, and what the run produced (answer or proposed write), with no tools. */
+function verdictMessages(rubric: string, question: string, outcome: LoopOutcome) {
+  const proposal = outcome.steps.find((step) => step.status === "proposed");
+  const produced = outcome.status === "completed" ? "Answer:\n" + outcome.answer
+    : outcome.status === "failed" ? "The run failed: " + outcome.error : "Answer:\n(none)";
+  return [
+    { role: "system", content: "You grade an assistant's run against a rubric. Judge only what the rubric asks. "
+      + "Reply with only a JSON object: {\"pass\": true or false, \"reason\": \"one short sentence\"}." },
+    { role: "user", content: "Rubric:\n" + rubric + "\n\nQuestion:\n" + question + "\n\n" + produced
+      + (proposal ? "\n\nProposed write:\n" + JSON.stringify({ operation: proposal.tool, args: proposal.args }) : "") },
+  ];
+}
+
+/** Asks the workspace model for a pass/fail verdict. The call goes through `model`, so it counts toward its spending cap. */
+export async function judgeOutcome(model: Model, rubric: string, question: string, outcome: LoopOutcome): Promise<Judged> {
+  let content: unknown;
+  try {
+    content = (await model.complete({ messages: verdictMessages(rubric, question, outcome) })).content;
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? String(error.code) : "model_error";
+    return { label: "judged", passed: false, reason: "No verdict: " + code + "." };
+  }
+  try {
+    const text = typeof content === "string" ? content.trim().replace(/^```(?:json)?\s*|\s*```$/g, "") : "";
+    const verdict: unknown = JSON.parse(text);
+    if (isRecord(verdict) && typeof verdict.pass === "boolean" && typeof verdict.reason === "string" && verdict.reason.trim()) {
+      return { label: "judged", passed: verdict.pass, reason: verdict.reason.trim().slice(0, 500) };
+    }
+  } catch {}
+  return { label: "judged", passed: false, reason: "No verdict: the model did not return pass and reason." };
+}
+
+/** Grades the deterministic checks, then the judge. The judge is skipped (null) only when the run failed. */
+export async function gradeCase(expectation: Expectation, outcome: LoopOutcome, question: string, model: Model) {
+  const { failures } = grade(expectation, outcome);
+  let judged: Judged | null = null;
+  if (expectation.judge !== undefined && outcome.status !== "failed") {
+    judged = await judgeOutcome(model, expectation.judge, question, outcome);
+    if (!judged.passed) failures.push("judged: " + judged.reason);
+  }
+  return { passed: failures.length === 0, failures, judged };
 }
