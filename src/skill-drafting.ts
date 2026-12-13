@@ -24,6 +24,8 @@ import { openSkillStore } from "./skill-store";
 export const maxSkillCharacters = 16_000;
 export const maxGrowth = 0.2;
 const maxVariations = 2;
+export const maxRounds = 3;
+const budgetErrors = ["model_budget_exceeded", "model_cost_unreported"];
 
 export type Variation = { id: string; question: string };
 /** A case the previous round's draft failed: fed back into the next drafting prompt (the reflective loop, #38). */
@@ -44,6 +46,8 @@ export type DraftRecord = {
   id: string; workspace: string; correctionId: string; status: "proposed" | "no_pass"; proposalId: string | null;
   skill: string; revises: CorrectedSkill | null; variations: { suggested: Variation[]; accepted: string[] };
   createdBy: string; createdAt: string; model: string; rounds: Round[];
+  /** Set when the spending cap stopped the loop after at least one round: the rounds run so far are kept. */
+  stopped?: { error: string; message: string };
 };
 export type DraftOptions = {
   /** Variation IDs the reviewer accepts; any other suggested variation is dropped. Default: none. */
@@ -279,7 +283,7 @@ export async function suggestVariations(root: string, workspace: string, actor: 
 }
 
 /**
- * Drafts a skill from a correction in one round and records the outcome: a skill proposal (status `proposed`) when the
+ * Drafts a skill from a correction in up to 3 rounds and records the outcome: a skill proposal (status `proposed`) when the
  * draft passes the fix case and every accepted variation within the size limits, else a `no_pass` record.
  */
 export async function draftFromCorrection(root: string, workspace: string, actor: SkillActor, correctionId: string,
@@ -292,7 +296,26 @@ export async function draftFromCorrection(root: string, workspace: string, actor
   const unknown = (options.accept ?? []).filter((id) => !variations.some((item) => item.id === id));
   if (unknown.length) throw new ToolError("invalid_request", "Accept only suggested variation IDs: " + unknown.join(", ") + " is not one.");
   const accepted = variations.filter((item) => options.accept?.includes(item.id));
-  const round = await draftRound({ ...context, variations }, { model, cost, accepted });
+  // The improve loop: one draft per round; a failing round's draft and failing cases (never held-out) go into the next.
+  const rounds: Round[] = [];
+  let stopped: DraftRecord["stopped"];
+  const cap = Number(Bun.env.MIVU_MODEL_MAX_USD?.trim() || NaN);
+  while (rounds.length < maxRounds && !rounds.at(-1)?.passed) {
+    const previous = rounds.at(-1);
+    if (previous && Number.isFinite(cap) && (previous.cost.usd ?? 0) >= cap) {
+      stopped = { error: "model_budget_exceeded", message: "This run reached its MIVU_MODEL_MAX_USD spending cap." };
+      break;
+    }
+    try {
+      rounds.push(await draftRound({ ...context, variations }, { model, cost, accepted,
+        ...(previous ? { previous: previous.draft, failures: failingCases(previous) } : {}) }));
+    } catch (error) {
+      // A cap hit in round 1 stores nothing; a later one keeps the rounds already run.
+      if (!previous || !(error instanceof ToolError) || !budgetErrors.includes(error.code)) throw error;
+      stopped = { error: error.code, message: error.message };
+    }
+  }
+  const round = rounds.at(-1)!;
   let proposalId: string | null = null;
   if (round.passed) {
     const store = openSkillStore(root, workspace);
@@ -304,7 +327,8 @@ export async function draftFromCorrection(root: string, workspace: string, actor
   const record: DraftRecord = {
     id: randomUUID(), workspace, correctionId, status: round.passed ? "proposed" : "no_pass", proposalId,
     skill: context.skill, revises: context.base?.ref ?? null, variations: { suggested: variations, accepted: accepted.map(({ id }) => id) },
-    createdBy: actor.id, createdAt: new Date(clock.now()).toISOString(), model: model.model, rounds: [round],
+    createdBy: actor.id, createdAt: new Date(clock.now()).toISOString(), model: model.model, rounds,
+    ...(stopped ? { stopped } : {}),
   };
   withDb(root, (db) => db.run("INSERT INTO skill_drafts (id, workspace, correctionId, proposalId, record) VALUES (?, ?, ?, ?, ?)",
     [record.id, workspace, correctionId, proposalId, JSON.stringify(record)]));
@@ -317,4 +341,17 @@ export function listDrafts(root: string, workspace: string, filter: { correction
     .all(workspace).map(({ record }) => JSON.parse(record) as DraftRecord)
     .filter((record) => (!filter.correctionId || record.correctionId === filter.correctionId)
       && (!filter.proposalId || record.proposalId === filter.proposalId)));
+}
+
+/**
+ * Drafts right after a correction is recorded ("Correct this" always drafts). The correction is already stored, so a
+ * drafting failure (budget, model error) is reported next to it instead of being thrown and lost.
+ */
+export async function draftAfterCorrection(root: string, workspace: string, actor: SkillActor, correctionId: string):
+  Promise<{ draft: DraftRecord } | { draft: null; draftError: { error: string; message: string } }> {
+  try { return { draft: await draftFromCorrection(root, workspace, actor, correctionId) }; }
+  catch (error) {
+    return { draft: null, draftError: error instanceof ToolError ? { error: error.code, message: error.message }
+      : { error: "drafting_failed", message: error instanceof Error ? error.message : String(error) } };
+  }
 }

@@ -177,15 +177,27 @@ test("the CLI corrects runs, rejects with options, lists and shows corrections a
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File the stale issue");
     const cli = (args: string[], token: string) => runJson([process.execPath, "run", "--silent", "mivu", ...args,
       "--root", root, "--workspace", "team-a"], { ...vars, MIVU_SKILLS_TOKEN: token }, project);
-    const corrected = await cli(["run", "correct", run.id, "--correction", "Use the stale label."], "co-dev");
+    const corrected = await cli(["run", "correct", run.id, "--correction", "Use the stale label.", "--no-draft"], "co-dev");
     expect(corrected).toMatchObject({ source: "run", runId: run.id, author: "dev-a", draftRequested: true });
+    expect(corrected).not.toHaveProperty("draft");
+    // "Correct this" drafts by default, synchronously; the drafter here never writes a skill, so all 3 rounds fail.
+    const drafted = await cli(["run", "correct", run.id, "--correction", "Label it stale."], "co-dev");
+    expect(drafted).toMatchObject({ source: "run", draft: { correctionId: drafted.id, status: "no_pass" } });
+    expect(drafted.draft.rounds).toHaveLength(3);
+    expect(await cli(["correction", "drafts", drafted.id], "co-dev")).toEqual([drafted.draft]);
+    // A drafting failure is reported, and the correction stays recorded.
+    const failing = await runJson([process.execPath, "run", "--silent", "mivu", "run", "correct", run.id, "--correction", "Again.",
+      "--root", root, "--workspace", "team-a"], { ...vars, MIVU_SKILLS_TOKEN: "co-dev", MIVU_MODEL_MAX_USD: "1" }, project);
+    expect(failing).toMatchObject({ draft: null, draftError: { error: "model_cost_unreported" } });
+    expect(await cli(["correction", "show", failing.id], "co-dev")).toMatchObject({ id: failing.id, correction: "Again." });
     await expect(cli(["run", "correct", run.id, "--correction", "No."], "co-peer")).rejects.toThrow(/correction_denied/);
     const rejected = await cli(["action", "reject", run.actionId, "--note", "Wrong label.",
       "--suggested-body", JSON.stringify({ title: "Stale", labels: ["stale"] }), "--draft"], "co-lead");
-    expect(rejected).toMatchObject({ state: "rejected" });
+    expect(rejected).toMatchObject({ state: "rejected", correctionId: expect.any(String),
+      draft: { status: "no_pass", correctionId: rejected.correctionId } });
     await expect(cli(["action", "reject", run.actionId, "--draft"], "co-lead")).rejects.toThrow(/invalid_command/);
     const listed = await cli(["correction", "list"], "co-dev");
-    expect(listed.map((item: any) => item.source)).toEqual(["rejection", "run"]);
+    expect(listed.map((item: any) => item.source)).toEqual(["rejection", "run", "run", "run"]);
     expect(await cli(["correction", "show", corrected.id], "co-dev")).toEqual(corrected);
     expect(await cli(["skill", "health"], "co-dev")).toEqual([]);
   });
@@ -207,8 +219,10 @@ test("runtime routes correct runs, list corrections and skill health with 0.2 st
       expect((await call("/v1/capabilities", { token: null })).body).toMatchObject({ corrections: true });
       const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File the stale issue");
       const ws = "/v1/workspaces/team-a";
-      const made = await call(ws + "/runs/" + run.id + "/correct", { body: { correction: "Use the stale label." } });
+      const made = await call(ws + "/runs/" + run.id + "/correct", { body: { correction: "Use the stale label.", draft: false } });
       expect(made).toMatchObject({ status: 200, body: { source: "run", runId: run.id, author: "dev-a" } });
+      expect(made.body).not.toHaveProperty("draft");
+      expect((await call(ws + "/runs/" + run.id + "/correct", { body: { correction: "x", draft: "no" } })).status).toBe(400);
       expect((await call(ws + "/runs/" + run.id + "/correct", { body: { correction: "No." }, token: "co-peer" })).status).toBe(403);
       expect((await call(ws + "/runs/missing/correct", { body: { correction: "No." } })).status).toBe(404);
       expect((await call(ws + "/runs/" + run.id + "/correct", { body: { correction: "" } })).status).toBe(400);
@@ -220,13 +234,15 @@ test("runtime routes correct runs, list corrections and skill health with 0.2 st
       expect((await call(ws + "/actions/" + run.actionId + "/approve", { body: { draft: true }, token: "co-lead" })).status).toBe(400);
       const rejected = await call(ws + "/actions/" + run.actionId + "/reject",
         { body: { note: "Wrong label.", suggestedBody: { title: "Stale", labels: ["stale"] }, draft: true }, token: "co-lead" });
-      expect(rejected).toMatchObject({ status: 200, body: { state: "rejected" } });
+      expect(rejected).toMatchObject({ status: 200, body: { state: "rejected", draft: { status: "no_pass" } } });
       const listed = await call(ws + "/corrections");
       expect(listed.body).toEqual([expect.objectContaining({ source: "rejection", draftRequested: true }), made.body]);
       expect(await call(ws + "/corrections/" + made.body.id)).toEqual({ status: 200, body: made.body });
       expect((await call(ws + "/corrections/missing")).status).toBe(404);
       expect((await call(ws + "/corrections", { method: "POST", body: {} })).status).toBe(405);
       expect(await call(ws + "/skills/health")).toEqual({ status: 200, body: [] });
+      const drafted = await call(ws + "/runs/" + run.id + "/correct", { body: { correction: "Label it stale." } });
+      expect(drafted).toMatchObject({ status: 200, body: { source: "run", draft: { correctionId: drafted.body.id, status: "no_pass" } } });
     } finally { server.stop(true); }
   });
-}, 30_000);
+}, 60_000);

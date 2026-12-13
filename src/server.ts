@@ -4,7 +4,7 @@ import { automationAction, type AutomationAction } from "./automation";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
-import { draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
+import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingActionState } from "./pending-actions";
 import { authorizeSkillActor, type SkillActor } from "./skill-policy";
 import { startScheduler } from "./scheduler";
@@ -275,9 +275,12 @@ async function handleAction(root: string, request: Request, workspace: string, i
         ? "Supply an optional note of at most 4000 characters, an optional suggestedBody and an optional boolean draft."
         : "Supply an optional note of at most 4000 characters.");
     }
-    return json(await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected", {
+    const decided = await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected", {
       ...(note === undefined ? {} : { note: note as string }), ...(suggestedBody === undefined ? {} : { suggestedBody }),
-      ...(draft === undefined ? {} : { draft: draft as boolean }) }));
+      ...(draft === undefined ? {} : { draft: draft as boolean }) });
+    // A rejection with the draft flag drafts at once; a drafting failure is reported next to the recorded rejection.
+    const correction = draft === true ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
+    return json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
   } catch (error) {
     return failed(error);
   }
@@ -306,10 +309,13 @@ async function handleCorrection(root: string, request: Request, workspace: strin
     }
     if (!runId) return json(id ? showCorrection(root, workspace, id) : listCorrections(root, workspace));
     const body: unknown = await request.json().catch(() => undefined);
-    if (!isRecord(body) || typeof body.correction !== "string" || Object.keys(body).some((key) => key !== "correction")) {
-      throw new ToolError("invalid_request", "Supply a correction.");
+    if (!isRecord(body) || typeof body.correction !== "string" || (body.draft !== undefined && typeof body.draft !== "boolean")
+      || Object.keys(body).some((key) => key !== "correction" && key !== "draft")) {
+      throw new ToolError("invalid_request", "Supply a correction and an optional boolean draft (default true).");
     }
-    return json(correctRun(root, workspace, actor, runId, body.correction));
+    const correction = correctRun(root, workspace, actor, runId, body.correction);
+    // "Correct this" always drafts unless the body says {draft: false}; the correction stays recorded if drafting fails.
+    return json(body.draft === false ? correction : { ...correction, ...await draftAfterCorrection(root, workspace, actor, correction.id) });
   } catch (error) {
     return failed(error);
   }

@@ -179,7 +179,8 @@ test("a draft over 20% growth does not pass and is not replayed", async () => {
     expect(record).toMatchObject({ status: "no_pass", proposalId: null });
     expect(record.rounds[0]).toMatchObject({ passed: false, violations: ["draft grows more than 20% over the skill it revises"],
       size: { before: 100, after: 121, change: 21, growth: 0.21 }, cases: { fix: null, variations: [], heldOut: [] } });
-    expect(model.requests.length - before).toBe(2); // variations and the draft; no replay
+    expect(record.rounds).toHaveLength(3);
+    expect(model.requests.length - before).toBe(4); // variations and one draft per round; no replay
   });
 }, 30_000);
 

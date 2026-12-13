@@ -12,14 +12,14 @@ import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 import { destinationAction, type DestinationAction } from "./destinations";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
-import { draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
+import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
 const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high> --by <reviewer>] [--reviewer-required [--by <reviewer>]] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>"
-  + " | mivu run correct <runId> --correction <text> [--draft] --root <project> --workspace <workspace>";
+  + " | mivu run correct <runId> --correction <text> [--no-draft] --root <project> --workspace <workspace>";
 const correctionUsage = "Usage: mivu correction <list|show|suggest|draft|drafts> [<id>] [--accept v1,v2] [--held-out <cases.json>] --root <project> --workspace <workspace>";
 const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
@@ -265,7 +265,11 @@ async function main(argv: string[]) {
         if (duplicate) console.error(duplicate);
       }
     }
-    console.log(JSON.stringify(result));
+    // A rejection with the draft flag drafts at once; the rejection and its correction stay recorded if drafting fails.
+    const correction = action === "reject" && values.draft
+      ? listCorrections(root, workspace).find((item) => item.actionId === positionals[0]) : undefined;
+    console.log(JSON.stringify(correction ? { ...result, correctionId: correction.id,
+      ...await draftAfterCorrection(root, workspace, actor, correction.id) } : result));
     return;
   }
   if (argv[0] === "correction") {
@@ -298,14 +302,15 @@ async function main(argv: string[]) {
   }
   if (argv[0] === "run" && argv[1] === "correct") {
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
-      root: { type: "string" }, workspace: { type: "string" }, correction: { type: "string" }, draft: { type: "boolean" } } });
+      root: { type: "string" }, workspace: { type: "string" }, correction: { type: "string" }, "no-draft": { type: "boolean" } } });
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace) || positionals.length !== 1
       || values.correction === undefined) throw new ToolError("invalid_command", runUsage);
     const actor = await authorizeSkillActor(values.root, values.workspace);
     const correction = correctRun(values.root, values.workspace, actor, positionals[0], values.correction);
-    // --draft drafts at once (variations are suggested and dropped); `mivu correction draft --accept` drafts again with them.
-    console.log(JSON.stringify(values.draft
-      ? { ...correction, draft: await draftFromCorrection(values.root, values.workspace, actor, correction.id) } : correction));
+    // "Correct this" always drafts (variations are suggested and dropped; `mivu correction draft --accept` drafts again with
+    // them). --no-draft only records the correction.
+    console.log(JSON.stringify(values["no-draft"]
+      ? correction : { ...correction, ...await draftAfterCorrection(values.root, values.workspace, actor, correction.id) }));
     return;
   }
   if (argv[0] === "skill") {
