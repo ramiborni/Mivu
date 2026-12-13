@@ -199,6 +199,79 @@ test("drafting stops with the budget error when the spending cap is hit", async 
   }, { MIVU_MODEL_MAX_USD: "1" });
 }, 30_000);
 
+const draftTurns = (model: ReturnType<typeof startScriptedModel>) =>
+  model.requests.filter((request) => request.messages[0].content.startsWith("You write a Mivu")).map((request) => request.messages[1].content as string);
+
+test("a draft that passes in round 1 stops after one round", async () => {
+  await withProject(route({ agent: labeller, draft: () => "Label stale issues with the `stale` label." }), async (root, model) => {
+    const correction = await rejectWithBody(root, true);
+    const record = await draftFromCorrection(root, "team-a", reviewer, correction.id);
+    expect(record.status).toBe("proposed");
+    expect(record.rounds.map(({ passed }) => passed)).toEqual([true]);
+    expect(draftTurns(model)).toHaveLength(1);
+  });
+}, 30_000);
+
+test("failing drafts are revised with the failing traces until round 3 passes, and held-out cases never reach any round", async () => {
+  let n = 0;
+  const drafts = ["Be careful with issues.", "Be very careful with issues.", "Label stale issues with the `stale` label."];
+  await withProject(route({ agent: labeller, draft: () => drafts[n++] }), async (root, model) => {
+    const correction = await rejectWithBody(root, true);
+    const heldOut = join(root, "held-out.json");
+    await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [{ id: "secret-case", question: "HELD-OUT question about issue 9",
+      fixtures: [], expect: { notContains: ["error"] } }] }));
+    const record = await draftFromCorrection(root, "team-a", reviewer, correction.id, { heldOut });
+    expect(record.status).toBe("proposed");
+    expect(record.rounds.map(({ draft, passed }) => [draft, passed])).toEqual([[drafts[0], false], [drafts[1], false], [drafts[2], true]]);
+    for (const round of record.rounds) expect(round.cases.heldOut.map(({ id }) => id)).toContain("secret-case");
+    const store = openSkillStore(root, "team-a");
+    try { expect(store.show(record.proposalId!).draft).toBe(drafts[2]); } finally { store.close(); }
+    const prompts = draftTurns(model);
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).not.toContain("The previous draft failed");
+    expect(prompts[1]).toContain("(revise it):\n" + drafts[0]);
+    expect(prompts[2]).toContain("(revise it):\n" + drafts[1]);
+    const reason = record.rounds[1].cases.fix!.failures[0];
+    expect(reason).toBeTruthy();
+    expect(prompts[2]).toContain("The previous draft failed these cases:");
+    expect(prompts[2]).toContain(JSON.stringify(reason).slice(1, -1));
+    for (const prompt of prompts) {
+      expect(prompt).not.toContain("HELD-OUT");
+      expect(prompt).not.toContain("secret-case");
+    }
+  });
+}, 60_000);
+
+test("a draft that never passes yields a no-pass record keeping all 3 rounds", async () => {
+  await withProject(route({ agent: labeller, draft: () => "Be careful." }), async (root, model) => {
+    const correction = await rejectWithBody(root, true);
+    const record = await draftFromCorrection(root, "team-a", reviewer, correction.id);
+    expect(record).toMatchObject({ status: "no_pass", proposalId: null });
+    expect(record.rounds).toHaveLength(3);
+    expect(record.rounds.every((round) => !round.passed && round.cases.fix?.candidatePassed === false)).toBe(true);
+    expect(draftTurns(model)).toHaveLength(3);
+    expect(listDrafts(root, "team-a", { correctionId: correction.id })).toEqual([record]);
+  });
+}, 60_000);
+
+test("the loop checks the spending cap between rounds and keeps the rounds already run", async () => {
+  const priced = (turn: Turn) => {
+    const reply = route({ agent: labeller, draft: () => "Be careful." })(turn);
+    const message = "answer" in reply ? { content: reply.answer }
+      : { content: null, tool_calls: reply.calls.map((call, index) => ({ id: "c" + index, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } })) };
+    return Response.json({ choices: [{ message }], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.3 } });
+  };
+  await withProject(priced, async (root, model) => {
+    const correction = await rejectWithBody(root, true);
+    const before = model.requests.length;
+    const record = await draftFromCorrection(root, "team-a", reviewer, correction.id);
+    expect(record).toMatchObject({ status: "no_pass", proposalId: null, stopped: { error: "model_budget_exceeded" } });
+    expect(record.rounds).toHaveLength(1);
+    expect(model.requests.length - before).toBe(4); // variations, one draft, baseline and candidate replay
+    expect(listDrafts(root, "team-a")).toEqual([record]);
+  }, { MIVU_MODEL_MAX_USD: "1.2" });
+}, 30_000);
+
 test("runtime routes suggest variations, draft and list drafts", async () => {
   await withProject(route({ agent: labeller, variations: ["File the stale ticket"], draft: () => "Label stale issues with `stale`." }), async (root) => {
     const correction = await rejectWithBody(root, true);
