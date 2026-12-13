@@ -278,16 +278,6 @@ function NavItem(props: { icon: "runs" | "skills" | "clock" | "inbox"; label: st
   );
 }
 
-/** Stepped columns echo the M in the rail. */
-function Signal() {
-  return (
-    <svg className="signal" viewBox="0 0 88 52" aria-hidden="true">
-      {[7, 7, 5, 4, 3, 4, 5, 7, 7].map((height, i) =>
-        <rect key={i} x={i * 10} y={(7 - height) * 5} width="7" height={height * 6} rx="2" />)}
-    </svg>
-  );
-}
-
 function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => void; onCancel?: () => void }) {
   const [workspace, setWorkspace] = useState("");
   const [token, setToken] = useState("");
@@ -307,7 +297,7 @@ function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => vo
   return (
     <div className="center entry">
       {!onCancel && <div className="intro">
-        <Signal />
+        <Mark />
         <h2>Welcome to Mivu</h2>
         <p>Run your workspace agent with your own permissions.</p>
         <ul>

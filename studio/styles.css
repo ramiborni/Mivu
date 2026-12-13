@@ -288,7 +288,7 @@ code { background: var(--raise-2); border: 1px solid var(--line); border-radius:
 .connect { width: min(420px, 100%); background: var(--raise); border: 1px solid var(--line-2); border-radius: var(--r-3); padding: 28px; animation: enter 0.22s var(--ease) both; }
 .connect h2 { margin: 14px 0 6px; font-size: var(--title); letter-spacing: -0.015em; }
 .connect > p { margin: 0 0 20px; }
-.signal { width: 60px; fill: var(--accent); }
+.intro .mark { width: 64px; height: 64px; }
 .welcome-brand, .local, .notice { display: flex; align-items: center; gap: var(--s2); }
 .welcome-brand { font-size: var(--lead); font-weight: 600; letter-spacing: -.025em; }
 .local, .notice { color: var(--text-3); font-size: var(--sm); }
@@ -429,7 +429,11 @@ button.table-row:hover { background: var(--raise); }
 .table-row.static { cursor: default; }
 
 /* Workspace landing and contextual navigation */
-.mark { background: var(--accent); border-radius: var(--r-1); padding: var(--s1); color: var(--accent-ink); }
+.mark {
+  display: block; flex: none; width: 23px; height: 23px;
+  background: var(--accent);
+  mask: url("./mivu.svg") center / contain no-repeat;
+}
 .brand, .welcome-brand, .browser-title, .intro h2, .empty h2, .connect h2 {
   font-family: var(--heading);
   font-weight: 500;
@@ -532,7 +536,7 @@ button.table-row:hover { background: var(--raise); }
 }
 .menu-button, .drawer-close { display: none; }
 .brand button { margin-left: auto; }
-.brand .mark { width: 26px; height: 26px; }
+.brand .mark { width: 29px; height: 29px; }
 .crumb-ws, .search { display: flex; gap: var(--s2); align-items: center; }
 .crumb-ws, .workspace-name { max-width: 35%; overflow: hidden; text-overflow: ellipsis; }
 .workspace-name { max-width: 100%; white-space: nowrap; }

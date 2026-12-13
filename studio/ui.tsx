@@ -36,11 +36,7 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
 }
 
 export function Mark() {
-  return (
-    <svg className="mark" width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-      <path fill="currentColor" d="M1 26V6h6l9 11 9-11h6v20h-6V15l-9 11-9-11v11z" />
-    </svg>
-  );
+  return <span className="mark" aria-hidden="true" />;
 }
 
 export function Kbd({ children }: { children: ReactNode }) {
