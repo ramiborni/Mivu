@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "description": "A minimal Medusa v2 backend for the Mivu demo. Built only inside Docker.",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22.22.0" },
   "dependencies": {
     "@medusajs/cli": "2.23.1",
     "@medusajs/framework": "2.23.1",

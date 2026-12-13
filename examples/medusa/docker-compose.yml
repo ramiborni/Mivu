@@ -22,7 +22,7 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: development
-      DATABASE_URL: postgres://medusa:medusa-demo@postgres:5432/medusa
+      DATABASE_URL: postgres://medusa:medusa-demo@postgres:5432/medusa?sslmode=disable
       JWT_SECRET: mivu-demo-jwt-secret
       COOKIE_SECRET: mivu-demo-cookie-secret
       DEMO_ALICE_EMAIL: alice@example.com

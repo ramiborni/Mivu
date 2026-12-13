@@ -7,6 +7,8 @@ loadEnv(process.env.NODE_ENV || "development", process.cwd())
 module.exports = defineConfig({
   projectConfig: {
     databaseUrl: process.env.DATABASE_URL,
+    // The demo Postgres runs in the same compose network without TLS.
+    databaseDriverOptions: { connection: { ssl: false } },
     http: {
       storeCors: "http://localhost:8000",
       adminCors: "http://localhost:9000",
