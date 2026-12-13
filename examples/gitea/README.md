@@ -84,11 +84,26 @@ bun run --silent mivu skill propose --root .demo/gitea/project --workspace acme 
   --draft examples/gitea/skills/repo-status.md --correction "We call archived repositories retired and send people to #platform-team before reviving one."
 ```
 
+PowerShell:
+
+```powershell
+bun run --silent mivu skill propose --root .demo/gitea/project --workspace acme --skill repo-status `
+  --draft examples/gitea/skills/repo-status.md --correction "We call archived repositories retired and send people to #platform-team before reviving one."
+```
+
 The output is JSON. Copy its `id` (the proposal id), then replay the draft as carol:
 
 ```sh
 MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL \
   bun run --silent mivu skill replay --root .demo/gitea/project --workspace acme <id> --cases examples/gitea/repo-status-replay.json
+```
+
+PowerShell (the last line switches back to alice):
+
+```powershell
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_CAROL
+bun run --silent mivu skill replay --root .demo/gitea/project --workspace acme <id> --cases examples/gitea/repo-status-replay.json
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE
 ```
 
 Replay runs each of the 4 cases with and without the draft, answering tool calls from recorded responses, so it never touches Gitea. That is 8 agent runs: with `claude-code`, expect about a minute and a half. It ends with `"verdict":"passed"`.
@@ -98,6 +113,8 @@ Now review it in Studio. Studio checks credentials against the variables from st
 ```sh
 bun run --silent mivu studio --root .demo/gitea/project --port 4310
 ```
+
+If port 4310 is busy, use another one, for example `--port 4311`, and open that port below.
 
 If no credential variable is loaded, Studio prints a warning and refuses every credential.
 
@@ -112,6 +129,15 @@ bun run --silent mivu skill promote --root .demo/gitea/project --workspace acme 
 export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
 ```
 
+PowerShell:
+
+```powershell
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_CAROL
+bun run --silent mivu skill approve --root .demo/gitea/project --workspace acme <id>
+bun run --silent mivu skill promote --root .demo/gitea/project --workspace acme <id>
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE
+```
+
 ## 6. Ask again, from each side
 
 ```sh
@@ -124,6 +150,20 @@ MIVU_SKILLS_TOKEN=$MIVU_ACME_EVE \
   bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/billing-api still in use?"
 ```
 
+PowerShell:
+
+```powershell
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/legacy-portal still in use?"
+
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_GLOBEX_BOB
+bun run --silent mivu run --root .demo/gitea/project --workspace globex "Is globex/old-site still in use?"
+
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_EVE
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/billing-api still in use?"
+
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE
+```
+
 acme's trace lists `repo-status` revision 1 and the answer should use *retired* and mention #platform-team. globex has no skills and keeps its own wording. eve is in the acme workspace but Gitea refuses her token with HTTP 404, so the agent reports that it cannot access the repository.
 
 ## 7. Measure what the skill changed
@@ -132,6 +172,12 @@ acme's trace lists `repo-status` revision 1 and the answer should use *retired* 
 bun src/evaluation-cli.ts --root .demo/gitea/project --workspace acme --control-workspace globex \
   --cases examples/gitea/repo-status-evaluation.json --provider-kind live \
   --input-usd-per-million <rate> --output-usd-per-million <rate> --max-usd 1
+```
+
+PowerShell, with `claude-code` (one line):
+
+```powershell
+bun src/evaluation-cli.ts --root .demo/gitea/project --workspace acme --control-workspace globex --cases examples/gitea/repo-status-evaluation.json --provider-kind live --max-usd 1
 ```
 
 With `claude-code`, leave out the two rate flags: Claude Code reports the cost of each call, and `--max-usd` uses it.
