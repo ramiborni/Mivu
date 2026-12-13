@@ -49,9 +49,13 @@ export type PendingAction = {
    * in the last 24 hours, when this one was proposed. A duplicate is flagged, never collapsed or refused.
    */
   duplicateOf: string[];
+  /** The schedule and job whose automation run proposed this action, or null when a person's run did. */
+  origin: ActionOrigin | null;
   /** Derived when read: the current state of each action in `duplicateOf`, with when it was done (or proposed, if not done). */
   duplicates: ActionDuplicate[];
 };
+
+export type ActionOrigin = { automationId: string; jobId: string };
 
 export type ActionDuplicate = { id: string; state: PendingActionState; at: string };
 
@@ -91,6 +95,7 @@ const columns: { [K in keyof Stored]: { sql: string; put: (value: PendingAction[
   receipt: { sql: "TEXT", ...json },
   reconciliation: { sql: "TEXT", ...json },
   duplicateOf: { sql: "TEXT", put: (value) => JSON.stringify(value), get: (value) => value === null ? [] : JSON.parse(value as string) },
+  origin: { sql: "TEXT", ...json },
 };
 const columnNames = Object.keys(columns) as (keyof typeof columns)[];
 
@@ -238,7 +243,7 @@ export async function writeToolDefinitions(root: string) {
  * With `persist: false` (replay and evaluation) the validated action is returned without being stored.
  */
 export async function proposeAction(root: string, workspace: string, requester: SkillActor, runId: string,
-  operation: string, args: Record<string, unknown>, now = clock.now(), options: { persist?: boolean } = {}): Promise<PendingAction> {
+  operation: string, args: Record<string, unknown>, now = clock.now(), options: { persist?: boolean; origin?: ActionOrigin } = {}): Promise<PendingAction> {
   const { manifest } = await readRegistry(root);
   const approved = approvalFor(manifest, operation);
   if (!approved) throw new ToolError("tool_not_found", "The requested write is not registered.");
@@ -267,6 +272,7 @@ export async function proposeAction(root: string, workspace: string, requester: 
     approvalDigest: approvalDigest(approved), state: "pending",
     createdAt: new Date(now).toISOString(), expiresAt: new Date(now + pendingActionLifetimeMs).toISOString(),
     decidedBy: null, decidedAt: null, note: null, receipt: null, reconciliation: null, duplicateOf: [],
+    origin: options.origin ?? null,
   };
   if (options.persist === false) {
     const row = toRow(action);

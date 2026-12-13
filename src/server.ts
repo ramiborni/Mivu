@@ -10,7 +10,7 @@ import { runWorkspaceAgent } from "./workspace-agent";
 const version = 1;
 const runModes = ["workflow", "native", "external"] as const;
 const workspaceRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(runs|automation)$/;
-const automationInputs = new Set(["propose", "activate", "approve", "reject", "deliver", "reconcile"]);
+const automationInputs = new Set(["propose", "allow", "activate", "approve", "reject", "deliver", "reconcile"]);
 const automationActions = new Set([...automationInputs, "list", "jobs", "tick"]);
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 const actionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/actions(?:\/([A-Za-z0-9_-]{1,64})(?:\/(approve|reject|reconcile))?)?$/;
@@ -156,7 +156,7 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return json({ status: "ok", version });
       if (request.method === "GET" && path === "/v1/capabilities") {
-        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true });
+        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, automationWrites: true });
       }
       const actionMatch = path.match(actionRoute);
       if (actionMatch) return handleAction(root, request, actionMatch[1], actionMatch[2], actionMatch[3]);
@@ -179,12 +179,16 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
         const body: unknown = await request.json().catch(() => undefined);
         if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
         if (resource === "automation") {
-          const { action, input } = body;
+          const { action, input, writes } = body;
+          const validWrites = Array.isArray(writes) && writes.length <= 64
+            && writes.every((name) => typeof name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(name));
           if (typeof action !== "string" || !automationActions.has(action)
-            || (automationInputs.has(action) ? typeof input !== "string" || !input.trim() || input.length > 512 : input !== undefined)) {
-            throw new ToolError("invalid_automation", "Supply an automation action and input when the action requires it.");
+            || (automationInputs.has(action) ? typeof input !== "string" || !input.trim() || input.length > 512 : input !== undefined)
+            || (action === "allow" ? !validWrites : action === "propose" ? writes !== undefined && !validWrites : writes !== undefined)) {
+            throw new ToolError("invalid_automation", "Supply an automation action, input when the action requires it, and writes only to propose or allow.");
           }
-          return json(await automationAction(root, workspace, actor, action as AutomationAction, input as string | undefined));
+          return json(await automationAction(root, workspace, actor, action as AutomationAction, input as string | undefined, false,
+            { writes: writes as string[] | undefined }));
         }
         const input = readRunInput(body);
         const allowed = await allowedTools(root, workspace);
