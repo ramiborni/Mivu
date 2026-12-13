@@ -6,6 +6,7 @@ import { openOperations } from "./operations";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
 import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingActionState } from "./pending-actions";
 import { authorizeSkillActor, type SkillActor } from "./skill-policy";
+import { startScheduler } from "./scheduler";
 import { runWorkspaceAgent } from "./workspace-agent";
 import { destinationAction } from "./destinations";
 
@@ -150,8 +151,13 @@ async function runTool(root: string, workspace: string, actor: SkillActor,
   return trace;
 }
 
-export function startRuntimeServer(root: string, port = 0, options: { externalAgent?: ExternalAgent } = {}) {
-  return Bun.serve({
+/**
+ * Starts the runtime. Unless `schedulerIntervalMs` is 0 it also runs due schedules on its own every interval
+ * (default 15 s); `stop()` stops the scheduler, waiting for a job in progress, before stopping the server.
+ */
+export function startRuntimeServer(root: string, port = 0,
+  options: { externalAgent?: ExternalAgent; schedulerIntervalMs?: number } = {}) {
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
     maxRequestBodySize: 32_768,
@@ -211,6 +217,14 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       }
     },
   });
+  if (options.schedulerIntervalMs === 0) return server;
+  const scheduler = startScheduler(root, options.schedulerIntervalMs);
+  const stopServer = server.stop.bind(server);
+  server.stop = async (closeActiveConnections?: boolean) => {
+    await scheduler.stop();
+    return stopServer(closeActiveConnections);
+  };
+  return server;
 }
 
 const conflicts = ["destination_exists", "job_not_waiting", "job_not_reconcilable", "job_lease_lost",
