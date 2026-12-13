@@ -33,6 +33,8 @@ function open(root: string) {
   db.run("CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, destination TEXT NOT NULL, " +
     "event TEXT NOT NULL, subject TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, lastStatus INTEGER, " +
     "lastError TEXT, lastAttemptAt TEXT, UNIQUE (workspace, destination, event, subject))");
+  // #44: when a retrying delivery is next due (epoch ms). Stored, so retries survive restarts and never sleep in-process.
+  try { db.run("ALTER TABLE webhook_deliveries ADD COLUMN nextAttemptAt INTEGER"); } catch { /* already added */ }
   // The reviewed destination of each schedule, and a member's proposed change awaiting review.
   db.run("CREATE TABLE IF NOT EXISTS automation_destinations (workspace TEXT NOT NULL, automationId TEXT NOT NULL, " +
     "destination TEXT, proposed TEXT, proposedBy TEXT, PRIMARY KEY (workspace, automationId))");
@@ -139,15 +141,51 @@ export function signature(secrets: string[], unix: number, body: string) {
   return ["t=" + unix, ...secrets.map((secret) => "v1=" + createHmac("sha256", secret).update(unix + "." + body).digest("hex"))].join(",");
 }
 
-export type DeliveryOutcome = { deliveryId: string; state: "delivered" | "uncertain" | "failed"; status: number | null; error: string | null };
+export type DeliveryOutcome = {
+  deliveryId: string; state: "delivered" | "retrying" | "uncertain" | "failed"; status: number | null; error: string | null;
+  attempts: number; nextAttemptAt: string | null;
+};
+
+/**
+ * Waits after attempts 1–4 of a retryable outcome (network error, 429, 5xx): 1, 5, 15 and 40 minutes, so five
+ * attempts span about an hour. A 429's Retry-After lengthens a wait but never beyond the last step. After the fifth
+ * attempt the delivery is `uncertain` and only a reconcile sends it again. This is the only automatic retry in Mivu.
+ */
+export const deliveryBackoffMs = [60_000, 300_000, 900_000, 2_400_000] as const;
+export const maxDeliveryAttempts = deliveryBackoffMs.length + 1;
+
+function retryAfterMs(value: string | null, now: number) {
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? 0 : Math.max(0, date - now);
+}
+
+/** Subjects of retrying deliveries for `event`, split into those due now and those still waiting. */
+export function retryingDeliveries(root: string, workspace: string, event: WebhookEvent) {
+  const db = open(root);
+  try {
+    const rows = db.query<{ subject: string; nextAttemptAt: number }, [string, string]>(
+      "SELECT subject, nextAttemptAt FROM webhook_deliveries WHERE workspace = ? AND event = ? AND state = 'retrying' ORDER BY nextAttemptAt")
+      .all(workspace, event);
+    const now = clock.now();
+    return { due: rows.filter((row) => row.nextAttemptAt <= now).map((row) => row.subject),
+      waiting: rows.filter((row) => row.nextAttemptAt > now).map((row) => row.subject) };
+  } finally {
+    db.close();
+  }
+}
 
 /**
  * Sends one signed event to a destination, once. The delivery ID is fixed per destination, event and
- * subject, so any later attempt (a reconcile now, retries in #44) reuses it and receivers can discard repeats.
- * Retryable outcomes (network error, 429, 5xx) come back `uncertain`; other refusals come back `failed`.
+ * subject, so every later attempt (a retry or a reconcile) reuses it and receivers can discard repeats.
+ * A retryable outcome (network error, 429, 5xx) comes back `retrying` with a stored next-attempt time, or `uncertain`
+ * once attempts are exhausted; other refusals come back `failed`. Before a retry is due, or once uncertain, nothing is
+ * sent unless `reconcile` is set: a reviewer's reconcile sends at once and never schedules another retry.
  */
 export async function deliverEvent(root: string, workspace: string, name: string, event: WebhookEvent, subject: string,
-  payload: (deliveryId: string, at: string) => Record<string, unknown>): Promise<DeliveryOutcome> {
+  payload: (deliveryId: string, at: string) => Record<string, unknown>, options: { reconcile?: boolean } = {}): Promise<DeliveryOutcome> {
   const db = open(root);
   try {
     const row = find(db, workspace, name);
@@ -156,9 +194,15 @@ export async function deliverEvent(root: string, workspace: string, name: string
     }
     db.run("INSERT OR IGNORE INTO webhook_deliveries (id, workspace, destination, event, subject, state) VALUES (?, ?, ?, ?, ?, 'pending')",
       [randomUUID(), workspace, name, event, subject]);
-    const delivery = db.query<{ id: string; state: string }, [string, string, string, string]>(
-      "SELECT id, state FROM webhook_deliveries WHERE workspace = ? AND destination = ? AND event = ? AND subject = ?").get(workspace, name, event, subject)!;
-    if (delivery.state === "delivered") return { deliveryId: delivery.id, state: "delivered", status: null, error: null };
+    const delivery = db.query<{ id: string; state: string; attempts: number; nextAttemptAt: number | null; lastStatus: number | null;
+      lastError: string | null }, [string, string, string, string]>(
+      "SELECT id, state, attempts, nextAttemptAt, lastStatus, lastError FROM webhook_deliveries WHERE workspace = ? AND destination = ? AND event = ? AND subject = ?").get(workspace, name, event, subject)!;
+    const held = { deliveryId: delivery.id, status: delivery.lastStatus, error: delivery.lastError, attempts: delivery.attempts };
+    if (delivery.state === "delivered") return { ...held, state: "delivered", status: null, error: null, nextAttemptAt: null };
+    if (!options.reconcile && delivery.state === "uncertain") return { ...held, state: "uncertain", nextAttemptAt: null };
+    if (!options.reconcile && delivery.state === "retrying" && (delivery.nextAttemptAt ?? 0) > clock.now()) {
+      return { ...held, state: "retrying", nextAttemptAt: new Date(delivery.nextAttemptAt!).toISOString() };
+    }
     // Checked at every attempt: the URL rule, then what the host name resolves to now.
     const url = checkUrl(row.url, row.allowPrivate === 1);
     await refusePrivate(url, row.allowPrivate === 1);
@@ -167,21 +211,32 @@ export async function deliverEvent(root: string, workspace: string, name: string
     const body = JSON.stringify(payload(delivery.id, new Date(now).toISOString()));
     let status: number | null = null;
     let error: string | null = null;
+    let retryAfter: string | null = null;
     try {
       const response = await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(10_000), body, headers: {
         "Content-Type": "application/json", "User-Agent": "Mivu-Webhooks/1", "Mivu-Delivery-Id": delivery.id,
         "Mivu-Signature": signature(secrets, Math.floor(now / 1000), body) } });
       status = response.status;
+      retryAfter = response.headers.get("retry-after");
       await response.body?.cancel();
     } catch {
       error = "destination_unreachable";
     }
-    const state = status !== null && status >= 200 && status < 300 ? "delivered"
+    const attempts = delivery.attempts + 1;
+    let state: DeliveryOutcome["state"] = status !== null && status >= 200 && status < 300 ? "delivered"
       : status === null || status === 429 || status >= 500 ? "uncertain" : "failed";
     if (state === "failed") error = "destination_rejected";
-    db.run("UPDATE webhook_deliveries SET state = ?, attempts = attempts + 1, lastStatus = ?, lastError = ?, lastAttemptAt = ? WHERE id = ?",
-      [state, status, error, new Date(now).toISOString(), delivery.id]);
-    return { deliveryId: delivery.id, state, status, error };
+    let nextAttemptAt: number | null = null;
+    if (state === "uncertain" && !options.reconcile && attempts < maxDeliveryAttempts) {
+      const step = deliveryBackoffMs[attempts - 1];
+      const wait = status === 429 ? Math.min(Math.max(step, retryAfterMs(retryAfter, now)), deliveryBackoffMs.at(-1)!) : step;
+      state = "retrying";
+      nextAttemptAt = now + wait;
+    }
+    db.run("UPDATE webhook_deliveries SET state = ?, attempts = ?, lastStatus = ?, lastError = ?, lastAttemptAt = ?, nextAttemptAt = ? WHERE id = ?",
+      [state, attempts, status, error, new Date(now).toISOString(), nextAttemptAt, delivery.id]);
+    return { deliveryId: delivery.id, state, status, error, attempts,
+      nextAttemptAt: nextAttemptAt === null ? null : new Date(nextAttemptAt).toISOString() };
   } finally {
     db.close();
   }

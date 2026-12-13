@@ -2,10 +2,12 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launchServer, project } from "./runtime-harness";
+import { launchServer, project, withEnv } from "./runtime-harness";
+import { automationAction, retryDueDeliveries } from "../src/automation";
+import { loadWorkspaceActor } from "../src/skill-policy";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { startWebhookReceiver } from "./webhook-receiver";
-import { deliverEvent, destinationAction, isPrivateAddress } from "../src/destinations";
+import { deliverEvent, deliveryBackoffMs, destinationAction, isPrivateAddress } from "../src/destinations";
 import { manualClock, useClock } from "../src/clock";
 
 const sha = "c".repeat(64);
@@ -199,7 +201,8 @@ test("delivery outcomes: 5xx is uncertain and reconcile re-sends under the same 
       host.revoked = false;
 
       receiver.failNext(503);
-      expect((await cli(["automation", "deliver", job.id])).out.state).toBe("uncertain");
+      const retrying = (await cli(["automation", "deliver", job.id])).out;
+      expect(retrying).toMatchObject({ state: "approved", delivery: { state: "retrying", attempts: 1 } });
       const reconciled = await cli(["automation", "reconcile", job.id]);
       expect(reconciled.out).toMatchObject({ state: "delivered" });
       expect(receiver.received.map((item) => item.deliveryId)).toEqual([reconciled.out.receipt, reconciled.out.receipt]);
@@ -267,3 +270,95 @@ test("the runtime API manages destinations for reviewers and routes schedules", 
     } finally { await server.close(); }
   });
 }, 30_000);
+
+test("retries: a receiver failing twice then succeeding gets 3 attempts under one delivery ID, sent only when due", async () => {
+  const time = manualClock(Date.now());
+  const restore = useClock(time);
+  const receiver = startWebhookReceiver({ now: time.now });
+  const root = await mkdtemp(join(tmpdir(), "mivu-retry-"));
+  try {
+    await mkdir(join(root, ".mivu"));
+    const { secret } = destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "local", url: receiver.url, allowPrivate: true });
+    receiver.setSecrets([secret]);
+    const send = () => deliverEvent(root, "team-a", "local", "notification.approved", "job-1", (deliveryId) => ({ deliveryId }));
+    expect(deliveryBackoffMs).toEqual([60_000, 300_000, 900_000, 2_400_000]);
+    receiver.failNext(503);
+    receiver.failNext(502);
+    const first = await send();
+    expect(first).toMatchObject({ state: "retrying", attempts: 1, nextAttemptAt: new Date(time.now() + 60_000).toISOString() });
+    expect((await send()).state).toBe("retrying");
+    expect(receiver.received).toHaveLength(1);
+    time.advance(60_000);
+    expect(await send()).toMatchObject({ state: "retrying", attempts: 2, nextAttemptAt: new Date(time.now() + 300_000).toISOString() });
+    time.advance(300_000);
+    expect(await send()).toMatchObject({ state: "delivered", attempts: 3 });
+    expect(receiver.received.map((item) => item.deliveryId)).toEqual([first.deliveryId, first.deliveryId, first.deliveryId]);
+
+    receiver.failNext(400);
+    expect(await deliverEvent(root, "team-a", "local", "notification.approved", "job-2", (deliveryId) => ({ deliveryId })))
+      .toMatchObject({ state: "failed", attempts: 1, nextAttemptAt: null });
+
+  } finally {
+    restore();
+    receiver.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a 429 waits for Retry-After, capped at the last backoff step", async () => {
+  const time = manualClock(Date.now());
+  const restore = useClock(time);
+  let retryAfter = "600";
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null, { status: 429, headers: { "Retry-After": retryAfter } }) });
+  const root = await mkdtemp(join(tmpdir(), "mivu-retry-after-"));
+  try {
+    await mkdir(join(root, ".mivu"));
+    destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "slow", url: server.url.origin + "/hook", allowPrivate: true });
+    const send = () => deliverEvent(root, "team-a", "slow", "notification.approved", "job-1", (deliveryId) => ({ deliveryId }));
+    expect(await send()).toMatchObject({ state: "retrying", status: 429, nextAttemptAt: new Date(time.now() + 600_000).toISOString() });
+    retryAfter = "99999";
+    time.advance(600_000);
+    expect(await send()).toMatchObject({ state: "retrying", nextAttemptAt: new Date(time.now() + 2_400_000).toISOString() });
+  } finally {
+    restore();
+    server.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("after the fifth attempt the job is uncertain, retries come from a durable schedule, and reconcile settles it", async () => {
+  const receiver = startWebhookReceiver();
+  try {
+    await withProject(async (cli, { root, env }) => {
+      const { secret, job } = await approvedJob(cli, receiver);
+      receiver.setSecrets([secret]);
+      const time = manualClock(Date.now());
+      const restore = useClock(time);
+      try {
+        await withEnv(env, async () => {
+          const lead = await loadWorkspaceActor(root, "team-a", "lead-a");
+          receiver.failNext(503, 5);
+          expect(await automationAction(root, "team-a", lead, "deliver", job.id)).toMatchObject({ state: "approved", delivery: { attempts: 1 } });
+          // Not due yet: nothing is sent, by the retry pass or by tick.
+          expect(await retryDueDeliveries(root, "team-a", lead)).toEqual([]);
+          expect(await automationAction(root, "team-a", lead, "tick")).toMatchObject({ status: "idle" });
+          expect(receiver.received).toHaveLength(1);
+          for (const wait of deliveryBackoffMs) {
+            time.advance(wait);
+            const [retried] = await retryDueDeliveries(root, "team-a", lead);
+            expect(retried.id).toBe(job.id);
+          }
+          expect(receiver.received).toHaveLength(5);
+          expect(new Set(receiver.received.map((item) => item.deliveryId)).size).toBe(1);
+          const jobs = await automationAction(root, "team-a", lead, "jobs") as { id: string; state: string }[];
+          expect(jobs.find((item) => item.id === job.id)!.state).toBe("uncertain");
+          time.advance(3_600_000);
+          expect(await retryDueDeliveries(root, "team-a", lead)).toEqual([]);
+          expect(receiver.received).toHaveLength(5);
+        });
+      } finally { restore(); }
+      expect((await cli(["automation", "reconcile", job.id])).out).toMatchObject({ state: "delivered" });
+      expect(receiver.deliveries).toHaveLength(1);
+    });
+  } finally { receiver.stop(); }
+}, 60_000);
