@@ -18,6 +18,14 @@ export type WorkspaceRunOptions = {
   onStep?: (step: Step) => void;
   /** Pins the date given to the model, for reproducible evaluation. */
   today?: string;
+  /**
+   * Set for an automation run: the schedule decides what each proposed write becomes (see `automation.ts`), returning
+   * the pending action's ID or throwing a ToolError that fails the run. An empty allowlist offers no write tools at all.
+   */
+  automation?: {
+    allowedWrites: ReadonlySet<string>;
+    propose: (runId: string, operation: string, args: Record<string, unknown>) => Promise<string>;
+  };
   review?: {
     skillEnabled: boolean;
     expectedSkills: SkillReference[];
@@ -53,12 +61,14 @@ export async function runWorkspaceAgent(
     const tools = options.allowedTools
       ? session.definitions.filter(({ function: definition }) => options.allowedTools!.has(definition.name))
       : session.definitions;
-    const writeTools = (await writeToolDefinitions(root))
+    const { automation } = options;
+    const writeTools = automation && !automation.allowedWrites.size ? [] : (await writeToolDefinitions(root))
       .filter(({ function: definition }) => !options.allowedTools || options.allowedTools.has(definition.name));
     const writes = writeTools.length ? {
       definitions: writeTools,
       // An evaluation run records the proposal in its trace only: nothing is stored to approve, so nothing is sent.
       propose: async (name: string, args: Record<string, unknown>) => {
+        if (automation) return automation.propose(id, name, args);
         const action = await proposeAction(root, workspace, actor, id, name, args, clock.now(), { persist: !review });
         return review ? null : action.id;
       },

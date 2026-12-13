@@ -23,7 +23,7 @@ const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
   + " [--suggested-body <json>] [--draft] (reject only; --draft needs --note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
-const automationUsage = "Usage: mivu automation <propose|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace>";
+const automationUsage = "Usage: mivu automation <propose|allow|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]";
 
 async function init(args: string[]) {
   const { values } = parseArgs({
@@ -184,19 +184,21 @@ async function main(argv: string[]) {
     const action = argv[1] as AutomationAction;
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
       root: { type: "string" }, workspace: { type: "string" }, "simulate-uncertain": { type: "boolean" },
-      watch: { type: "boolean" },
+      watch: { type: "boolean" }, writes: { type: "string" },
     } });
     const scoped = values.workspace;
+    const writes = values.writes?.split(",").map((name) => name.trim()).filter(Boolean);
     const root = values.root;
     if (!root || !scoped || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(scoped)
-      || !["propose", "activate", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile"].includes(action)
+      || !["propose", "allow", "activate", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile"].includes(action)
       || positionals.length !== (["list", "jobs", "tick"].includes(action) ? 0 : 1)
-      || (values["simulate-uncertain"] && action !== "deliver") || (values.watch && action !== "tick")) {
+      || (values["simulate-uncertain"] && action !== "deliver") || (values.watch && action !== "tick")
+      || (writes !== undefined && action !== "propose" && action !== "allow") || (action === "allow" && writes === undefined)) {
       throw new ToolError("invalid_command", automationUsage);
     }
     do {
       const actor = await authorizeSkillActor(root, scoped);
-      const result = await automationAction(root, scoped, actor, action, positionals[0], values["simulate-uncertain"]);
+      const result = await automationAction(root, scoped, actor, action, positionals[0], values["simulate-uncertain"], { writes });
       if (!values.watch || !("status" in result && result.status === "idle")) console.log(JSON.stringify(result));
       if (values.watch) await Bun.sleep(1000);
     } while (values.watch);

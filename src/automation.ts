@@ -5,8 +5,44 @@ import { isRunnable, openOperations } from "./operations";
 import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
 import { wasDenied } from "./expectations";
 import { runWorkspaceAgent } from "./workspace-agent";
+import { proposeAction, writeToolDefinitions } from "./pending-actions";
+import type { JobRefusal } from "./operations";
+import { clock } from "./clock";
 
-export type AutomationAction = "propose" | "activate" | "list" | "jobs" | "tick" | "approve" | "reject" | "deliver" | "reconcile";
+export type AutomationAction = "propose" | "allow" | "activate" | "list" | "jobs" | "tick" | "approve" | "reject" | "deliver" | "reconcile";
+export type AutomationOptions = { writes?: string[] };
+
+/** Checks a proposed allowlist against the approved write operations, returning it sorted without repeats. */
+async function reviewedWrites(root: string, writes: string[] = []) {
+  const known = new Set((await writeToolDefinitions(root)).map(({ function: definition }) => definition.name));
+  const unknown = writes.filter((name) => !known.has(name));
+  if (unknown.length) throw new ToolError("invalid_schedule", "Not an approved write operation: " + unknown.join(", ") + ".");
+  return [...new Set(writes)].sort();
+}
+
+/**
+ * Decides what a write proposed by an automation run becomes. A write on the schedule's reviewed allowlist is stored as
+ * a pending action under the 0.2 rules, requested by the owner and linked to the schedule and job; anything else is
+ * refused, recorded, and fails the run.
+ */
+function automationWrites(root: string, workspace: string, owner: SkillActor, allowed: ReadonlySet<string>,
+  origin: { automationId: string; jobId: string }) {
+  const actionIds: string[] = [];
+  const refusals: JobRefusal[] = [];
+  return {
+    actionIds, refusals, allowedWrites: allowed,
+    async propose(runId: string, operation: string, args: Record<string, unknown>) {
+      if (!allowed.has(operation)) {
+        refusals.push({ operation, reason: "write_not_allowed" });
+        throw new ToolError("write_not_allowed", "The schedule's reviewed allowlist does not include this write.");
+      }
+      // #41: duplicate skipping, the per-run cap and pausing the schedule decide here, before anything is stored.
+      const action = await proposeAction(root, workspace, owner, runId, operation, args, clock.now(), { origin });
+      actionIds.push(action.id);
+      return action.id;
+    },
+  };
+}
 
 function destination(root: string, operationId: string, notification?: string) {
   const db = new Database(join(root, ".mivu", "fixture-notifications.sqlite"), { create: true });
@@ -48,16 +84,19 @@ export async function runDueJob(root: string, workspace: string) {
       if (!(error instanceof ToolError)) throw error;
       return { ...store.finish(job, null, null), error: error.code };
     }
-    const run = await runWorkspaceAgent(root, workspace, owner, schedule.question);
+    // Writes go through the schedule's reviewed allowlist (#40), the same path for tick and the scheduler.
+    const writes = automationWrites(root, workspace, owner, new Set(schedule.writesApprovedBy ? schedule.writes : []),
+      { automationId: schedule.id, jobId: job.id });
+    const run = await runWorkspaceAgent(root, workspace, owner, schedule.question, { automation: writes });
     const notification = run.status === "completed" && !wasDenied(run) ? run.answer : null;
-    return store.finish(job, run.id, notification);
+    return store.finish(job, run.id, notification, writes);
   } finally {
     store.close();
   }
 }
 
 export async function automationAction(root: string, workspace: string, actor: SkillActor,
-  action: AutomationAction, input?: string, simulateUncertain = false) {
+  action: AutomationAction, input?: string, simulateUncertain = false, options: AutomationOptions = {}) {
   const store = openOperations(root, workspace);
   try {
     if (action === "list") return store.schedules().map(withNextRun);
@@ -68,9 +107,14 @@ export async function automationAction(root: string, workspace: string, actor: S
         throw new ToolError("invalid_schedule", "Use: <question> every <1–1440> minutes.");
       }
       const { definitions } = await openHttpToolSession(root);
-      const draft = store.propose(actor.id, match[1].trim(), Number(match[2]));
+      const draft = store.propose(actor.id, match[1].trim(), Number(match[2]), await reviewedWrites(root, options.writes));
       return { ...draft, tools: definitions.map(({ function: definition }) => definition.name),
         notification: "local fixture", approval: "workspace reviewer" };
+    }
+    if (action === "allow") {
+      if (!input) throw new ToolError("invalid_command", "Supply an automation ID.");
+      if (store.automation(input).owner !== actor.id) requireReviewer(actor);
+      return store.allow(input, await reviewedWrites(root, options.writes));
     }
     requireReviewer(actor);
     if (action === "tick") {
@@ -79,7 +123,7 @@ export async function automationAction(root: string, workspace: string, actor: S
       return runDueJob(root, workspace);
     }
     if (!input) throw new ToolError("invalid_command", "Supply an automation or job ID.");
-    if (action === "activate") return store.activate(input);
+    if (action === "activate") return store.activate(input, actor.id);
     if (action === "approve" || action === "reject") {
       return store.decide(input, actor.id, action === "approve" ? "approved" : "rejected");
     }
