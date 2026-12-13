@@ -5,6 +5,7 @@ import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./htt
 import { openModel } from "./model";
 import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import { activeSkills } from "./workspace-agent";
+import { clock } from "./clock";
 
 /** A recorded host response the replay returns instead of calling the host. */
 type Fixture = { tool: string; args?: Record<string, string>; result?: unknown; status?: number };
@@ -95,7 +96,7 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
   const writes = writeTools.length ? {
     definitions: writeTools,
     propose: async (name: string, args: Record<string, unknown>) => {
-      await proposeAction(root, workspace, { id: "replay", role: "contributor" }, "replay", name, args, Date.now(), { persist: false });
+      await proposeAction(root, workspace, { id: "replay", role: "contributor" }, "replay", name, args, clock.now(), { persist: false });
       return null;
     },
   } : undefined;
