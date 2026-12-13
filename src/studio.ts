@@ -5,6 +5,7 @@ import { authorizeSkillActor, requireReviewer } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
 import { runWorkspaceAgent } from "./workspace-agent";
 import { readRegistry } from "./binding-registry";
+import { actionBlocks, decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingAction } from "./pending-actions";
 import app from "../studio/index.html";
 
 export function startStudio(root: string, port: number) {
@@ -48,6 +49,19 @@ export function startStudio(root: string, port: number) {
         if (id && (data.action === "job-approve" || data.action === "job-reject")) {
           return Response.json(await automationAction(root, workspace, actor, data.action === "job-approve" ? "approve" : "reject", id));
         }
+        // Pending actions: the same functions as `mivu action`, so the approval rules are identical.
+        const withBlocks = (action: PendingAction) => ({ ...action, blocked: actionBlocks(action, actor) });
+        if (data.action === "action-list") return Response.json({ actions: listPendingActions(root, workspace).map(withBlocks) });
+        if (id && data.action === "action-show") return Response.json(withBlocks(showPendingAction(root, workspace, id)));
+        if (id && (data.action === "action-approve" || data.action === "action-reject")) {
+          const note = typeof data.note === "string" && data.note.trim() ? data.note.trim().slice(0, 4_000) : undefined;
+          return Response.json(withBlocks(await decidePendingAction(root, workspace, actor, id,
+            data.action === "action-approve" ? "approved" : "rejected", { note })));
+        }
+        if (id && data.action === "action-reconcile" && (data.outcome === "done" || data.outcome === "not_done")) {
+          const check = typeof data.check === "string" && data.check.trim() ? data.check.trim() : undefined;
+          return Response.json(withBlocks(await reconcilePendingAction(root, workspace, actor, id, data.outcome, { check })));
+        }
         const skills = openSkillStore(root, workspace);
         try {
           if (data.action === "overview") {
@@ -56,6 +70,7 @@ export function startStudio(root: string, port: number) {
               const { manifest } = await readRegistry(root);
               return Response.json({ workspace, actor: { id: actor.id, role: actor.role }, tools: Object.keys(manifest.tools).sort(),
                 proposals: skills.list(), active: skills.active(), runs: operations.runs(),
+                actions: listPendingActions(root, workspace).map(withBlocks),
                 schedules: operations.schedules(), jobs: operations.jobs() });
             } finally { operations.close(); }
           }
