@@ -3,6 +3,7 @@ import { agentMessages, isDate, runAgentLoop, type AppliedSkill, type LoopOutcom
 import { grade, readExpectation, type Expectation } from "./expectations";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
 import { openModel } from "./model";
+import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import { activeSkills } from "./workspace-agent";
 
 /** A recorded host response the replay returns instead of calling the host. */
@@ -53,7 +54,7 @@ async function loadCases(file: string, tools: ReadonlySet<string>) {
       throw invalid("Each case needs a unique ID, a question, an optional YYYY-MM-DD date, and up to twenty fixtures.");
     }
     const expectation = readExpectation(entry.expect);
-    if (!expectation) throw invalid("Each case needs at least one expectation: calls, denied, contains, or notContains.");
+    if (!expectation) throw invalid("Each case needs at least one expectation: calls, denied, contains, notContains, or write.");
     ids.add(entry.id);
     cases.push({
       id: entry.id, question: entry.question.trim(), ...(entry.today ? { today: entry.today as string } : {}),
@@ -89,10 +90,19 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
     { skill: proposal.skill, revision: proposal.revision, draft: proposal.draft },
   ].sort((a, b) => a.skill.localeCompare(b.skill));
 
+  // Writes are offered so cases can assert on proposals; a proposal is validated and recorded in the trace, never stored or sent.
+  const writeTools = await writeToolDefinitions(root);
+  const writes = writeTools.length ? {
+    definitions: writeTools,
+    propose: async (name: string, args: Record<string, unknown>) => {
+      await proposeAction(root, workspace, { id: "replay", role: "contributor" }, "replay", name, args, Date.now(), { persist: false });
+      return null;
+    },
+  } : undefined;
   const model = openModel();
   async function observe(entry: ReplayCase, skills: AppliedSkill[]): Promise<Observation> {
     const outcome = await runAgentLoop({
-      model, tools: definitions, dispatch: fixtureDispatch(entry.fixtures), workspace,
+      model, tools: definitions, writes, dispatch: fixtureDispatch(entry.fixtures), workspace,
       messages: agentMessages(entry.question, { workspace, skills, today: entry.today }),
     });
     return { ...outcome, failures: grade(entry.expect, outcome).failures };

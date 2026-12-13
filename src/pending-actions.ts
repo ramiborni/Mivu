@@ -148,9 +148,10 @@ export async function writeToolDefinitions(root: string) {
 /**
  * Validates a write tool call and stores it as a pending action. Nothing is sent to the host.
  * Throws `invalid_action_body` (with the failures as detail) when the arguments do not match the approved operation.
+ * With `persist: false` (replay and evaluation) the validated action is returned without being stored.
  */
 export async function proposeAction(root: string, workspace: string, requester: SkillActor, runId: string,
-  operation: string, args: Record<string, unknown>, now = Date.now()): Promise<PendingAction> {
+  operation: string, args: Record<string, unknown>, now = Date.now(), options: { persist?: boolean } = {}): Promise<PendingAction> {
   const { manifest } = await readRegistry(root);
   const approved = approvalFor(manifest, operation);
   if (!approved) throw new ToolError("tool_not_found", "The requested write is not registered.");
@@ -174,6 +175,7 @@ export async function proposeAction(root: string, workspace: string, requester: 
     approvalDigest: approvalDigest(record), state: "pending",
     createdAt: new Date(now).toISOString(), expiresAt: new Date(now + pendingActionLifetimeMs).toISOString(),
   };
+  if (options.persist === false) return { ...parse(action as Row), decidedBy: null, decidedAt: null, note: null };
   const db = open(root);
   try {
     db.run("INSERT INTO pending_actions (id, workspace, runId, operation, method, path, pathArgs, body, risk, reviewerRequired, " +

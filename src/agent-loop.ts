@@ -7,19 +7,22 @@ export type AppliedSkill = { skill: string; revision: number | null; draft: stri
 export type Step =
   | { tool: string; args: Record<string, unknown>; status: "completed"; result: unknown }
   | { tool: string; args: Record<string, unknown>; status: "failed"; error: string; httpStatus?: number; message?: string }
-  | { tool: string; args: Record<string, unknown>; status: "proposed"; actionId: string };
+  | { tool: string; args: Record<string, unknown>; status: "proposed"; actionId: string | null };
 
 /** Approved writes offered to the model. Calling one stores a pending action and ends the run. */
 export type WriteOffer = {
   definitions: { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }[];
-  /** Validates and stores the proposal, returning the pending action's ID. Throws a ToolError for an invalid call. */
-  propose: (name: string, args: Record<string, unknown>) => Promise<string>;
+  /**
+   * Validates and stores the proposal, returning the pending action's ID, or null when the run only records the
+   * proposal (replay and evaluation). Throws a ToolError for an invalid call.
+   */
+  propose: (name: string, args: Record<string, unknown>) => Promise<string | null>;
 };
 
 export type LoopOutcome =
   | { status: "completed"; answer: string; steps: Step[] }
   | { status: "failed"; error: string; httpStatus?: number; message?: string; steps: Step[] }
-  | { status: "pending_action"; actionId: string; steps: Step[] };
+  | { status: "pending_action"; actionId: string | null; steps: Step[] };
 
 export const maxToolCalls = 5;
 const maxResultCharacters = 16_000;
@@ -107,7 +110,7 @@ export async function runAgentLoop(input: {
   }
 }
 
-async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]): Promise<string | { actionId: string }> {
+async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]): Promise<string | { actionId: string | null }> {
   const { model, dispatch, workspace } = input;
   const writes = input.writes?.definitions ?? [];
   const tools = [...input.tools, ...writes];
