@@ -696,6 +696,20 @@ function RequestView({ action }: { action: PendingAction }) {
   );
 }
 
+/** Warns that the action repeats an earlier request, e.g. "Same request as 1a2b3c4d, done 2h ago". */
+function DuplicateWarning({ action }: { action: PendingAction }) {
+  if (!action.duplicates?.length) return null;
+  return (
+    <p className="duplicate-warning" role="note">
+      <Icon name="alert" size={14} />
+      <span>Same request as {action.duplicates.map((item, index) => (
+        <span key={item.id}>{index ? ", " : ""}<span className="mono">{item.id.slice(0, 8)}</span>
+          {item.state === "done" ? ", done " + since(item.at) : item.state === "pending" ? ", pending, proposed " + since(item.at) : ", " + item.state}</span>
+      ))}. Check it is not sent twice.</span>
+    </p>
+  );
+}
+
 /** Approve and Reject for a pending action, or Done / Not done for an uncertain one; disabled with the reason when the actor cannot. */
 function ActionButtons({ connection, action, onChanged, onError }: { connection: Connection; action: PendingAction; onChanged: () => Promise<void>; onError: (m: string | null) => void }) {
   const [busy, setBusy] = useState(false);
@@ -746,6 +760,7 @@ function ActionCard({ connection, action, onChanged, onOpen, onOpenRun }: { conn
         <Pill value={action.state} />
       </div>
       <RequestView action={action} />
+      <DuplicateWarning action={action} />
       <p className="muted small-text action-meta">
         Requested by <strong>{action.requestedBy}</strong> {since(action.createdAt)}
         {action.state === "pending" && <> · <span className="expiry">{timeLeft(action.expiresAt)}</span></>}
@@ -802,6 +817,7 @@ function ActionDetail({ connection, id, onChanged, onBack, onOpenRun }: { connec
         </div>
         <ActionButtons connection={connection} action={action} onChanged={async () => { await load(); await onChanged(); }} onError={setError} />
       </div>
+      <DuplicateWarning action={action} />
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="split">
         <section className="block">

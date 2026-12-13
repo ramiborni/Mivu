@@ -128,6 +128,67 @@ test("a timeout marks the action uncertain, nothing is retried, and a reviewer r
   });
 }, 30_000);
 
+/** A raw TCP host that answers each request with `bytes` (possibly nothing) and then drops the connection. */
+function rawHost(bytes: string) {
+  return Bun.listen({ hostname: "127.0.0.1", port: 0, socket: {
+    data(socket) { if (bytes) socket.write(bytes); socket.end(); },
+  } });
+}
+
+const noResponse: [string, (root: string, run: () => Promise<unknown>) => Promise<unknown>][] = [
+  ["the connection is reset before any response", async (_root, run) => {
+    const raw = rawHost("");
+    try { return await withEnv({ TEST_EX_HOST_URL: "http://127.0.0.1:" + raw.port }, run); } finally { raw.stop(true); }
+  }],
+  ["the connection drops halfway through a 200 response body", async (_root, run) => {
+    const raw = rawHost("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"id\":");
+    try { return await withEnv({ TEST_EX_HOST_URL: "http://127.0.0.1:" + raw.port }, run); } finally { raw.stop(true); }
+  }],
+  ["the host name does not resolve", (_root, run) => withEnv({ TEST_EX_HOST_URL: "https://mivu-test.invalid" }, run)],
+  ["nothing listens on the port", async (_root, run) => {
+    const raw = rawHost(""); const port = raw.port; raw.stop(true);
+    return withEnv({ TEST_EX_HOST_URL: "http://127.0.0.1:" + port }, run);
+  }],
+];
+
+for (const [name, around] of noResponse) {
+  test("a write is uncertain, not failed, when " + name, async () => {
+    await withHost(propose("commentCreate"), () => Response.json({}), async (root) => {
+      const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Comment");
+      const action: any = await around(root, () => decidePendingAction(root, "team-a", contributor, run.actionId, "approved"));
+      expect(action.state).toBe("uncertain");
+      expect(action.receipt.error).not.toBeNull();
+    });
+  }, 30_000);
+}
+
+test("a write is uncertain when the response body stalls past the timeout after a 2xx status", async () => {
+  await withHost(propose("commentCreate"), () => new Response(new ReadableStream({ async start(controller) {
+    controller.enqueue(new TextEncoder().encode("{\"id\":")); await Bun.sleep(6_000); controller.close();
+  } }), { status: 201, headers: { "Content-Type": "application/json" } }), async (root) => {
+    const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Comment");
+    const action = await decidePendingAction(root, "team-a", contributor, run.actionId, "approved");
+    expect(action.state).toBe("uncertain");
+  });
+}, 30_000);
+
+test("a write is uncertain when a 2xx answer is not JSON, and when the host redirects", async () => {
+  for (const respond of [() => new Response("<html>ok</html>", { status: 200 }), () => new Response(null, { status: 302, headers: { Location: "/elsewhere" } })]) {
+    await withHost(propose("commentCreate"), respond, async (root) => {
+      const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Comment");
+      const action = await decidePendingAction(root, "team-a", contributor, run.actionId, "approved");
+      expect(action.state).toBe("uncertain");
+    });
+  }
+}, 30_000);
+
+test("a 5xx answer is a real host response and fails the action", async () => {
+  await withHost(propose("commentCreate"), () => new Response("boom", { status: 502 }), async (root) => {
+    const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Comment");
+    expect(await decidePendingAction(root, "team-a", contributor, run.actionId, "approved")).toMatchObject({ state: "failed", receipt: { status: 502 } });
+  });
+}, 30_000);
+
 test("the CLI approves by sending and reconciles an uncertain action as not done", async () => {
   await withHost(propose("commentCreate"), async () => { await Bun.sleep(6_000); return Response.json({}); }, async (root, seen) => {
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Comment");
@@ -149,3 +210,16 @@ test("an OpenAPI write declares Idempotency-Key support with a header parameter"
   expect(candidates.find((item) => item.operationId === "labelSet")).toMatchObject({ eligible: true, idempotencyKey: true });
   expect(candidates.find((item) => item.operationId === "labelAdd")!.idempotencyKey).toBeUndefined();
 });
+
+test("approval is refused when the operation's body schema changed after the action was proposed", async () => {
+  await withHost(propose("commentCreate"), () => Response.json({}), async (root, seen) => {
+    const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Comment");
+    const file = join(root, ".mivu", "bindings.json");
+    const manifest = await Bun.file(file).json();
+    manifest.writes.commentCreate.body = { ...commentBody, required: ["text", "author"], properties: { ...commentBody.properties, author: { type: "string" } } };
+    await Bun.write(file, JSON.stringify(manifest));
+    await expect(decidePendingAction(root, "team-a", reviewer, run.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_stale" });
+    expect(writes(seen)).toHaveLength(0);
+    expect(showPendingAction(root, "team-a", run.actionId).state).toBe("pending");
+  });
+}, 30_000);

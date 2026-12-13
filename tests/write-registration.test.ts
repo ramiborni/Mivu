@@ -167,9 +167,11 @@ async function approve(root: string, source: string, ...args: string[]) {
   return mivu("--root", root, "--apply", file, ...args);
 }
 
-test("a reviewer's risk override is recorded, and the write is not callable as a tool", async () => {
+test("a reviewer's risk override is recorded with the original level, the new level and who changed it", async () => {
   await withProject(async (root, source) => {
-    const applied = await approve(root, source, "--allow", "issueDelete", "--risk", "medium", "--reviewer-required");
+    const anonymous = await approve(root, source, "--allow", "issueDelete", "--risk", "medium");
+    expect(anonymous.exit).not.toBe(0);
+    const applied = await approve(root, source, "--allow", "issueDelete", "--risk", "medium", "--reviewer-required", "--by", "lead-a");
     expect(applied.stderr).toBe("");
     expect(applied.exit).toBe(0);
     const manifest = await Bun.file(join(root, ".mivu", "bindings.json")).json();
@@ -177,7 +179,7 @@ test("a reviewer's risk override is recorded, and the write is not callable as a
     expect(manifest.writes.issueDelete).toMatchObject({ method: "DELETE", path: "/issues/{id}", risk: "medium", reviewerRequired: true });
     expect(manifest.contractSync.approvals.issueDelete.write).toEqual({
       suggestedRisk: "high", riskSource: "method", risk: "medium", reviewerRequired: true,
-      review: { risk: "medium", reviewerRequired: true },
+      review: { from: "high", risk: "medium", reviewerRequired: true, by: "lead-a" },
     });
     await expect(callHttpTool(root, "issueDelete", new Map([["id", "1"]]))).rejects.toMatchObject({ code: "tool_not_found" });
   });
@@ -185,7 +187,7 @@ test("a reviewer's risk override is recorded, and the write is not callable as a
 
 test("a risk override is refused for a read operation or several selections", async () => {
   await withProject(async (root, source) => {
-    const refused = await approve(root, source, "--allow", "issueDelete", "--allow", "issueEdit", "--risk", "low");
+    const refused = await approve(root, source, "--allow", "issueDelete", "--allow", "issueEdit", "--risk", "low", "--by", "lead-a");
     expect(refused.exit).toBe(1);
     expect(JSON.parse(refused.stderr).error).toBe("invalid_command");
   });
@@ -193,7 +195,7 @@ test("a risk override is refused for a read operation or several selections", as
 
 test("contract sync flags a changed body schema and risk, keeping the reviewer's choices", async () => {
   await withProject(async (root, source) => {
-    expect((await approve(root, source, "--allow", "issueCreate", "--risk", "high")).exit).toBe(0);
+    expect((await approve(root, source, "--allow", "issueCreate", "--risk", "high", "--by", "lead-a")).exit).toBe(0);
     const changed = structuredClone(writes) as any;
     changed.components.schemas.NewIssue.properties.title.maxLength = 100;
     changed.paths["/issues"].post["x-mivu-risk"] = "low";

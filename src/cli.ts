@@ -10,10 +10,10 @@ import { authorizeSkillActor, missingCredentialVariables } from "./skill-policy"
 import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
-import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
+import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
-const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high>] [--reviewer-required] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
+const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high> --by <reviewer>] [--reviewer-required [--by <reviewer>]] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>";
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
@@ -39,6 +39,7 @@ async function init(args: string[]) {
       action: { type: "string" },
       risk: { type: "string" },
       "reviewer-required": { type: "boolean" },
+      by: { type: "string" },
     },
   });
   if (!values.root) throw new ToolError("invalid_command", initUsage);
@@ -55,6 +56,9 @@ async function init(args: string[]) {
   };
 
   const reviewing = values.risk !== undefined || values["reviewer-required"] !== undefined;
+  if ((values.by !== undefined && (!reviewing || !values.by)) || (values.risk !== undefined && !values.by)) {
+    throw new ToolError("invalid_command", initUsage);
+  }
   if (reviewing && (!values.apply || allow.length !== 1 || values["reviewer-required"] === false
     || (values.risk !== undefined && !["low", "medium", "high"].includes(values.risk)))) {
     throw new ToolError("invalid_command", initUsage);
@@ -99,6 +103,7 @@ async function init(args: string[]) {
     const review = {
       ...(values.risk ? { risk: values.risk as "low" | "medium" | "high" } : {}),
       ...(values["reviewer-required"] ? { reviewerRequired: true as const } : {}),
+      ...(values.by ? { by: values.by } : {}),
     };
     for (const name of allow) console.log(JSON.stringify(await applyProposal(values.root, values.apply, name, review)));
     return;
@@ -212,6 +217,12 @@ async function main(argv: string[]) {
       : action === "show" ? showPendingAction(root, workspace, positionals[0])
       : reconcile ? await reconcilePendingAction(root, workspace, actor, positionals[0], values.done ? "done" : "not_done", { check })
       : await decidePendingAction(root, workspace, actor, positionals[0], action === "approve" ? "approved" : "rejected", { note });
+    if (action === "list" || action === "show") {
+      for (const item of Array.isArray(result) ? result : [result]) {
+        const duplicate = describeDuplicates(item);
+        if (duplicate) console.error(duplicate);
+      }
+    }
     console.log(JSON.stringify(result));
     return;
   }

@@ -24,8 +24,11 @@ export type Binding = {
   idempotencyKey?: true;
 };
 
-/** What the reviewer explicitly chose when approving a write. Contract sync carries it forward. */
-export type WriteReview = { risk?: RiskLevel; reviewerRequired?: true };
+/**
+ * What the reviewer explicitly chose when approving a write. Contract sync carries it forward.
+ * A risk change records the level it replaced (`from`) and who made it (`by`).
+ */
+export type WriteReview = { from?: RiskLevel; risk?: RiskLevel; reviewerRequired?: true; by?: string };
 
 /** The risk record of an approved write: the source's suggestion, what was approved, and the reviewer's own choices. */
 export type WriteApproval = {

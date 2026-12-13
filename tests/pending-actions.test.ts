@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { runJson, withEnv, project } from "./runtime-harness";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
-import { decidePendingAction, listPendingActions, showPendingAction } from "../src/pending-actions";
+import { decidePendingAction, listPendingActions, proposeAction, showPendingAction } from "../src/pending-actions";
 import { readRegistry, withRegistryLock, type ContractApproval } from "../src/binding-registry";
 
 const sha = "a".repeat(64);
@@ -208,5 +208,46 @@ test("the CLI lists, shows, approves and rejects pending actions", async () => {
     expect(await cli(members.contributor, "approve", first.actionId)).toMatchObject({ state: "done", decidedBy: "dev-a" });
     expect(await cli(members.reviewer, "reject", second.actionId, "--note", "Not now.")).toMatchObject({ state: "rejected", decidedBy: "lead-a", note: "Not now." });
     expect(await cli(members.other, "list").catch((error: Error) => error.message)).toContain("skill_access_denied");
+  });
+}, 30_000);
+
+test("a proposal repeating a pending request, or one done in the last 24 hours, is flagged as a duplicate and still stored", async () => {
+  await withProject(proposeIssue, async (root) => {
+    const issue = { repo: "mivu", body: { title: "Stale", labels: ["triage"] } };
+    const now = Date.now();
+    const first = await proposeAction(root, "team-a", contributor, "run-1", "issueCreate", issue, now);
+    expect(first.duplicateOf).toEqual([]);
+    const second = await proposeAction(root, "team-a", contributor, "run-2", "issueCreate", issue, now + 1_000);
+    expect(second).toMatchObject({ state: "pending", duplicateOf: [first.id] });
+    const other = await proposeAction(root, "team-a", contributor, "run-3", "issueCreate", { repo: "mivu", body: { title: "Other" } }, now + 2_000);
+    expect(other.duplicateOf).toEqual([]);
+    expect(listPendingActions(root, "team-a")).toHaveLength(3);
+    await decidePendingAction(root, "team-a", contributor, first.id, "approved", { now: now + 3_000 });
+    await decidePendingAction(root, "team-a", contributor, second.id, "rejected", { now: now + 3_000 });
+    const third = await proposeAction(root, "team-a", contributor, "run-4", "issueCreate", issue, now + 2 * 3600_000);
+    expect(third.duplicateOf).toEqual([first.id]);
+    expect(third.duplicates).toEqual([{ id: first.id, state: "done", at: new Date(now + 3_000).toISOString() }]);
+    const muchLater = await proposeAction(root, "team-a", reviewer, "run-5", "issueCreate", issue, now + 27 * 3600_000);
+    expect(muchLater.duplicateOf).toEqual([]);
+  });
+}, 30_000);
+
+test("the CLI's action show and list print a note for a duplicate", async () => {
+  await withProject(proposeIssue, async (root) => {
+    const first: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
+    const second: any = await runWorkspaceAgent(root, "team-a", contributor, "File it again");
+    const cli = async (...args: string[]) => {
+      const child = Bun.spawn([process.execPath, "run", "--silent", "mivu", "action", ...args, "--root", root, "--workspace", "team-a"],
+        { cwd: project, env: { ...Bun.env, MIVU_SKILLS_TOKEN: members.contributor }, stdout: "pipe", stderr: "pipe" });
+      const [exit, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+      expect(exit).toBe(0);
+      return { json: JSON.parse(stdout), stderr };
+    };
+    const shown = await cli("show", second.actionId);
+    expect(shown.json.duplicateOf).toEqual([first.actionId]);
+    expect(shown.stderr).toContain("Note: action " + second.actionId + " is the same request as " + first.actionId + " (pending, proposed just now).");
+    const listed = await cli("list");
+    expect(listed.stderr.trim().split("\n")).toEqual(["Note: action " + second.actionId + " is the same request as " + first.actionId + " (pending, proposed just now)."]);
+    expect((await cli("show", first.actionId)).stderr).toBe("");
   });
 }, 30_000);

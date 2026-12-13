@@ -149,3 +149,15 @@ test("an uncertain action is reconciled by a reviewer only", async () => {
     expect(sent()).toBe(1);
   });
 }, 30_000);
+
+test("Studio's action list and detail carry the duplicate flag with the earlier action's state", async () => {
+  await withStudio("commentCreate", () => Response.json({ id: 99 }, { status: 201 }), async (api, propose) => {
+    const first = await propose();
+    expect((await api("requester", { action: "action-approve", id: first })).data.state).toBe("done");
+    const second = await propose();
+    const listed = await api("reviewer", { action: "action-list" });
+    expect(listed.data.actions.find((item: any) => item.id === second)).toMatchObject({ duplicateOf: [first], duplicates: [{ id: first, state: "done" }] });
+    const shown = await api("reviewer", { action: "action-show", id: second });
+    expect(shown.data).toMatchObject({ duplicateOf: [first], duplicates: [{ id: first, state: "done", at: expect.any(String) }] });
+  });
+}, 30_000);

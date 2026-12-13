@@ -50,6 +50,9 @@ export type PendingAction = {
   note: string | null;
   receipt: { status: number | null; response: unknown; error: string | null; approvedBy: string } | null;
   reconciliation: { outcome: "done" | "not_done"; by: string } | null;
+  /** Earlier actions with the same request that were pending, or done in the last 24 hours, when this one was proposed. */
+  duplicateOf: string[];
+  duplicates: { id: string; state: PendingActionState; at: string }[];
   [key: string]: unknown;
 };
 

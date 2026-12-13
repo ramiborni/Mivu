@@ -110,6 +110,9 @@ export type PendingAction = {
   receipt: { status: number | null; response: unknown; error: string | null; approvedBy: string; at: string; idempotencyKey: string | null } | null;
   reconciliation: { outcome: "done" | "not_done"; by: string; at: string; check: { operation: string; response: unknown; error: string | null } | null } | null;
   trace: ActionTraceEntry[];
+  /** Earlier actions with the same request (pending, or done in the last 24 hours) when this one was proposed. */
+  duplicateOf: string[];
+  duplicates: { id: string; state: PendingAction["state"]; at: string }[];
   blocked: { approve: string | null; reject: string | null; reconcile: string | null };
 };
 
