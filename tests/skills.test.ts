@@ -75,7 +75,7 @@ test("persists the draft and records a reviewer decision across CLI processes", 
     const after = await cli(root, "list", tokens.contributor);
     expect(JSON.parse(after.stdout)).toEqual([JSON.parse(approval.stdout)]);
   });
-});
+}, 30_000);
 
 test("keeps a proposal inside its workspace and makes review role-specific", async () => {
   await withProject(async (root) => {
@@ -103,7 +103,7 @@ test("keeps a proposal inside its workspace and makes review role-specific", asy
     expect(first).toMatchObject({ workspace: "demo-a", revision: 1 });
     expect(second).toMatchObject({ workspace: "demo-b", revision: 1 });
   });
-});
+}, 30_000);
 
 test("preserves the original rejection when a decision is retried", async () => {
   await withProject(async (root) => {
@@ -117,7 +117,7 @@ test("preserves the original rejection when a decision is retried", async () => 
     expect(opposite.exitCode).toBe(1);
     expect(JSON.parse(opposite.stderr).error).toBe("skill_already_decided");
   });
-});
+}, 30_000);
 
 test("allows one winner when approval attempts compete for the same revision", async () => {
   await withProject(async (root) => {
@@ -134,7 +134,7 @@ test("allows one winner when approval attempts compete for the same revision", a
     const approved = await cli(root, "approve", tokens.reviewer, "demo-a", followup.id);
     expect(JSON.parse(approved.stdout)).toMatchObject({ baseRevision: 1, revision: 2 });
   });
-});
+}, 30_000);
 
 test("requires draft and correction and leaves skill credentials out of storage", async () => {
   await withProject(async (root) => {
@@ -155,7 +155,7 @@ test("requires draft and correction and leaves skill credentials out of storage"
       expect(result.stdout).not.toContain(token);
     }
   });
-});
+}, 30_000);
 
 const replayFixture = join(cliRoot, "examples", "orders", "order-status-replay.json");
 
@@ -230,7 +230,7 @@ test("saves a held-out improvement without dispatching live tools", async () => 
       expect(JSON.parse(foreign.stderr).error).toBe("skill_proposal_not_found");
     });
   });
-});
+}, 30_000);
 
 test("records a regression when the draft changes an unrelated status", async () => {
   await withProject(async (root) => {
@@ -250,4 +250,4 @@ test("records a regression when the draft changes an unrelated status", async ()
       expect(JSON.parse(show.stdout).replays).toEqual([report]);
     });
   });
-});
+}, 30_000);

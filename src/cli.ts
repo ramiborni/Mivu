@@ -10,11 +10,14 @@ import { authorizeSkillActor, missingCredentialVariables } from "./skill-policy"
 import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
+import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
-const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
+const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high> --by <reviewer>] [--reviewer-required [--by <reviewer>]] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>";
+const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
+  + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
 const automationUsage = "Usage: mivu automation <propose|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace>";
 
 async function init(args: string[]) {
@@ -34,6 +37,9 @@ async function init(args: string[]) {
       sync: { type: "string" },
       "apply-sync": { type: "string" },
       action: { type: "string" },
+      risk: { type: "string" },
+      "reviewer-required": { type: "boolean" },
+      by: { type: "string" },
     },
   });
   if (!values.root) throw new ToolError("invalid_command", initUsage);
@@ -49,6 +55,14 @@ async function init(args: string[]) {
     bearerTokenEnv: values["bearer-token-env"] ?? "MIVU_HOST_TOKEN",
   };
 
+  const reviewing = values.risk !== undefined || values["reviewer-required"] !== undefined;
+  if ((values.by !== undefined && (!reviewing || !values.by)) || (values.risk !== undefined && !values.by)) {
+    throw new ToolError("invalid_command", initUsage);
+  }
+  if (reviewing && (!values.apply || allow.length !== 1 || values["reviewer-required"] === false
+    || (values.risk !== undefined && !["low", "medium", "high"].includes(values.risk)))) {
+    throw new ToolError("invalid_command", initUsage);
+  }
   if (values["apply-sync"]) {
     const action = values.action as SyncAction | undefined;
     if (allow.length !== 1 || !action || !syncActions.includes(action) || values.sync || values.openapi || values.apply
@@ -86,7 +100,12 @@ async function init(args: string[]) {
       throw new ToolError("invalid_command", initUsage);
     }
     // Each selected operation is registered on its own; a failure stops before later selections.
-    for (const name of allow) console.log(JSON.stringify(await applyProposal(values.root, values.apply, name)));
+    const review = {
+      ...(values.risk ? { risk: values.risk as "low" | "medium" | "high" } : {}),
+      ...(values["reviewer-required"] ? { reviewerRequired: true as const } : {}),
+      ...(values.by ? { by: values.by } : {}),
+    };
+    for (const name of allow) console.log(JSON.stringify(await applyProposal(values.root, values.apply, name, review)));
     return;
   }
   if (!values.openapi || allow.length || (values.inspect !== undefined && values.inspect !== "codex")
@@ -108,10 +127,16 @@ async function init(args: string[]) {
     const inputs = item.inputSchema?.required.join(", ") || "none";
     console.log(`- ${item.operationId ?? "unnamed"} ${item.method} ${JSON.stringify(item.path)}: ${status}`);
     console.log(`  Effect: ${item.effect}. Inputs: ${inputs}. Source: ${JSON.stringify(item.evidence)}`);
+    if (item.derivedName) console.log(`  Name derived from the method and path: the source gives no operationId.`);
+    if (item.risk) {
+      const required = item.reviewerRequired ? " Reviewer required." : "";
+      console.log(`  Risk: ${item.risk.level} (${item.risk.source}). JSON body: ${item.body ? "yes" : "none"}.${required}`);
+    }
     if (item.authentication) {
-      const { alternatives, bearerChoices, mappedBearer } = item.authentication;
-      console.log(`  Published auth alternatives: ${JSON.stringify(alternatives)}. Bearer mapping choices: ${JSON.stringify(bearerChoices)}.`);
-      if (mappedBearer) console.log(`  Confirmed bearer mapping: ${JSON.stringify(mappedBearer)}.`);
+      const { alternatives, bearerChoices, mappedBearer, skipped } = item.authentication;
+      console.log(`  Published auth alternatives: ${JSON.stringify(alternatives)}. Bearer scheme choices: ${JSON.stringify(bearerChoices)}.`);
+      if (mappedBearer) console.log(`  Confirmed bearer scheme: ${JSON.stringify(mappedBearer)}.`);
+      for (const entry of skipped ?? []) console.log(`  Skipped ${entry.scheme}: ${entry.reason}`);
     }
   }
   if (inspection) {
@@ -170,6 +195,35 @@ async function main(argv: string[]) {
       if (!values.watch || !("status" in result && result.status === "idle")) console.log(JSON.stringify(result));
       if (values.watch) await Bun.sleep(1000);
     } while (values.watch);
+    return;
+  }
+  if (argv[0] === "action") {
+    const action = argv[1];
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
+      root: { type: "string" }, workspace: { type: "string" }, note: { type: "string" },
+      done: { type: "boolean" }, "not-done": { type: "boolean" }, check: { type: "string" },
+    } });
+    const { root, workspace, note, check } = values;
+    const reconcile = action === "reconcile";
+    if (!root || !workspace || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(workspace)
+      || !["list", "show", "approve", "reject", "reconcile"].includes(action)
+      || (reconcile ? values.done === values["not-done"] : values.done || values["not-done"] || check !== undefined)
+      || positionals.length !== (action === "list" ? 0 : 1)
+      || (note !== undefined && (!["approve", "reject"].includes(action) || note.length > 4_000))) {
+      throw new ToolError("invalid_command", actionUsage);
+    }
+    const actor = await authorizeSkillActor(root, workspace);
+    const result = action === "list" ? listPendingActions(root, workspace)
+      : action === "show" ? showPendingAction(root, workspace, positionals[0])
+      : reconcile ? await reconcilePendingAction(root, workspace, actor, positionals[0], values.done ? "done" : "not_done", { check })
+      : await decidePendingAction(root, workspace, actor, positionals[0], action === "approve" ? "approved" : "rejected", { note });
+    if (action === "list" || action === "show") {
+      for (const item of Array.isArray(result) ? result : [result]) {
+        const duplicate = describeDuplicates(item);
+        if (duplicate) console.error(duplicate);
+      }
+    }
+    console.log(JSON.stringify(result));
     return;
   }
   if (argv[0] === "skill") {
@@ -235,7 +289,7 @@ try {
 } catch (error) {
   const command = Bun.argv[2];
   const usage = command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
-    : command === "automation" ? automationUsage : toolUsage;
+    : command === "automation" ? automationUsage : command === "action" ? actionUsage : toolUsage;
   const failure = error instanceof ToolError ? error : new ToolError("command_failed", usage);
   console.error(JSON.stringify({ error: failure.code, message: failure.message, status: failure.status }));
   process.exitCode = 1;

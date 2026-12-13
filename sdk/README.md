@@ -14,17 +14,22 @@ Clients for the Mivu runtime server (`mivu server`, protocol v1). The server is 
 | Ruby | [ruby](ruby) | Ruby 3.1+, standard library only | `mivu` |
 | C++ | [cpp](cpp) | C++17, libcurl with its dev headers (`curl-config`), CMake 3.20+ (fetches nlohmann/json) | `mivu::client` |
 
-Every client is tested against a live Mivu server by [tests/sdk-conformance.test.ts](../tests/sdk-conformance.test.ts). Each one exposes the same five calls, with names in that language's usual style.
+Every client is tested against a live Mivu server by [tests/sdk-conformance.test.ts](../tests/sdk-conformance.test.ts). Each one exposes the same ten calls, with names in that language's usual style.
 
 ## The protocol
 
 | Call | Request | Auth |
 |---|---|---|
 | `health()` | `GET /v1/health` returns `{"status":"ok","version":1}` | none |
-| `capabilities()` | `GET /v1/capabilities` returns `{"version":1,"modes":[...],"automation":true}` | none |
+| `capabilities()` | `GET /v1/capabilities` returns `{"version":1,"modes":[...],"automation":true,"actions":true}` | none |
 | `run(workspace, request)` | `POST /v1/workspaces/{workspace}/runs` returns a run trace | bearer |
 | `runs(workspace)` | `GET /v1/workspaces/{workspace}/runs` returns the workspace's run traces | bearer |
 | `automation(workspace, action, input?)` | `POST /v1/workspaces/{workspace}/automation` with `{"action", "input"?}` | bearer |
+| `actions(workspace, state?)` | `GET /v1/workspaces/{workspace}/actions[?state=<state>]` returns the workspace's pending actions, newest first | bearer |
+| `action(workspace, id)` | `GET /v1/workspaces/{workspace}/actions/{id}` returns one pending action | bearer |
+| `approveAction(workspace, id, note?)` | `POST /v1/workspaces/{workspace}/actions/{id}/approve` with `{"note"?}` sends the pinned request and returns the action with its receipt | bearer |
+| `rejectAction(workspace, id, note?)` | `POST /v1/workspaces/{workspace}/actions/{id}/reject` with `{"note"?}` | bearer |
+| `reconcileAction(workspace, id, outcome, check?)` | `POST /v1/workspaces/{workspace}/actions/{id}/reconcile` with `{"outcome":"done"\|"not_done","check"?}` | bearer |
 
 A run request is one of:
 
@@ -36,7 +41,9 @@ A run trace always has `id`, `workspace`, `actor`, `mode` and `status` (`complet
 
 Automation actions are `list`, `jobs` and `tick` (no input), and `propose`, `activate`, `approve`, `reject`, `deliver` and `reconcile` (input required).
 
-Errors come back as `{"error":"<code>","message":"<text>"}` with an HTTP status: 400 for invalid requests, 401 without a credential, 403 for `*_denied` codes, 404 for `*_not_found`, and 409 for job state conflicts.
+A pending action is a write the agent proposed. It has `id`, `workspace`, `runId`, `operation`, `method`, `path`, `body`, `risk` and `requestedBy`, a `state`, the decision (`decidedBy`, `decidedAt`, `note`), and `receipt`, `reconciliation` and `trace` once they exist. `duplicateOf` lists earlier actions with the same operation, method, path and body that were pending, or done in the last 24 hours, when it was proposed; `duplicates` gives each one's current state and when it was done (or proposed). A duplicate is flagged, never refused. States: `pending` becomes `rejected`, `expired` or `executing`; `executing` becomes `done`, `failed` or `uncertain`; a workspace reviewer reconciles `uncertain` as `done` or `failed`. Approval follows the workspace's review rules (a high-risk or reviewer-required action needs a reviewer who is not the requester) and runs with the requester's host credential. The `state` filter accepts any state name. Clients percent-encode the action ID and the state.
+
+Errors come back as `{"error":"<code>","message":"<text>"}` with an HTTP status: 400 for invalid requests, 401 without a credential, 403 for `*_denied` codes, 404 for `*_not_found`, and 409 for job and pending action state conflicts (`pending_action_not_pending`, `pending_action_expired`, `pending_action_stale`, `pending_action_not_uncertain`).
 
 ## Rules every client follows
 
@@ -50,7 +57,7 @@ Errors come back as `{"error":"<code>","message":"<text>"}` with an HTTP status:
 
 ## Conformance programs
 
-Each SDK has a small program that reads `MIVU_SDK_ORIGIN`, `MIVU_SDK_TOKEN`, `MIVU_SDK_WORKSPACE`, `MIVU_SDK_OTHER_WORKSPACE`, `MIVU_SDK_TOOL`, `MIVU_SDK_ARGS` (a JSON object) and `MIVU_SDK_QUESTION`, then prints one JSON report:
+Each SDK has a small program that reads `MIVU_SDK_ORIGIN`, `MIVU_SDK_TOKEN`, `MIVU_SDK_WORKSPACE`, `MIVU_SDK_OTHER_WORKSPACE`, `MIVU_SDK_TOOL`, `MIVU_SDK_ARGS` (a JSON object), `MIVU_SDK_QUESTION`, `MIVU_SDK_REVIEWER_TOKEN`, and three pending action IDs, `MIVU_SDK_APPROVE_ACTION`, `MIVU_SDK_REJECT_ACTION` and `MIVU_SDK_UNCERTAIN_ACTION`, then prints one JSON report:
 
 ```json
 {
@@ -58,12 +65,14 @@ Each SDK has a small program that reads `MIVU_SDK_ORIGIN`, `MIVU_SDK_TOKEN`, `MI
   "rejected": { "origin": true, "token": true, "workspace": true },
   "denied": { "status": 403, "code": "skill_access_denied" },
   "invalid": { "status": 400, "code": "invalid_automation" },
-  "workflow": {}, "native": {}, "runs": ["<run ids>"], "automations": []
+  "workflow": {}, "native": {}, "runs": ["<run ids>"], "automations": [],
+  "actions": { "pending": ["<action ids>"], "shown": {}, "approved": {}, "rejected": {}, "conflict": { "status": 409, "code": "pending_action_not_pending" }, "reconciled": {} }
 }
 ```
 
 - `rejected` checks that the client refuses `http://example.com`, the token `bad token`, and the workspace `../x` without sending a request.
 - `denied` comes from `runs` on the other workspace.
 - `invalid` comes from the `approve` automation action sent without an input.
+- `actions.pending` lists the `pending` state; `shown` and `approved` use the approve action (with the note `Approved by the SDK.`); `rejected` rejects the reject action without a note; `conflict` approves the rejected action again; `reconciled` is the reviewer token reconciling the uncertain action as `done`.
 
 To add a language, write its client and conformance program, then add an entry to the test.

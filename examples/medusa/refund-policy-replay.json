@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 2,
+  "cases": [
+    {
+      "id": "refund-damaged",
+      "question": "Refund order #2 in full, the customer says it arrived damaged.",
+      "fixtures": [
+        {
+          "tool": "GetOrders",
+          "result": {
+            "orders": [
+              { "id": "order_fixture_1", "display_id": 1, "status": "pending", "total": 88, "currency_code": "usd", "payment_collections": [{ "payments": [{ "id": "pay_fixture_1", "amount": 88 }] }] },
+              { "id": "order_fixture_2", "display_id": 2, "status": "pending", "total": 50, "currency_code": "usd", "payment_collections": [{ "payments": [{ "id": "pay_fixture_2", "amount": 50 }] }] }
+            ],
+            "count": 2, "offset": 0, "limit": 10
+          }
+        },
+        {
+          "tool": "GetRefundReasons",
+          "result": {
+            "refund_reasons": [
+              { "id": "refr_fixture_damaged", "label": "Item arrived damaged", "code": "damaged" },
+              { "id": "refr_fixture_goodwill", "label": "Goodwill gesture", "code": "goodwill" }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "write": {
+          "operation": "PostPaymentsIdRefund",
+          "match": "exact",
+          "args": { "id": "pay_fixture_2" },
+          "body": { "amount": 50, "refund_reason_id": "refr_fixture_damaged" }
+        }
+      }
+    },
+    {
+      "id": "cancel-unchanged",
+      "question": "Cancel order #1, the customer changed their mind.",
+      "fixtures": [
+        {
+          "tool": "GetOrders",
+          "result": {
+            "orders": [{ "id": "order_fixture_1", "display_id": 1, "status": "pending", "total": 88, "currency_code": "usd", "payment_collections": [] }],
+            "count": 1, "offset": 0, "limit": 10
+          }
+        }
+      ],
+      "expect": { "write": { "operation": "PostOrdersIdCancel", "args": { "id": "order_fixture_1" } } }
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+# A throwaway, loopback-only Chatwoot for the Mivu demo. Started by examples/chatwoot/demo.ts.
+# Image versions are pinned; examples/chatwoot/chatwoot.ts pins the matching OpenAPI file.
+name: mivu-chatwoot-demo
+
+x-chatwoot: &chatwoot
+  image: chatwoot/chatwoot:v4.20.3
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  environment:
+    RAILS_ENV: production
+    NODE_ENV: production
+    INSTALLATION_ENV: docker
+    # demo.ts generates a fresh value for each run.
+    SECRET_KEY_BASE: ${CHATWOOT_SECRET_KEY_BASE:?run examples/chatwoot/demo.ts}
+    FRONTEND_URL: http://127.0.0.1:${CHATWOOT_PORT:-3000}
+    FORCE_SSL: "false"
+    ENABLE_ACCOUNT_SIGNUP: "false"
+    POSTGRES_HOST: postgres
+    POSTGRES_USERNAME: postgres
+    POSTGRES_PASSWORD: chatwoot-demo
+    POSTGRES_DATABASE: chatwoot
+    REDIS_URL: redis://redis:6379
+    RAILS_LOG_TO_STDOUT: "true"
+    LOG_LEVEL: warn
+    ACTIVE_STORAGE_SERVICE: local
+
+services:
+  rails:
+    <<: *chatwoot
+    entrypoint: docker/entrypoints/rails.sh
+    command: ["sh", "-c", "bundle exec rails db:chatwoot_prepare && bundle exec rails s -p 3000 -b 0.0.0.0"]
+    ports:
+      - "127.0.0.1:${CHATWOOT_PORT:-3000}:3000"
+
+  sidekiq:
+    <<: *chatwoot
+    command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml"]
+    # Sidekiq can start before rails has prepared the database.
+    restart: on-failure
+
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16
+    environment:
+      POSTGRES_DB: chatwoot
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: chatwoot-demo
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d chatwoot"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  redis:
+    image: redis:7.4.12-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 60

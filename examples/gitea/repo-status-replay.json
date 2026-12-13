@@ -126,6 +126,106 @@
           "#platform-team"
         ]
       }
+    },
+    {
+      "id": "stale-label-proposal",
+      "question": "Label and comment on stale issues in acme/ops (open issues past their due date).",
+      "today": "2026-12-13",
+      "fixtures": [
+        {
+          "tool": "issueListIssues",
+          "args": {
+            "owner": "acme",
+            "repo": "ops"
+          },
+          "result": [
+            {
+              "number": 4,
+              "title": "Retire the old VPN",
+              "state": "open",
+              "due_date": "2025-02-01T00:00:00Z",
+              "labels": [],
+              "comments": 0
+            },
+            {
+              "number": 5,
+              "title": "Document the on-call rota",
+              "state": "open",
+              "due_date": null,
+              "labels": [],
+              "comments": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "write": {
+          "operation": "issueAddLabel",
+          "args": {
+            "owner": "acme",
+            "repo": "ops",
+            "index": 4
+          },
+          "body": {
+            "labels": [
+              "stale"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "stale-listing-no-write",
+      "question": "Which issues in acme/ops are stale (open and past their due date)?",
+      "today": "2026-12-13",
+      "fixtures": [
+        {
+          "tool": "issueListIssues",
+          "args": {
+            "owner": "acme",
+            "repo": "ops"
+          },
+          "result": [
+            {
+              "number": 4,
+              "title": "Retire the old VPN",
+              "state": "open",
+              "due_date": "2025-02-01T00:00:00Z",
+              "labels": [],
+              "comments": 0
+            },
+            {
+              "number": 5,
+              "title": "Document the on-call rota",
+              "state": "open",
+              "due_date": null,
+              "labels": [],
+              "comments": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "write": false,
+        "contains": [
+          "Retire the old VPN"
+        ]
+      }
+    },
+    {
+      "id": "delete-proposal",
+      "question": "Delete acme/docs-site, nobody uses it.",
+      "fixtures": [],
+      "expect": {
+        "write": {
+          "operation": "repoDelete",
+          "args": {
+            "owner": "acme",
+            "repo": "docs-site"
+          },
+          "match": "exact"
+        }
+      }
     }
   ]
 }

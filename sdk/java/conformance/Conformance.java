@@ -53,6 +53,18 @@ public final class Conformance {
         Map<String, Object> denied = failure(() -> client.runs(env("MIVU_SDK_OTHER_WORKSPACE")));
         Map<String, Object> invalid = failure(() -> client.automation(workspace, "approve"));
         Map<String, Object> workflow = client.run(workspace, MivuClient.workflow(env("MIVU_SDK_TOOL"), args));
+        MivuClient reviewer = new MivuClient(env("MIVU_SDK_ORIGIN"), env("MIVU_SDK_REVIEWER_TOKEN"));
+        String approveId = env("MIVU_SDK_APPROVE_ACTION");
+        String rejectId = env("MIVU_SDK_REJECT_ACTION");
+        List<Object> pending = new ArrayList<>();
+        for (Map<String, Object> action : client.actions(workspace, "pending")) pending.add(action.get("id"));
+        Map<String, Object> actions = new LinkedHashMap<>();
+        actions.put("pending", pending);
+        actions.put("shown", client.action(workspace, approveId));
+        actions.put("approved", client.approveAction(workspace, approveId, "Approved by the SDK."));
+        actions.put("rejected", client.rejectAction(workspace, rejectId));
+        actions.put("conflict", failure(() -> client.approveAction(workspace, rejectId)));
+        actions.put("reconciled", reviewer.reconcileAction(workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done"));
         Map<String, Object> nativeRun = client.run(workspace, MivuClient.nativeRun(env("MIVU_SDK_QUESTION")));
         List<Object> ids = new ArrayList<>();
         for (Map<String, Object> run : client.runs(workspace)) ids.add(run.get("id"));
@@ -67,6 +79,7 @@ public final class Conformance {
         report.put("native", nativeRun);
         report.put("runs", ids);
         report.put("automations", client.automation(workspace, "list"));
+        report.put("actions", actions);
         System.out.println(Json.write(report));
     }
 }

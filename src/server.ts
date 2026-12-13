@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { automationAction, type AutomationAction } from "./automation";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
+import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingActionState } from "./pending-actions";
 import { authorizeSkillActor, type SkillActor } from "./skill-policy";
 import { runWorkspaceAgent } from "./workspace-agent";
 
@@ -12,6 +13,8 @@ const workspaceRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(ru
 const automationInputs = new Set(["propose", "activate", "approve", "reject", "deliver", "reconcile"]);
 const automationActions = new Set([...automationInputs, "list", "jobs", "tick"]);
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
+const actionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/actions(?:\/([A-Za-z0-9_-]{1,64})(?:\/(approve|reject|reconcile))?)?$/;
+const actionStates = new Set<PendingActionState>(["pending", "approved", "rejected", "expired", "executing", "done", "failed", "uncertain"]);
 
 type ToolDefinition = Awaited<ReturnType<typeof openHttpToolSession>>["definitions"][number];
 export type ExternalAgent = (input: { workspace: string; question: string; tools: ToolDefinition[] }) => Promise<unknown>;
@@ -118,8 +121,10 @@ async function runTool(root: string, workspace: string, actor: SkillActor,
       throw new ToolError("workspace_tool_denied", "The requested arguments are outside this workspace.");
     }
     const parameters = new Map<string, string>();
-    for (const [key, value] of Object.entries(selection.args)) {
-      if (typeof value !== "string" || !argumentPattern.test(value)) {
+    for (const [key, given] of Object.entries(selection.args)) {
+      // Integer and number path arguments may arrive as JSON numbers; the tool session validates their type.
+      const value = typeof given === "number" && Number.isFinite(given) ? String(given) : given;
+      if (typeof value !== "string" || !(argumentPattern.test(value) || /^-?\d{1,15}(?:\.\d{1,15})?$/.test(value))) {
         throw new ToolError("invalid_arguments", "Supply supported string path arguments.");
       }
       parameters.set(key, value);
@@ -151,8 +156,10 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return json({ status: "ok", version });
       if (request.method === "GET" && path === "/v1/capabilities") {
-        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true });
+        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true });
       }
+      const actionMatch = path.match(actionRoute);
+      if (actionMatch) return handleAction(root, request, actionMatch[1], actionMatch[2], actionMatch[3]);
       const route = path.match(workspaceRoute);
       if (!route) return json({ error: "not_found", message: "The route is unavailable in protocol v1." }, 404);
       const [, workspace, resource] = route;
@@ -187,12 +194,58 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
         }
         return json(await runTool(root, workspace, actor, input, allowed, options.externalAgent));
       } catch (error) {
-        const failure = error instanceof ToolError ? error : new ToolError("runtime_error", "The runtime could not finish the request.");
-        const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
-          : ["job_not_waiting", "job_not_reconcilable", "job_lease_lost"].includes(failure.code) ? 409
-          : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule"].includes(failure.code) ? 400 : 500;
-        return json({ error: failure.code, message: failure.message }, status);
+        return failed(error);
       }
     },
   });
+}
+
+const conflicts = ["job_not_waiting", "job_not_reconcilable", "job_lease_lost",
+  "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
+
+function failed(error: unknown) {
+  const failure = error instanceof ToolError ? error : new ToolError("runtime_error", "The runtime could not finish the request.");
+  const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
+    : conflicts.includes(failure.code) ? 409
+    : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule"].includes(failure.code) ? 400 : 500;
+  return json({ error: failure.code, message: failure.message }, status);
+}
+
+/** The pending actions resource: the same functions as `mivu action`, with the caller's workspace credential as the actor. */
+async function handleAction(root: string, request: Request, workspace: string, id?: string, verb?: string) {
+  if (request.method !== (verb ? "POST" : "GET")) {
+    return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  }
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const actor = await authorizeSkillActor(root, workspace, token);
+    if (!id) {
+      const state = new URL(request.url).searchParams.get("state");
+      if (state !== null && !actionStates.has(state as PendingActionState)) {
+        throw new ToolError("invalid_request", "Filter by a pending action state.");
+      }
+      const all = listPendingActions(root, workspace);
+      return json(state === null ? all : all.filter((action) => action.state === state));
+    }
+    if (!verb) return json(showPendingAction(root, workspace, id));
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
+    if (verb === "reconcile") {
+      const { outcome, check } = body;
+      if ((outcome !== "done" && outcome !== "not_done") || (check !== undefined && (typeof check !== "string" || !toolName.test(check)))
+        || Object.keys(body).some((key) => key !== "outcome" && key !== "check")) {
+        throw new ToolError("invalid_request", "Supply an outcome of done or not_done, and optionally a read operation to check.");
+      }
+      return json(await reconcilePendingAction(root, workspace, actor, id, outcome, check === undefined ? {} : { check }));
+    }
+    const { note } = body;
+    if ((note !== undefined && (typeof note !== "string" || note.length > 4_000)) || Object.keys(body).some((key) => key !== "note")) {
+      throw new ToolError("invalid_request", "Supply an optional note of at most 4000 characters.");
+    }
+    return json(await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected",
+      note === undefined ? {} : { note }));
+  } catch (error) {
+    return failed(error);
+  }
 }

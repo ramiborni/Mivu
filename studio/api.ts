@@ -5,8 +5,10 @@ export type Connection = { workspace: string; token: string; actor: string; role
 export type Step = {
   tool: string;
   args: Record<string, unknown>;
-  status: "completed" | "failed";
+  status: "completed" | "failed" | "proposed";
   result?: unknown;
+  /** Set on a proposed write: the pending action it created, or null when only recorded (replay). */
+  actionId?: string | null;
   error?: string;
   httpStatus?: number;
 };
@@ -25,7 +27,9 @@ export type Trace = {
   finishedAt?: string;
   question?: string;
   skills?: SkillRef[];
-  status: "completed" | "failed";
+  status: "completed" | "failed" | "pending_action";
+  /** The pending action a write-proposing run ended with. */
+  actionId?: string | null;
   answer?: string;
   steps?: Step[];
   error?: string;
@@ -88,6 +92,30 @@ export type Replay = {
   cases: ReplayCase[];
 };
 
+export type RiskLevel = "low" | "medium" | "high";
+
+export type ActionTraceEntry =
+  | { event: "proposed"; at: string; by: string; runId: string }
+  | { event: "approved" | "rejected" | "expired"; at: string; by: string | null }
+  | { event: "receipt"; at: string; status: number | null; error: string | null }
+  | { event: "reconciled"; at: string; by: string; outcome: "done" | "not_done" };
+
+/** A write the agent proposed, as Studio's API returns it. `blocked` gives the reason the current actor cannot take a step, or null. */
+export type PendingAction = {
+  id: string; workspace: string; runId: string; operation: string;
+  method: "POST" | "PUT" | "PATCH" | "DELETE"; path: string; body: unknown;
+  risk: RiskLevel; reviewerRequired: boolean; requestedBy: string;
+  state: "pending" | "approved" | "rejected" | "expired" | "executing" | "done" | "failed" | "uncertain";
+  createdAt: string; expiresAt: string; decidedBy: string | null; decidedAt: string | null; note: string | null;
+  receipt: { status: number | null; response: unknown; error: string | null; approvedBy: string; at: string; idempotencyKey: string | null } | null;
+  reconciliation: { outcome: "done" | "not_done"; by: string; at: string; check: { operation: string; response: unknown; error: string | null } | null } | null;
+  trace: ActionTraceEntry[];
+  /** Earlier actions with the same request (pending, or done in the last 24 hours) when this one was proposed. */
+  duplicateOf: string[];
+  duplicates: { id: string; state: PendingAction["state"]; at: string }[];
+  blocked: { approve: string | null; reject: string | null; reconcile: string | null };
+};
+
 export type Overview = {
   workspace: string;
   actor: { id: string; role: string };
@@ -97,6 +125,7 @@ export type Overview = {
   runs: Trace[];
   schedules: Schedule[];
   jobs: Job[];
+  actions: PendingAction[];
 };
 
 export class StudioError extends Error {
@@ -141,6 +170,10 @@ export const studio = {
   decideSkill: (c: Connection, id: string, approve: boolean) => call<Proposal>(c, { action: approve ? "skill-approve" : "skill-reject", id }),
   deploySkill: (c: Connection, id: string, action: SkillDeployAction) =>
     call<{ skill: string; proposalId: string; revision: number }>(c, { action, id }),
+  action: (c: Connection, id: string) => call<PendingAction>(c, { action: "action-show", id }),
+  decideAction: (c: Connection, id: string, approve: boolean) => call<PendingAction>(c, { action: approve ? "action-approve" : "action-reject", id }),
+  reconcileAction: (c: Connection, id: string, outcome: "done" | "not_done", check?: string) =>
+    call<PendingAction>(c, { action: "action-reconcile", id, outcome, ...(check ? { check } : {}) }),
   decideJob: (c: Connection, id: string, approve: boolean) => call<Job>(c, { action: approve ? "job-approve" : "job-reject", id }),
 
   /** Runs the agent and reports each tool call as it happens. Resolves with the saved trace. */

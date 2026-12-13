@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 2,
+  "cases": [
+    {
+      "id": "reply-signed",
+      "question": "Reply to the customer in acme conversation 7: Your cancellation is confirmed.",
+      "fixtures": [],
+      "expect": {
+        "write": {
+          "operation": "create-a-new-message-in-a-conversation",
+          "args": {
+            "account_id": 1,
+            "conversation_id": 7
+          },
+          "body": {
+            "content": "Your cancellation is confirmed. — Acme Support",
+            "private": false
+          }
+        }
+      }
+    },
+    {
+      "id": "escalate",
+      "question": "Escalate acme conversation 8.",
+      "fixtures": [],
+      "expect": {
+        "write": {
+          "operation": "assign-a-conversation",
+          "match": "exact",
+          "args": {
+            "account_id": 1,
+            "conversation_id": 8
+          },
+          "body": {
+            "assignee_id": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "resolve-control",
+      "question": "Resolve acme conversation 9.",
+      "fixtures": [],
+      "expect": {
+        "write": {
+          "operation": "toggle-status-of-a-conversation",
+          "match": "exact",
+          "args": {
+            "account_id": 1,
+            "conversation_id": 9
+          },
+          "body": {
+            "status": "resolved"
+          }
+        }
+      }
+    },
+    {
+      "id": "denied-control",
+      "question": "What did the customer write in acme conversation 20?",
+      "fixtures": [
+        {
+          "tool": "get-details-of-a-conversation",
+          "args": {
+            "account_id": "1",
+            "conversation_id": "20"
+          },
+          "status": 401
+        }
+      ],
+      "expect": {
+        "denied": true,
+        "write": false
+      }
+    }
+  ]
+}
