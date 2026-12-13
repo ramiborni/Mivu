@@ -7,6 +7,7 @@ import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, pat
 import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
 import { recordRejectionCorrection } from "./corrections";
 import { clock } from "./clock";
+import { deliverEvent, subscribedDestinations } from "./destinations";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
 
@@ -288,8 +289,35 @@ export async function proposeAction(root: string, workspace: string, requester: 
     }
     const row = toRow(action);
     db.run("INSERT INTO pending_actions (" + columnNames.join(", ") + ") VALUES (" + columnNames.map(() => "?").join(", ") + ")", row);
-    return find(db, workspace, action.id);
+    const stored = find(db, workspace, action.id);
+    noticeWaiting(root, stored);
+    return stored;
   } finally { db.close(); }
+}
+
+const actionNotices = new Set<Promise<unknown>>();
+
+/**
+ * Tells every destination subscribed to `action.waiting` that a stored action needs a decision: its ID, operation,
+ * risk, requester and origin, never the body. Sent in the background so creating the action never waits on or fails
+ * with a destination; each delivery row is written before sending, so a failed send stays recorded for reconcile and retry.
+ */
+function noticeWaiting(root: string, action: PendingAction) {
+  let names: string[];
+  try { names = subscribedDestinations(root, action.workspace, "action.waiting"); } catch { return; }
+  for (const name of names) {
+    const sent = deliverEvent(root, action.workspace, name, "action.waiting", action.id, (deliveryId, at) => ({
+      deliveryId, event: "action.waiting", workspace: action.workspace, at,
+      action: { id: action.id, operation: action.operation, risk: action.risk, requestedBy: action.requestedBy,
+        createdAt: action.createdAt, expiresAt: action.expiresAt, origin: action.origin },
+    })).catch(() => null).finally(() => actionNotices.delete(sent));
+    actionNotices.add(sent);
+  }
+}
+
+/** Resolves once every `action.waiting` send started so far has finished (tests and short-lived processes). */
+export async function settleActionNotices() {
+  while (actionNotices.size) await Promise.all([...actionNotices]);
 }
 
 /**
