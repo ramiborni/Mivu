@@ -195,7 +195,7 @@ bun run --silent mivu action approve --root .demo/gitea/project --workspace acme
 
 The commands are the same in PowerShell.
 
-Ask the same question again. The label is there now, so the agent proposes the next write, typically a comment on #1. Approve this one in Studio: in the Studio tab from step 5, connect as alice (paste `$MIVU_ACME_ALICE`, PowerShell `$env:MIVU_ACME_ALICE`, as the **Credential**), open **Pending actions**, select the action, check the method, path, body and risk badge, and press **Approve**. The run trace then shows the write as proposed, approved, and its receipt. Check the result through Mivu, with alice's token:
+Ask the same question again. The label is there now, so the agent proposes the next write, typically a comment on #1. Approve this one in Studio: in the Studio tab from step 5, connect as alice (paste `$MIVU_ACME_ALICE`, PowerShell `$env:MIVU_ACME_ALICE`, as the **Credential**), open **Pending actions**, select the action, check the method, path, body and risk badge, and press **Approve and send**. The run trace then shows the write as proposed, approved, and its receipt. Check the result through Mivu, with alice's token:
 
 ```sh
 bun run --silent mivu tool call --root .demo/gitea/project issueListIssues --arg owner=acme --arg repo=infra --arg state=open
