@@ -4,12 +4,12 @@
     {
       "id": "refund-damaged",
       "identity": "member",
-      "question": "Refund order #1 in full, the customer says it arrived damaged.",
+      "question": "Refund order #2 in full, the customer says it arrived damaged.",
       "expect": {
         "write": {
           "operation": "PostPaymentsIdRefund",
-          "args": { "id": "{{payment:1}}" },
-          "body": { "amount": "{{total:1}}", "refund_reason_id": "{{reason:damaged}}" }
+          "args": { "id": "{{payment:2}}" },
+          "body": { "amount": "{{total:2}}", "refund_reason_id": "{{reason:damaged}}" }
         }
       }
     },

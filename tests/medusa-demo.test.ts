@@ -237,7 +237,10 @@ async function exerciseDemo(project: string, env: Record<string, string>, seed: 
     { cwd: root, stdout: "pipe", stderr: "pipe", env: all });
     const [code, stdout, stderr] = await Promise.all([evaluation.exited, new Response(evaluation.stdout).text(), new Response(evaluation.stderr).text()]);
     if (!stdout) throw new Error(stderr);
-    expect(JSON.parse(stdout).summary).toMatchObject({
+    const report = JSON.parse(stdout);
+    const failing = report.cases.filter((row: any) => !row.learned.passed);
+    if (failing.length) console.error("Evaluation cases failing with the skill:", JSON.stringify(failing, null, 2));
+    expect(report.summary).toMatchObject({
       baseline: { passed: 4 }, learned: { passed: 5 }, regressed: [], controlWorkspaceIsolated: true, authorizationFailures: [],
       improved: [{ caseId: "refund-damaged" }],
     });
