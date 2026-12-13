@@ -1,17 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { changeApproval, readRegistry, withRegistryLock, type ContractApproval } from "./binding-registry";
+import { changeApproval, installedBinding, readRegistry, withRegistryLock, type ContractApproval } from "./binding-registry";
 import { isRecord, ToolError } from "./http-tool";
 import {
-  checkMappings, describeApproval, discover, mappingTable, parseJson, readContract, readMappings, validateEnvironment,
+  applyReview, checkMappings, describeApproval as describeCandidate, discover, mappingTable, parseJson, readContract, readMappings, validateEnvironment,
   type BearerMapping, type Candidate, type Environment,
 } from "./init";
 
 export type SyncAction = "add" | "update" | "remove" | "adopt";
 type Registry = Awaited<ReturnType<typeof readRegistry>>;
 type Contract = Awaited<ReturnType<typeof readContract>>;
-type Difference = "route" | "inputs" | "auth" | "description";
+type Difference = "route" | "method" | "inputs" | "body" | "risk" | "auth" | "description";
 type Change = {
   operationId: string;
   status: SyncAction | "unchanged" | "blocked" | "unmanaged";
@@ -24,11 +24,21 @@ type Change = {
 function matchingChanges(previous: ContractApproval, after: ContractApproval): Difference[] {
   const changes: Difference[] = [];
   if (previous.binding.path !== after.binding.path) changes.push("route");
+  if (previous.binding.method !== after.binding.method) changes.push("method");
   if (!isDeepStrictEqual(previous.inputs, after.inputs)
     || !isDeepStrictEqual(previous.binding.query ?? [], after.binding.query ?? [])) changes.push("inputs");
+  if (!isDeepStrictEqual(previous.binding.body, after.binding.body)) changes.push("body");
+  if (!isDeepStrictEqual(previous.write, after.write)) changes.push("risk");
   if (!isDeepStrictEqual(previous.auth, after.auth)) changes.push("auth");
   if (previous.binding.description !== after.binding.description) changes.push("description");
   return changes;
+}
+
+/** Describes a candidate, keeping the reviewer's earlier risk choices for a write they already approved. */
+function describeApproval(contract: Contract, candidate: Candidate, environment: Environment, mappedBearer?: string | null,
+  previous: ContractApproval | null = null) {
+  const approval = describeCandidate(contract, candidate, environment, mappedBearer ?? undefined);
+  return approval.write && previous?.write?.review ? applyReview(approval, previous.write.review) : approval;
 }
 
 function keepEnvironment(previous: ContractApproval | null, defaults: Environment): Environment {
@@ -74,16 +84,16 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
     const previous = localApprovals.get(operationId) ?? null;
     const next = proposed.get(operationId) ?? null;
     const summary = { operationId, previous, next, differences: [] as Difference[] };
-    const installed = Object.hasOwn(tools, operationId);
+    const installed = installedBinding(registry.manifest, operationId) !== undefined;
     const approval = next && (previous || next.eligible)
-      ? describeApproval(contract, next, keepEnvironment(previous, environment))
+      ? describeApproval(contract, next, keepEnvironment(previous, environment), undefined, previous)
       : null;
 
-    if (previous && (!installed || !isDeepStrictEqual(previous.binding, tools[operationId]))) {
+    if (previous && (!installed || !isDeepStrictEqual(previous.binding, installedBinding(registry.manifest, operationId)))) {
       changes.push({ ...summary, status: "unmanaged", reason: "The installed binding differs from its recorded approval." });
     } else if (installed && !previous) {
       const trackedElsewhere = Object.hasOwn(contractSync?.approvals ?? {}, operationId);
-      const adoptable = !trackedElsewhere && next?.eligible && approval && isDeepStrictEqual(tools[operationId], approval.binding);
+      const adoptable = !trackedElsewhere && next?.eligible && approval && isDeepStrictEqual(installedBinding(registry.manifest, operationId), approval.binding);
       changes.push(adoptable
         ? { ...summary, status: "adopt" }
         : { ...summary, status: "unmanaged", reason: "The installed binding is not tracked by this contract." });
@@ -168,7 +178,7 @@ export async function applySync(root: string, file: string, name: string, action
       throw new ToolError("ineligible_sync", "The selected operation has no eligible change for the approved action.");
     }
     const approval = action === "remove" ? null
-      : describeApproval(contract, change.next!, keepEnvironment(change.previous, environment));
+      : describeApproval(contract, change.next!, keepEnvironment(change.previous, environment), undefined, change.previous);
     const status = { add: "registered", update: "updated", remove: "removed", adopt: "adopted" }[action];
     return { manifest: changeApproval(registry.manifest, name, approval), result: { operationId: name, status } };
   });

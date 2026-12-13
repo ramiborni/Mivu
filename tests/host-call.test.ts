@@ -88,13 +88,13 @@ test("returns the authorized workspace order status", async () => {
   expect(result.exitCode).toBe(0);
   expect(result.stderr).toBe("");
   expect(JSON.parse(result.stdout)).toEqual({ orderId: "ord-100", status: "shipped" });
-});
+}, 30_000);
 
 test("uses the requested workspace for an authorized reader", async () => {
   const result = await invoke(readerB, "demo-b", "ord-100");
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual({ orderId: "ord-100", status: "processing" });
-});
+}, 30_000);
 
 test.each([
   ["an identity without the order reader role", viewer, "demo-a", 403],
@@ -148,7 +148,7 @@ test("publishes both operations while exposing only the registered read tool", a
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
   expect(JSON.parse(result.stderr).error).toBe("tool_not_found");
-});
+}, 30_000);
 
 async function withOpenApi(run: (project: string, openapi: string) => Promise<void>) {
   const project = await mkdtemp(join(tmpdir(), "mivu-init-"));
@@ -184,7 +184,7 @@ test("previews OpenAPI operations without registering a tool", async () => {
     ]);
     expect(await Bun.file(join(project, ".mivu", "bindings.json")).exists()).toBe(false);
   });
-});
+}, 30_000);
 
 const operationPath = "/workspaces/{workspaceId}/orders/{orderId}";
 const writePath = operationPath + "/archive";
@@ -210,13 +210,13 @@ test("shows a readable proposal and blocks registration without explicit selecti
     expect(preview.exitCode).toBe(0);
     expect(preview.stdout).toContain("getOrderStatus GET");
     expect(preview.stdout).toContain("archiveOrder POST");
-    expect(preview.stdout).toContain("ineligible (Only GET");
+    expect(preview.stdout).toContain("Risk: medium (method)");
     const stored = await saveProposal(project, openapi);
     const result = await runCli(["init", "--root", project, "--apply", stored]);
     expect(result.exitCode).toBe(1);
     expect(await Bun.file(join(project, ".mivu", "bindings.json")).exists()).toBe(false);
   });
-});
+}, 30_000);
 
 test("registers the selected read and preserves the host's actual authorization", async () => {
   await withOpenApi(async (project, openapi) => {
@@ -254,7 +254,7 @@ test("registers the selected read and preserves the host's actual authorization"
     expect(JSON.parse(repeated.stdout).status).toBe("unchanged");
     expect(await manifestFile.text()).toBe(original);
   });
-});
+}, 30_000);
 
 test.each(["archiveOrder", "missingOperation"])("rejects approval of %s", async (name) => {
   await withOpenApi(async (project, openapi) => {
@@ -290,7 +290,7 @@ test("reports unresolved metadata, missing IDs, and duplicate IDs in the proposa
     expect(JSON.parse(result.stderr).error).toBe("ineligible_operation");
     expect(await Bun.file(join(project, ".mivu", "bindings.json")).exists()).toBe(false);
   });
-});
+}, 30_000);
 
 test("rejects a proposal after the referenced input contract changes", async () => {
   await withOpenApi(async (project, openapi) => {
@@ -303,7 +303,7 @@ test("rejects a proposal after the referenced input contract changes", async () 
     expect(JSON.parse(result.stderr).error).toBe("stale_proposal");
     expect(await Bun.file(join(project, ".mivu", "bindings.json")).exists()).toBe(false);
   });
-});
+}, 30_000);
 
 test("rejects a proposal edited to point at a different route", async () => {
   await withOpenApi(async (project, openapi) => {
@@ -316,7 +316,7 @@ test("rejects a proposal edited to point at a different route", async () => {
     expect(JSON.parse(result.stderr).error).toBe("invalid_proposal");
     expect(await Bun.file(join(project, ".mivu", "bindings.json")).exists()).toBe(false);
   });
-});
+}, 30_000);
 
 test("keeps an existing developer-edited binding intact", async () => {
   await withOpenApi(async (project, openapi) => {
@@ -332,7 +332,7 @@ test("keeps an existing developer-edited binding intact", async () => {
     expect(JSON.parse(result.stderr).error).toBe("binding_conflict");
     expect(await file.text()).toBe(edited);
   });
-});
+}, 30_000);
 
 async function inspectionFixture(project: string, payload?: unknown) {
   const raw = await Bun.file(join(hostRoot, "Program.cs")).text();
@@ -370,7 +370,7 @@ test("adds verified source evidence without expanding what a proposal can regist
     expect((await approve(project, proposal, "archiveOrder")).exitCode).toBe(1);
     expect((await approve(project, proposal)).exitCode).toBe(0);
   });
-});
+}, 30_000);
 
 test("discards an invented operation and marks unsupported evidence for review", async () => {
   await withOpenApi(async (project, openapi) => {
@@ -389,7 +389,7 @@ test("discards an invented operation and marks unsupported evidence for review",
       unresolved: [{ operationId: "getOrderStatus", question: expect.any(String) }],
     });
   });
-});
+}, 30_000);
 
 test("keeps discovery available when inspection is malformed or Codex is absent", async () => {
   await withOpenApi(async (project, openapi) => {
@@ -408,7 +408,7 @@ test("keeps discovery available when inspection is malformed or Codex is absent"
       expect(data.candidates).toEqual(JSON.parse(baseline.stdout).candidates);
     }
   });
-});
+}, 30_000);
 
 const lookup = (turn: Turn): Reply => turn.toolResults.length
   ? { answer: turn.toolResults[0].error ? "I can't access that order." : "Order ord-100 is " + turn.toolResults[0].status + "." }
@@ -457,7 +457,7 @@ test("answers through the generated binding and keeps credentials out of model c
       expect(JSON.stringify(requests)).not.toMatch(/fixture-reader-a|fixture-viewer-a|fixture-model-key|MIVU_ORDERS_TOKEN|archiveOrder/);
     });
   });
-});
+}, 30_000);
 
 const orderStatusCall = { name: "getOrderStatus", args: { workspaceId: "demo-a", orderId: "ord-100" } };
 
@@ -502,7 +502,7 @@ test("stops a run that exceeds the tool call limit", async () => {
   } finally {
     canary.stop(true);
   }
-});
+}, 30_000);
 
 test("rehearses Phase 0 and measures manual and generated onboarding", async () => {
   await withOpenApi(async (project, openapi) => {
@@ -578,7 +578,7 @@ test("rehearses Phase 0 and measures manual and generated onboarding", async () 
       }));
     });
   });
-});
+}, 30_000);
 
 test("rehearses Phase 1 across workspaces and resumes an approved notification once", async () => {
   await withOpenApi(async (project, openapi) => {

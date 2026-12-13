@@ -54,15 +54,17 @@ test("a YAML description proposes a GET operation that is reviewed, approved and
         inputSchema: expect.objectContaining({ required: ["widgetId"] }),
       }),
       expect.objectContaining({
-        operationId: "deleteWidget", method: "DELETE", effect: "write", eligible: false,
-        reason: "Only GET operations can be registered in this prototype.",
+        operationId: "deleteWidget", method: "DELETE", effect: "write", eligible: true, reason: null,
+        risk: { level: "high", source: "method" }, body: null,
       }),
     ]);
 
     const proposalFile = join(project, "proposal.json");
     await Bun.write(proposalFile, preview.stdout);
-    const blocked = await mivu(project, ["init", ...root, "--apply", proposalFile, "--allow", "deleteWidget"]);
-    expect(JSON.parse(blocked.stderr).error).toBe("ineligible_operation");
+    const write = await mivu(project, ["init", ...root, "--apply", proposalFile, "--allow", "deleteWidget"]);
+    expect(JSON.parse(write.stdout)).toEqual({ operationId: "deleteWidget", status: "registered" });
+    const direct = await mivu(project, ["tool", "call", ...root, "deleteWidget", "--arg", "widgetId=w-7"]);
+    expect(JSON.parse(direct.stderr).error).toBe("tool_not_found");
     const applied = await mivu(project, ["init", ...root, "--apply", proposalFile, "--allow", "getWidget"]);
     expect(applied.exit).toBe(0);
     expect(JSON.parse(applied.stdout)).toEqual({ operationId: "getWidget", status: "registered" });
@@ -80,6 +82,7 @@ test("a YAML description proposes a GET operation that is reviewed, approved and
     const sync = await mivu(project, ["init", ...root, "--sync", source, "--json"]);
     expect(JSON.parse(sync.stdout).changes).toEqual([
       expect.objectContaining({ operationId: "getWidget", status: "update", differences: ["description"] }),
+      expect.objectContaining({ operationId: "deleteWidget", status: "unchanged", differences: [] }),
     ]);
   } finally {
     host.stop(true);

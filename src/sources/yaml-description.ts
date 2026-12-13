@@ -9,6 +9,9 @@
  *       description: Read one widget. # optional
  *       query:                        # optional
  *         - { name: verbose, type: boolean, required: false, enum: [...], description: ... }
+ *       risk: high                    # writes only, optional: low, medium or high; defaults by method
+ *       reviewerRequired: true        # writes only, optional
+ *       body: { type: object, ... }   # writes only, optional: the JSON request body schema
  *
  * Every operation authenticates with the requester's bearer token, as OpenAPI operations do.
  */
@@ -17,13 +20,13 @@ import {
   argumentPattern, isRecord, pathParameters, queryNamePattern, routePattern, ToolError, type QueryParameter, type QueryType,
 } from "../http-tool";
 import {
-  invalidDescription, shortText, type Candidate, type Property, type SourceAdapter,
+  approvedBinding, bodySchema, invalidDescription, riskHintReason, shortText, suggestRisk, writeMethods, type Candidate, type Property, type SourceAdapter,
 } from "../source-adapter";
 
 const operationIdPattern = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const queryTypes = new Set<QueryType>(["string", "integer", "number", "boolean"]);
-const operationFields = new Set(["operationId", "method", "path", "description", "query"]);
+const operationFields = new Set(["operationId", "method", "path", "description", "query", "risk", "reviewerRequired", "body"]);
 const queryFields = new Set(["name", "type", "required", "enum", "description"]);
 const auth = { schemes: ["bearer"], fingerprint: digest(JSON.stringify({ source: "yaml-description", scheme: "bearer" })) };
 
@@ -70,15 +73,26 @@ function discover(document: unknown): Candidate[] {
     const query = ((operation.query ?? []) as unknown[]).map((entry, position) => readQuery(entry, `${where}.query[${position}]`));
     const clash = new Set(query.map((entry) => entry.name)).size !== query.length || query.some((entry) => required.includes(entry.name));
     const description = shortText(operation.description);
+    const write = writeMethods.includes(verb);
+    const risk = write ? suggestRisk(verb, operation.risk) : null;
+    const body = write && operation.body !== undefined ? bodySchema(operation.body, () => undefined) : null;
+    if (!write && (operation.risk !== undefined || operation.reviewerRequired !== undefined || operation.body !== undefined)) {
+      invalidDescription(`Only write operations take risk, reviewerRequired or body in ${where}.`);
+    }
+    if (operation.reviewerRequired !== undefined && typeof operation.reviewerRequired !== "boolean") {
+      invalidDescription(`"reviewerRequired" must be true or false in ${where}.`);
+    }
     let reason: string | null = null;
-    if (verb !== "GET") reason = "Only GET operations can be registered in this prototype.";
+    if (!write && verb !== "GET") reason = "Only GET, POST, PUT, PATCH and DELETE operations can be registered.";
+    else if (write && !risk) reason = riskHintReason;
+    else if (write && operation.body !== undefined && !body) reason = "Unsupported request body schema.";
     else if (!routable) reason = "Unsupported path. Use a static path with {name} path parameters.";
     else if (clash) reason = "Query parameter names must be unique and differ from path parameters.";
     return {
       operationId,
       method: verb,
       path,
-      effect: ["POST", "PUT", "PATCH", "DELETE"].includes(verb) ? "write" : "read",
+      effect: write ? "write" : "read",
       evidence: `#/operations/${index}`,
       inputSchema: routable && !clash ? {
         type: "object",
@@ -93,6 +107,11 @@ function discover(document: unknown): Candidate[] {
       ...(description ? { description } : {}),
       eligible: reason === null,
       reason,
+      ...(write ? {
+        ...(risk ? { risk } : {}),
+        ...(operation.reviewerRequired === true ? { reviewerRequired: true } : {}),
+        body,
+      } : {}),
     };
   });
   const counts = new Map<string, number>();
@@ -117,15 +136,12 @@ export const yamlDescriptionAdapter: SourceAdapter = {
   },
   discover,
   describeApproval(contract, candidate, environment): ContractApproval {
-    if (candidate.method !== "GET") throw new ToolError("ineligible_operation", "Only GET operations can be registered in this prototype.");
+    if (candidate.method !== "GET" && candidate.effect !== "write") {
+      throw new ToolError("ineligible_operation", "Only GET, POST, PUT, PATCH and DELETE operations can be registered.");
+    }
     return {
       source: contract.source,
-      binding: {
-        method: "GET", path: candidate.path, ...environment,
-        ...(candidate.query?.length ? { query: candidate.query } : {}),
-        ...(candidate.description ? { description: candidate.description } : {}),
-      },
-      inputs: Object.keys(candidate.inputSchema?.properties ?? {}),
+      ...approvedBinding(candidate, environment),
       auth: { ...auth, mappedBearer: null },
     };
   },

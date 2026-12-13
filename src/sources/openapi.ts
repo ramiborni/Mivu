@@ -1,11 +1,14 @@
-/** The OpenAPI 3.0/3.1 and Swagger 2.0 source adapter. Behaviour is unchanged from v0.1 discovery. */
+/**
+ * The OpenAPI 3.0/3.1 and Swagger 2.0 source adapter. GET operations behave as in v0.1. POST, PUT, PATCH and DELETE are
+ * proposed as writes with a risk level (method default or `x-mivu-risk`), `x-mivu-reviewer-required`, and a JSON body.
+ */
 import {
   argumentPattern, isRecord, pathParameters, queryNamePattern, routePattern, ToolError,
   type QueryParameter, type QueryType,
 } from "../http-tool";
 import { digest, type ContractApproval } from "../binding-registry";
 import {
-  shortText, type Candidate, type Environment, type InputSchema, type Property, type SourceAdapter, type SourceContract,
+  approvedBinding, bodySchema, formBodyReason, localReference, riskHintReason, shortText, suggestRisk, type JsonSchema, type Candidate, type Environment, type InputSchema, type Property, type SourceAdapter, type SourceContract,
   type SwaggerAuthentication,
 } from "../source-adapter";
 
@@ -65,6 +68,7 @@ function readInputs(
   operation: Record<string, unknown>,
   document: Record<string, unknown>,
   swagger: boolean,
+  write = false,
 ): { schema: InputSchema; query: QueryParameter[] } | null {
   if (!routePattern.test(path)) return null;
   const required = pathParameters(path);
@@ -100,6 +104,8 @@ function readInputs(
         continue;
       }
     }
+    // A write's body and form parameters are read by readBody.
+    if (write && (parameter.in === "body" || parameter.in === "formData")) continue;
     // Optional inputs Mivu cannot express are left out of the tool. A required one makes the operation ineligible.
     if (parameter.required === true || parameter.in === "body" || parameter.in === "formData") return null;
   }
@@ -130,6 +136,45 @@ function readInputs(
     },
     query,
   };
+}
+
+const jsonMedia = /^application\/(?:[\w.-]+\+)?json$/i;
+const formMedia = /^(?:multipart\/|application\/x-www-form-urlencoded)/i;
+const unsupportedBody = "Unsupported request body schema. Use JSON objects, arrays and scalars without $ref cycles or allOf, oneOf, anyOf or not.";
+
+/** Reads a write's JSON request body. Returns its schema (null for no body) or why it cannot be registered. */
+function readBody(
+  item: Record<string, unknown>,
+  operation: Record<string, unknown>,
+  document: Record<string, unknown>,
+  swagger: boolean,
+): { body: JsonSchema | null } | { reason: string } {
+  const resolve = (ref: string) => localReference(document, ref);
+  if (swagger) {
+    const parameters = [item.parameters, operation.parameters].flatMap((list) => Array.isArray(list) ? list : [])
+      .map((entry) => resolveParameter(entry, document, true)).filter(isRecord);
+    if (parameters.some((parameter) => parameter.in === "formData")) return { reason: formBodyReason };
+    const consumes = Object.hasOwn(operation, "consumes") ? operation.consumes : document.consumes;
+    const bodies = parameters.filter((parameter) => parameter.in === "body");
+    if (!bodies.length) return { body: null };
+    if (Array.isArray(consumes) && !consumes.some((media) => typeof media === "string" && jsonMedia.test(media.split(";")[0].trim()))) {
+      return { reason: consumes.some((media) => typeof media === "string" && formMedia.test(media)) ? formBodyReason : "Request bodies must be application/json." };
+    }
+    const body = bodies.length === 1 ? bodySchema(bodies[0].schema, resolve) : null;
+    return body ? { body } : { reason: unsupportedBody };
+  }
+  if (!Object.hasOwn(operation, "requestBody")) return { body: null };
+  let requestBody = operation.requestBody;
+  if (isRecord(requestBody) && typeof requestBody.$ref === "string") {
+    requestBody = requestBody.$ref.startsWith("#/components/requestBodies/") ? resolve(requestBody.$ref) : undefined;
+  }
+  if (!isRecord(requestBody) || !isRecord(requestBody.content)) return { reason: unsupportedBody };
+  const media = Object.keys(requestBody.content);
+  const json = media.find((type) => jsonMedia.test(type.split(";")[0].trim()));
+  if (!json) return { reason: media.some((type) => formMedia.test(type)) ? formBodyReason : "Request bodies must be application/json." };
+  const content = requestBody.content[json];
+  const body = isRecord(content) ? bodySchema(content.schema, resolve) : null;
+  return body ? { body } : { reason: unsupportedBody };
 }
 
 function usesBearer(operation: Record<string, unknown>, document: Record<string, unknown>): boolean {
@@ -193,18 +238,25 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
       const operationId = typeof operation.operationId === "string" && operationIdPattern.test(operation.operationId)
         ? operation.operationId : null;
       if (operationId) counts.set(operationId, (counts.get(operationId) ?? 0) + 1);
-      const inputs = sourcePath.startsWith("/") ? readInputs(path, item, operation, document, swagger) : null;
+      const write = ["post", "put", "patch", "delete"].includes(method);
+      const inputs = sourcePath.startsWith("/") ? readInputs(path, item, operation, document, swagger, write) : null;
+      const body = write ? readBody(item, operation, document, swagger) : null;
+      const risk = write ? suggestRisk(method.toUpperCase(), operation["x-mivu-risk"]) : null;
       const inputSchema = inputs?.schema ?? null;
       const description = shortText(operation.summary) ?? shortText(operation.description);
       const authentication = swagger ? swaggerAuthentication(operation, document) : undefined;
       const mapped = operationId ? mappings.get(operationId) : undefined;
       let reason: string | null = null;
       if (!operationId) reason = "Missing or invalid operationId.";
-      else if (method !== "get") reason = "Only GET operations can be registered in this prototype.";
-      else if (!inputSchema || Object.hasOwn(operation, "requestBody")) reason = swagger
+      else if (!write && method !== "get") reason = "Only GET, POST, PUT, PATCH and DELETE operations can be registered.";
+      else if (!inputSchema || (!write && Object.hasOwn(operation, "requestBody"))) reason = swagger
         ? "Unsupported or unresolved inputs. Use string path parameters and simple query parameters."
         : "Unsupported or unresolved input metadata.";
-      else if (authentication) {
+      else if (body && "reason" in body) reason = body.reason;
+      else if (write && !risk) reason = riskHintReason;
+      else if (write && operation["x-mivu-reviewer-required"] !== undefined && typeof operation["x-mivu-reviewer-required"] !== "boolean") {
+        reason = "x-mivu-reviewer-required must be true or false.";
+      } else if (authentication) {
         if (mapped && authentication.bearerChoices.includes(mapped)) {
           authentication.mappedBearer = mapped;
         } else {
@@ -217,7 +269,7 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
         operationId,
         method: method.toUpperCase(),
         path,
-        effect: ["post", "put", "patch", "delete"].includes(method) ? "write" : "read",
+        effect: write ? "write" : "read",
         evidence: "#/paths/" + jsonPointer(sourcePath) + "/" + method,
         inputSchema,
         ...(inputs?.query.length ? { query: inputs.query } : {}),
@@ -225,6 +277,11 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
         eligible: reason === null,
         reason,
         ...(authentication && { authentication }),
+        ...(write ? {
+          ...(risk ? { risk } : {}),
+          ...(operation["x-mivu-reviewer-required"] === true ? { reviewerRequired: true } : {}),
+          body: body && "body" in body ? body.body : null,
+        } : {}),
       });
     }
   }
@@ -266,12 +323,7 @@ function describeApproval(
     : value));
   return {
     source: contract.source,
-    binding: {
-      method: "GET", path: candidate.path, ...environment,
-      ...(candidate.query?.length ? { query: candidate.query } : {}),
-      ...(candidate.description ? { description: candidate.description } : {}),
-    },
-    inputs: Object.keys(candidate.inputSchema?.properties ?? {}),
+    ...approvedBinding(candidate, environment),
     auth: { fingerprint, schemes, mappedBearer },
   };
 }

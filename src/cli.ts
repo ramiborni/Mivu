@@ -12,7 +12,7 @@ import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
-const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
+const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high>] [--reviewer-required] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>";
 const automationUsage = "Usage: mivu automation <propose|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace>";
@@ -34,6 +34,8 @@ async function init(args: string[]) {
       sync: { type: "string" },
       "apply-sync": { type: "string" },
       action: { type: "string" },
+      risk: { type: "string" },
+      "reviewer-required": { type: "boolean" },
     },
   });
   if (!values.root) throw new ToolError("invalid_command", initUsage);
@@ -49,6 +51,11 @@ async function init(args: string[]) {
     bearerTokenEnv: values["bearer-token-env"] ?? "MIVU_HOST_TOKEN",
   };
 
+  const reviewing = values.risk !== undefined || values["reviewer-required"] !== undefined;
+  if (reviewing && (!values.apply || allow.length !== 1 || values["reviewer-required"] === false
+    || (values.risk !== undefined && !["low", "medium", "high"].includes(values.risk)))) {
+    throw new ToolError("invalid_command", initUsage);
+  }
   if (values["apply-sync"]) {
     const action = values.action as SyncAction | undefined;
     if (allow.length !== 1 || !action || !syncActions.includes(action) || values.sync || values.openapi || values.apply
@@ -86,7 +93,11 @@ async function init(args: string[]) {
       throw new ToolError("invalid_command", initUsage);
     }
     // Each selected operation is registered on its own; a failure stops before later selections.
-    for (const name of allow) console.log(JSON.stringify(await applyProposal(values.root, values.apply, name)));
+    const review = {
+      ...(values.risk ? { risk: values.risk as "low" | "medium" | "high" } : {}),
+      ...(values["reviewer-required"] ? { reviewerRequired: true as const } : {}),
+    };
+    for (const name of allow) console.log(JSON.stringify(await applyProposal(values.root, values.apply, name, review)));
     return;
   }
   if (!values.openapi || allow.length || (values.inspect !== undefined && values.inspect !== "codex")
@@ -108,6 +119,10 @@ async function init(args: string[]) {
     const inputs = item.inputSchema?.required.join(", ") || "none";
     console.log(`- ${item.operationId ?? "unnamed"} ${item.method} ${JSON.stringify(item.path)}: ${status}`);
     console.log(`  Effect: ${item.effect}. Inputs: ${inputs}. Source: ${JSON.stringify(item.evidence)}`);
+    if (item.risk) {
+      const required = item.reviewerRequired ? " Reviewer required." : "";
+      console.log(`  Risk: ${item.risk.level} (${item.risk.source}). JSON body: ${item.body ? "yes" : "none"}.${required}`);
+    }
     if (item.authentication) {
       const { alternatives, bearerChoices, mappedBearer } = item.authentication;
       console.log(`  Published auth alternatives: ${JSON.stringify(alternatives)}. Bearer mapping choices: ${JSON.stringify(bearerChoices)}.`);

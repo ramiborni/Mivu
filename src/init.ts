@@ -2,13 +2,32 @@ import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { environmentName, isRecord, ToolError } from "./http-tool";
-import { changeApproval, digest, withRegistryLock, type ContractApproval } from "./binding-registry";
+import {
+  changeApproval, digest, installedBinding, withRegistryLock, type ContractApproval, type WriteReview,
+} from "./binding-registry";
 import { adapterFor, type Candidate, type Environment, type SourceContract } from "./source-adapter";
 import { parseJson } from "./sources/openapi";
 
 export { parseJson };
 export type { Candidate, Environment };
 export type BearerMapping = { operationId: string; scheme: string };
+export type { WriteReview };
+
+/** Applies the reviewer's own choices to a write approval: a risk level and "reviewer required". Recorded in `write.review`. */
+export function applyReview(approval: ContractApproval, review: WriteReview = {}): ContractApproval {
+  if (!approval.write) {
+    if (Object.keys(review).length) throw new ToolError("invalid_review", "Only write operations take a risk level or reviewer requirement.");
+    return approval;
+  }
+  if (!Object.keys(review).length) return approval;
+  const risk = review.risk ?? approval.write.risk;
+  const reviewerRequired = approval.write.reviewerRequired || review.reviewerRequired === true;
+  return {
+    ...approval,
+    binding: { ...approval.binding, risk, reviewerRequired },
+    write: { ...approval.write, risk, reviewerRequired, review: { ...review } },
+  };
+}
 
 /** Proposes the contract's operations through its source adapter. */
 export function discover(contract: SourceContract, mappings: ReadonlyMap<string, string> = new Map()): Candidate[] {
@@ -67,7 +86,7 @@ export function checkMappings(candidates: Candidate[], mappings: readonly Bearer
     if (!candidates.some((candidate) => candidate.operationId === mapping.operationId
       && candidate.eligible && candidate.authentication?.mappedBearer === mapping.scheme)) {
       throw new ToolError("invalid_auth_mapping",
-        "Choose a standalone Authorization header scheme published for an eligible Swagger GET operation (" + mapping.operationId + ").");
+        "Choose a standalone Authorization header scheme published for an eligible Swagger operation (" + mapping.operationId + ").");
     }
   }
 }
@@ -124,15 +143,16 @@ async function readApprovedProposal(file: string) {
 
 async function registerBinding(root: string, name: string, approval: ContractApproval) {
   return withRegistryLock(root, async ({ manifest }) => {
-    if (Object.hasOwn(manifest.tools, name)) {
-      if (isDeepStrictEqual(manifest.tools[name], approval.binding)) return { result: "unchanged" };
+    const installed = installedBinding(manifest, name);
+    if (installed !== undefined) {
+      if (isDeepStrictEqual(installed, approval.binding)) return { result: "unchanged" };
       throw new ToolError("binding_conflict", "The selected tool already has a different binding.");
     }
     return { result: "registered", manifest: changeApproval(manifest, name, approval) };
   });
 }
 
-export async function applyProposal(root: string, file: string, name: string) {
+export async function applyProposal(root: string, file: string, name: string, review: WriteReview = {}) {
   const { draft, path, digest, environment, bearerMappings } = await readApprovedProposal(file);
   const contract = await readContract(root, resolve(root, path));
   if (contract.source.sha256 !== digest) {
@@ -149,6 +169,6 @@ export async function applyProposal(root: string, file: string, name: string) {
     const reason = matches.length === 1 ? matches[0].reason : "The selected operation is missing or ambiguous.";
     throw new ToolError("ineligible_operation", reason ?? "The selected operation is ineligible.");
   }
-  const result = await registerBinding(root, name, describeApproval(contract, matches[0], environment));
+  const result = await registerBinding(root, name, applyReview(describeApproval(contract, matches[0], environment), review));
   return { operationId: name, status: result };
 }

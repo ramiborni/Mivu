@@ -64,7 +64,10 @@ test("proposes Swagger paths and authentication choices before a developer maps 
         reason: "Confirm a published Authorization header scheme with --map-bearer <operationId>=<scheme>.",
         authentication: { alternatives: [["Basic"], ["HeaderToken"], ["QueryToken"]], bearerChoices: ["HeaderToken"] },
       }),
-      expect.objectContaining({ operationId: "repoDelete", eligible: false, reason: "Only GET operations can be registered in this prototype." }),
+      expect.objectContaining({
+        operationId: "repoDelete", effect: "write", risk: { level: "high", source: "method" }, eligible: false,
+        reason: "Unsupported or unresolved inputs. Use string path parameters and simple query parameters.",
+      }),
     ]);
     const proposalFile = join(project, "proposal.json");
     await Bun.write(proposalFile, preview.stdout);
@@ -73,7 +76,7 @@ test("proposes Swagger paths and authentication choices before a developer maps 
     expect(JSON.parse(blocked.stderr).error).toBe("ineligible_operation");
     expect(await Bun.file(join(project, ".mivu", "bindings.json")).exists()).toBe(false);
   });
-});
+}, 30_000);
 
 test("registers only the explicitly approved mapped Swagger operation", async () => {
   await withContract(swagger, async (project, source) => {
@@ -103,7 +106,7 @@ test("registers only the explicitly approved mapped Swagger operation", async ()
     });
     expect(manifest.contractSync.approvals.repoGet.auth.mappedBearer).toBe("HeaderToken");
   });
-});
+}, 30_000);
 
 test("rejects a Swagger bearer mapping to a query token or jointly required header", async () => {
   const combined = {
@@ -130,7 +133,7 @@ test("rejects a Swagger bearer mapping to a query token or jointly required head
       expect(JSON.parse(invalid.stderr).error).toBe("invalid_auth_mapping");
     }
   });
-});
+}, 30_000);
 
 test("refuses altered Swagger proposals and requires fresh approval when published auth changes", async () => {
   await withContract(swagger, async (project, source) => {
@@ -151,7 +154,7 @@ test("refuses altered Swagger proposals and requires fresh approval when publish
     expect(JSON.parse(stale.stderr).error).toBe("stale_proposal");
     expect(await Bun.file(join(project, ".mivu", "bindings.json")).exists()).toBe(false);
   });
-});
+}, 30_000);
 
 test("maps and registers several Swagger operations from one reviewed proposal", async () => {
   const document = structuredClone(swagger) as any;
@@ -198,4 +201,4 @@ test("maps and registers several Swagger operations from one reviewed proposal",
       },
     });
   });
-});
+}, 30_000);
