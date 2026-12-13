@@ -11,7 +11,21 @@ function readUsage(payload: unknown): ModelUsage | null {
   const output = payload.usage.completion_tokens;
   if (typeof input !== "number" || !Number.isSafeInteger(input) || input < 0
     || typeof output !== "number" || !Number.isSafeInteger(output) || output < 0) return null;
-  return { inputTokens: input, outputTokens: output };
+  const cost = payload.usage.cost;
+  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0
+    ? { inputTokens: input, outputTokens: output, costUsd: cost }
+    : { inputTokens: input, outputTokens: output };
+}
+
+/** Reads MIVU_MODEL_MAX_USD, the spending cap for one run, or null when it is unset. */
+function readBudget(): number | null {
+  const raw = Bun.env.MIVU_MODEL_MAX_USD?.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new ToolError("invalid_model_budget", "Set MIVU_MODEL_MAX_USD to a positive amount in US dollars.");
+  }
+  return value;
 }
 
 /**
@@ -23,13 +37,17 @@ export function openModel(onUsage?: (usage: ModelUsage | null) => void): Model {
   if (!(providers as readonly string[]).includes(provider)) {
     throw new ToolError("invalid_model_provider", "Set MIVU_MODEL_PROVIDER to chat-completions, claude-code, or codex.");
   }
+  const budget = readBudget();
   if (provider === "claude-code" || provider === "codex") {
+    if (budget !== null) {
+      throw new ToolError("invalid_model_budget", "MIVU_MODEL_MAX_USD applies only to Chat Completions providers.");
+    }
     return openCliModel(provider, Bun.env.MIVU_MODEL?.trim() || undefined, onUsage);
   }
-  return openChatCompletions(onUsage);
+  return openChatCompletions(budget, onUsage);
 }
 
-function openChatCompletions(onUsage?: (usage: ModelUsage | null) => void): Model {
+function openChatCompletions(budget: number | null, onUsage?: (usage: ModelUsage | null) => void): Model {
   const model = Bun.env.MIVU_MODEL;
   let endpoint: URL;
   try {
@@ -52,7 +70,8 @@ function openChatCompletions(onUsage?: (usage: ModelUsage | null) => void): Mode
     try {
       response = await fetch(endpoint, {
         method: "POST", headers, redirect: "manual", signal: AbortSignal.timeout(30_000),
-        body: JSON.stringify({ ...request, model }),
+        // OpenRouter reports each request's cost in usage.cost when asked to.
+        body: JSON.stringify(budget === null ? { ...request, model } : { ...request, model, usage: { include: true } }),
       });
     } catch {
       throw new ToolError("model_unreachable", "The configured model provider did not return a response.");
@@ -65,12 +84,30 @@ function openChatCompletions(onUsage?: (usage: ModelUsage | null) => void): Mode
     }
   }
 
+  // Spending for this run. The cap is checked before each request, so the request that crosses it
+  // completes and the next one is refused.
+  let spentUsd = 0;
+  let costUnreported = false;
+
   async function complete(request: Record<string, unknown>) {
+    if (budget !== null) {
+      if (costUnreported) throw new ToolError("model_cost_unreported", "The model provider did not report cost, so MIVU_MODEL_MAX_USD cannot be enforced.");
+      if (spentUsd >= budget) throw new ToolError("model_budget_exceeded", "This run reached its MIVU_MODEL_MAX_USD spending cap.");
+    }
     let payload: unknown;
+    let usage: ModelUsage | null = null;
     try {
       payload = await requestCompletion(request);
     } finally {
-      onUsage?.(readUsage(payload));
+      usage = readUsage(payload);
+      onUsage?.(usage);
+    }
+    if (budget !== null) {
+      if (usage?.costUsd === undefined) {
+        costUnreported = true;
+        throw new ToolError("model_cost_unreported", "The model provider did not report cost, so MIVU_MODEL_MAX_USD cannot be enforced.");
+      }
+      spentUsd += usage.costUsd;
     }
     if (!isRecord(payload) || !Array.isArray(payload.choices) || !isRecord(payload.choices[0])
       || !isRecord(payload.choices[0].message)) {
