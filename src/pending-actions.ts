@@ -7,7 +7,7 @@ import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, pat
 import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
 import { recordRejectionCorrection } from "./corrections";
 import { clock } from "./clock";
-import { deliverEvent, subscribedDestinations } from "./destinations";
+import { deliverEvent, dropDelivery, dueDeliveries, subscribedDestinations } from "./destinations";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
 
@@ -306,13 +306,51 @@ function noticeWaiting(root: string, action: PendingAction) {
   let names: string[];
   try { names = subscribedDestinations(root, action.workspace, "action.waiting"); } catch { return; }
   for (const name of names) {
-    const sent = deliverEvent(root, action.workspace, name, "action.waiting", action.id, (deliveryId, at) => ({
-      deliveryId, event: "action.waiting", workspace: action.workspace, at,
-      action: { id: action.id, operation: action.operation, risk: action.risk, requestedBy: action.requestedBy,
-        createdAt: action.createdAt, expiresAt: action.expiresAt, origin: action.origin },
-    })).catch(() => null).finally(() => actionNotices.delete(sent));
+    const sent = sendWaiting(root, action, name).catch(() => null).finally(() => actionNotices.delete(sent));
     actionNotices.add(sent);
   }
+}
+
+/**
+ * One `action.waiting` send. A `retrying` outcome is left as stored: the delivery row holds its next-attempt time and
+ * `retryWaitingNotices` sends it then; after the last attempt the delivery itself is uncertain (there is no job).
+ */
+async function sendWaiting(root: string, action: PendingAction, name: string) {
+  const outcome = await deliverEvent(root, action.workspace, name, "action.waiting", action.id, (deliveryId, at) => ({
+    deliveryId, event: "action.waiting", workspace: action.workspace, at,
+    action: { id: action.id, operation: action.operation, risk: action.risk, requestedBy: action.requestedBy,
+      createdAt: action.createdAt, expiresAt: action.expiresAt, origin: action.origin },
+  }));
+  if (outcome.state === "retrying") return { ...outcome, retry: true as const };
+  return outcome;
+}
+
+/**
+ * Resends due `action.waiting` deliveries (same delivery ID, backoff and attempt limit as job notifications). A
+ * delivery whose action is no longer pending is dropped without sending.
+ */
+export async function retryWaitingNotices(root: string, workspace: string) {
+  const results: Record<string, unknown>[] = [];
+  for (const { destination, subject } of dueDeliveries(root, workspace, "action.waiting")) {
+    let action: PendingAction;
+    try { action = showPendingAction(root, workspace, subject); }
+    catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
+      continue;
+    }
+    if (action.state !== "pending") {
+      dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
+      results.push({ actionId: subject, destination, state: "dropped" });
+      continue;
+    }
+    try { results.push({ actionId: subject, destination, ...(await sendWaiting(root, action, destination)) }); }
+    catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      results.push({ actionId: subject, destination, error: error.code });
+    }
+  }
+  return results;
 }
 
 /** Resolves once every `action.waiting` send started so far has finished (tests and short-lived processes). */

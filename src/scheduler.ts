@@ -1,4 +1,4 @@
-import { runDueJob } from "./automation";
+import { retryDueDeliveries, runDueJob } from "./automation";
 import { clock } from "./clock";
 import { scheduledWorkspaces } from "./operations";
 
@@ -16,6 +16,12 @@ export function startScheduler(root: string, intervalMs = defaultSchedulerInterv
 
   async function sweep() {
     for (const workspace of scheduledWorkspaces(root)) {
+      // Webhook deliveries whose stored retry time has come (#44).
+      try { await retryDueDeliveries(root, workspace); }
+      catch (error) {
+        console.error(JSON.stringify({ error: "scheduler_retry_failed", workspace, at: new Date(clock.now()).toISOString(),
+          message: error instanceof Error ? error.message : String(error) }));
+      }
       while (!stopped) {
         try {
           const result = await runDueJob(root, workspace);

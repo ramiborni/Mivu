@@ -5,8 +5,8 @@ import { isRunnable, openOperations } from "./operations";
 import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
 import { wasDenied } from "./expectations";
 import { runWorkspaceAgent } from "./workspace-agent";
-import { approveScheduleDestination, deliverEvent, proposeScheduleDestination, scheduleDestination } from "./destinations";
-import { listPendingActions, proposeAction, writeToolDefinitions } from "./pending-actions";
+import { approveScheduleDestination, deliverEvent, proposeScheduleDestination, retryingDeliveries, scheduleDestination } from "./destinations";
+import { listPendingActions, proposeAction, retryWaitingNotices, writeToolDefinitions } from "./pending-actions";
 import type { JobRefusal } from "./operations";
 import { clock } from "./clock";
 
@@ -162,7 +162,9 @@ export async function automationAction(root: string, workspace: string, actor: S
     }
     requireReviewer(actor);
     if (action === "tick") {
-      const ready = store.jobs().find((item) => item.state === "approved");
+      // An approved job whose webhook is waiting for its next retry is left to `retryDueDeliveries`.
+      const waiting = new Set(retryingDeliveries(root, workspace, "notification.approved").waiting);
+      const ready = store.jobs().find((item) => item.state === "approved" && !waiting.has(item.id));
       if (ready) return automationAction(root, workspace, actor, "deliver", ready.id);
       return runDueJob(root, workspace);
     }
@@ -183,9 +185,13 @@ export async function automationAction(root: string, workspace: string, actor: S
       const outcome = await deliverEvent(root, workspace, route!, "notification.approved", job.id, (deliveryId, at) => ({
         deliveryId, event: "notification.approved", workspace, at, automation: { id: schedule.id, question: schedule.question },
         job: { id: job.id }, notification: job.notification, approvedBy: job.decidedBy, proposedActionIds: job.actionIds,
-      }));
+      }), { reconcile: action === "reconcile" });
       if (outcome.state === "delivered") return store.delivered(job.id, outcome.deliveryId);
-      // A retryable outcome is unknown: #44 retries it with the same delivery ID; today it waits for reconcile.
+      // A retryable outcome stays approved until its stored retry is due; once attempts run out it is uncertain.
+      if (outcome.state === "retrying") {
+        return { ...store.job(job.id), delivery: { deliveryId: outcome.deliveryId, state: outcome.state, attempts: outcome.attempts,
+          nextAttemptAt: outcome.nextAttemptAt, status: outcome.status, error: outcome.error } };
+      }
       if (outcome.state === "uncertain") return store.uncertain(job.id);
       throw new ToolError("destination_rejected", "The destination refused the delivery.", outcome.status ?? undefined);
     };
@@ -216,4 +222,31 @@ export async function automationAction(root: string, workspace: string, actor: S
   } finally {
     store.close();
   }
+}
+
+/**
+ * Sends every webhook delivery whose stored retry time has come, once each, under its existing delivery ID. Called by
+ * the runtime scheduler on each pass (and safe to call at any time); it never waits for a retry in-process. Each retry
+ * acts for the reviewer who approved the job and repeats its read checks, as the first attempt did.
+ */
+export async function retryDueDeliveries(root: string, workspace: string) {
+  const results: Record<string, unknown>[] = [];
+  for (const id of retryingDeliveries(root, workspace, "notification.approved").due) {
+    try {
+      // The retry acts for the reviewer who approved the job, as the first attempt did.
+      const store = openOperations(root, workspace);
+      let approver: string | null;
+      try { approver = store.job(id).decidedBy; } finally { store.close(); }
+      if (!approver) throw new ToolError("job_delivery_denied", "The job has no approver.");
+      const actor = await loadWorkspaceActor(root, workspace, approver);
+      results.push(await automationAction(root, workspace, actor, "deliver", id) as Record<string, unknown>);
+    }
+    catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      results.push({ id, error: error.code });
+    }
+  }
+  // action.waiting deliveries have no job; they retry on the same schedule (#44, #45).
+  results.push(...await retryWaitingNotices(root, workspace));
+  return results;
 }
