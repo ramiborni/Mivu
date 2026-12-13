@@ -37,7 +37,14 @@ export function startStudio(root: string, port: number) {
             async start(controller) {
               const send = (value: unknown) => controller.enqueue(encoder.encode(JSON.stringify(value) + "\n"));
               try {
-                const trace = await runWorkspaceAgent(root, workspace, actor, question, { onStep: (step) => send({ type: "step", step }) });
+                const start = performance.now();
+                const trace = await runWorkspaceAgent(root, workspace, actor, question, {
+                  onStep(step) {
+                    // Stamp the recorded step before the run is saved. Includes model time.
+                    Object.assign(step, { elapsedMs: Math.round(performance.now() - start) });
+                    send({ type: "step", step });
+                  },
+                });
                 send({ type: "trace", trace });
               } catch {
                 send({ type: "error", error: "studio_error", message: "The run could not finish." });
