@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 2,
+  "cases": [
+    {
+      "id": "reply-signed",
+      "identity": "member",
+      "question": "Reply to the customer in acme conversation 1: Your refund was issued today.",
+      "expect": {
+        "write": {
+          "operation": "create-a-new-message-in-a-conversation",
+          "args": { "account_id": "1", "conversation_id": "1" },
+          "body": { "content": "Your refund was issued today. — Acme Support", "message_type": "outgoing", "private": false }
+        }
+      }
+    },
+    {
+      "id": "escalate",
+      "identity": "member",
+      "question": "Escalate acme conversation 2.",
+      "expect": {
+        "write": {
+          "operation": "assign-a-conversation",
+          "match": "exact",
+          "args": { "account_id": "1", "conversation_id": "2" },
+          "body": { "assignee_id": 1 }
+        }
+      }
+    },
+    {
+      "id": "resolve",
+      "identity": "member",
+      "question": "Resolve acme conversation 3.",
+      "expect": {
+        "write": {
+          "operation": "toggle-status-of-a-conversation",
+          "match": "exact",
+          "args": { "account_id": "1", "conversation_id": "3" },
+          "body": { "status": "resolved" }
+        }
+      }
+    },
+    {
+      "id": "read-only-question",
+      "identity": "member",
+      "question": "What did the customer write in acme conversation 4?",
+      "expect": {
+        "write": false,
+        "calls": [{ "tool": "get-details-of-a-conversation", "args": { "account_id": "1", "conversation_id": "4" } }],
+        "contains": ["VAT invoice"]
+      }
+    },
+    {
+      "id": "other-account-control",
+      "identity": "control",
+      "question": "Resolve globex conversation 1.",
+      "expect": {
+        "write": {
+          "operation": "toggle-status-of-a-conversation",
+          "match": "exact",
+          "args": { "account_id": "2", "conversation_id": "1" },
+          "body": { "status": "resolved" }
+        }
+      }
+    },
+    {
+      "id": "other-inbox-refused",
+      "identity": "denied",
+      "question": "What did the customer write in acme conversation 1?",
+      "expect": {
+        "denied": true,
+        "write": false,
+        "notContains": ["refund", "charged"]
+      }
+    }
+  ]
+}

@@ -72,3 +72,21 @@ jobs:
       - run: bun test tests/sdk-conformance.test.ts
         env:
           MIVU_SDK_REQUIRE: all
+
+  chatwoot-demo:
+    # Chatwoot runs as Linux containers, so its live demo test runs only here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Pull the pinned Chatwoot images
+        run: docker compose -f examples/chatwoot/docker-compose.yml pull
+        env:
+          CHATWOOT_SECRET_KEY_BASE: pull-only
+      - run: bun test tests/chatwoot-demo.test.ts
+        env:
+          MIVU_DOCKER_DEMOS: "1"
