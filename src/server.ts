@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { automationAction, type AutomationAction } from "./automation";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
+import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
 import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingActionState } from "./pending-actions";
 import { authorizeSkillActor, type SkillActor } from "./skill-policy";
 import { runWorkspaceAgent } from "./workspace-agent";
@@ -11,11 +12,12 @@ import { destinationAction } from "./destinations";
 const version = 1;
 const runModes = ["workflow", "native", "external"] as const;
 const workspaceRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(runs|automation)$/;
-const automationInputs = new Set(["propose", "activate", "approve", "reject", "deliver", "reconcile", "route"]);
+const automationInputs = new Set(["propose", "allow", "activate", "approve", "reject", "deliver", "reconcile", "route"]);
 const destinationRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/destinations(?:\/([a-z0-9][a-z0-9_-]{0,63})(\/rotate)?)?$/;
 const automationActions = new Set([...automationInputs, "list", "jobs", "tick"]);
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 const actionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/actions(?:\/([A-Za-z0-9_-]{1,64})(?:\/(approve|reject|reconcile))?)?$/;
+const correctionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(?:corrections(?:\/([A-Za-z0-9_-]{1,64}))?|(skills\/health)|runs\/([A-Za-z0-9_-]{1,64})\/correct)$/;
 const actionStates = new Set<PendingActionState>(["pending", "approved", "rejected", "expired", "executing", "done", "failed", "uncertain"]);
 
 type ToolDefinition = Awaited<ReturnType<typeof openHttpToolSession>>["definitions"][number];
@@ -158,10 +160,12 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return json({ status: "ok", version });
       if (request.method === "GET" && path === "/v1/capabilities") {
-        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, destinations: true });
+        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true });
       }
       const actionMatch = path.match(actionRoute);
       if (actionMatch) return handleAction(root, request, actionMatch[1], actionMatch[2], actionMatch[3]);
+      const correctionMatch = path.match(correctionRoute);
+      if (correctionMatch) return handleCorrection(root, request, correctionMatch[1], correctionMatch[2], correctionMatch[3], correctionMatch[4]);
       const destinationMatch = path.match(destinationRoute);
       if (destinationMatch) return handleDestination(root, request, destinationMatch[1], destinationMatch[2], destinationMatch[3]);
       const route = path.match(workspaceRoute);
@@ -183,14 +187,17 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
         const body: unknown = await request.json().catch(() => undefined);
         if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
         if (resource === "automation") {
-          const { action, input, destination } = body;
+          const { action, input, writes, destination } = body;
+          const validWrites = Array.isArray(writes) && writes.length <= 64
+            && writes.every((name) => typeof name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(name));
           if (typeof action !== "string" || !automationActions.has(action)
             || (automationInputs.has(action) ? typeof input !== "string" || !input.trim() || input.length > 512 : input !== undefined)
+            || (action === "allow" ? !validWrites : action === "propose" ? writes !== undefined && !validWrites : writes !== undefined)
             || (action === "route" ? destination !== null && (typeof destination !== "string" || !destination) : destination !== undefined)) {
-            throw new ToolError("invalid_automation", "Supply an automation action and input when the action requires it; route also takes a destination name or null.");
+            throw new ToolError("invalid_automation", "Supply an automation action, input when the action requires it, and writes only to propose or allow.");
           }
           return json(await automationAction(root, workspace, actor, action as AutomationAction, input as string | undefined, false,
-            action === "route" ? destination as string | null : undefined));
+            { writes: writes as string[] | undefined, routeTo: action === "route" ? destination as string | null : undefined }));
         }
         const input = readRunInput(body);
         const allowed = await allowedTools(root, workspace);
@@ -213,7 +220,7 @@ function failed(error: unknown) {
   const failure = error instanceof ToolError ? error : new ToolError("runtime_error", "The runtime could not finish the request.");
   const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
     : conflicts.includes(failure.code) ? 409
-    : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule", "invalid_destination"].includes(failure.code) ? 400 : 500;
+    : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule", "invalid_correction", "invalid_destination"].includes(failure.code) ? 400 : 500;
   return json({ error: failure.code, message: failure.message }, status);
 }
 
@@ -245,12 +252,38 @@ async function handleAction(root: string, request: Request, workspace: string, i
       }
       return json(await reconcilePendingAction(root, workspace, actor, id, outcome, check === undefined ? {} : { check }));
     }
-    const { note } = body;
-    if ((note !== undefined && (typeof note !== "string" || note.length > 4_000)) || Object.keys(body).some((key) => key !== "note")) {
-      throw new ToolError("invalid_request", "Supply an optional note of at most 4000 characters.");
+    const { note, suggestedBody, draft } = body;
+    const allowed = verb === "reject" ? ["note", "suggestedBody", "draft"] : ["note"];
+    if ((note !== undefined && (typeof note !== "string" || note.length > 4_000)) || (draft !== undefined && typeof draft !== "boolean")
+      || Object.keys(body).some((key) => !allowed.includes(key))) {
+      throw new ToolError("invalid_request", verb === "reject"
+        ? "Supply an optional note of at most 4000 characters, an optional suggestedBody and an optional boolean draft."
+        : "Supply an optional note of at most 4000 characters.");
     }
-    return json(await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected",
-      note === undefined ? {} : { note }));
+    return json(await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected", {
+      ...(note === undefined ? {} : { note: note as string }), ...(suggestedBody === undefined ? {} : { suggestedBody }),
+      ...(draft === undefined ? {} : { draft: draft as boolean }) }));
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+/** Corrections, skill health and run corrections: the same functions as `mivu correction`, `mivu skill health` and `mivu run correct`. */
+async function handleCorrection(root: string, request: Request, workspace: string, id?: string, health?: string, runId?: string) {
+  if (request.method !== (runId ? "POST" : "GET")) {
+    return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  }
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const actor = await authorizeSkillActor(root, workspace, token);
+    if (health) return json(skillHealth(root, workspace));
+    if (!runId) return json(id ? showCorrection(root, workspace, id) : listCorrections(root, workspace));
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body) || typeof body.correction !== "string" || Object.keys(body).some((key) => key !== "correction")) {
+      throw new ToolError("invalid_request", "Supply a correction.");
+    }
+    return json(correctRun(root, workspace, actor, runId, body.correction));
   } catch (error) {
     return failed(error);
   }
