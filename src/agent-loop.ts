@@ -6,7 +6,7 @@ export type Dispatch = (name: string, args: ReadonlyMap<string, string>) => Prom
 export type AppliedSkill = { skill: string; revision: number | null; draft: string };
 export type Step =
   | { tool: string; args: Record<string, unknown>; status: "completed"; result: unknown }
-  | { tool: string; args: Record<string, unknown>; status: "failed"; error: string; httpStatus?: number };
+  | { tool: string; args: Record<string, unknown>; status: "failed"; error: string; httpStatus?: number; message?: string };
 
 export type LoopOutcome =
   | { status: "completed"; answer: string; steps: Step[] }
@@ -64,7 +64,7 @@ function stringArguments(values: Record<string, unknown>) {
 
 function toolContent(step: Step) {
   const text = JSON.stringify(step.status === "completed" ? step.result ?? null
-    : { error: step.error, ...(step.httpStatus ? { httpStatus: step.httpStatus } : {}) });
+    : { error: step.error, ...(step.httpStatus ? { httpStatus: step.httpStatus } : {}), ...(step.message ? { message: step.message } : {}) });
   return text.length > maxResultCharacters
     ? text.slice(0, maxResultCharacters) + "\n[Result truncated by Mivu after " + maxResultCharacters + " characters.]"
     : text;
@@ -131,7 +131,7 @@ async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]) {
           } catch (error) {
             if (!(error instanceof ToolError)) throw error;
             step = record({ tool: name, args, status: "failed", error: error.code,
-              ...(error.status ? { httpStatus: error.status } : {}) });
+              ...(error.status ? { httpStatus: error.status } : {}), ...(error.detail ? { message: error.detail } : {}) });
           }
         }
         messages.push({ role: "tool", tool_call_id: call.id, content: toolContent(step) });

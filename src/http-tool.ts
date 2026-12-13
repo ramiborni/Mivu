@@ -44,7 +44,8 @@ export function isBindingManifest(value: unknown): value is { schemaVersion: 1; 
 }
 
 export class ToolError extends Error {
-  constructor(readonly code: string, message: string, readonly status?: number) {
+  /** `detail` is safe to show the model and the trace: it describes what the host said. */
+  constructor(readonly code: string, message: string, readonly status?: number, readonly detail?: string) {
     super(message);
   }
 }
@@ -82,7 +83,17 @@ function readBinding(tools: Record<string, unknown>, name: string) {
   return {
     path: binding.path, baseUrlEnv: binding.baseUrlEnv, bearerTokenEnv: binding.bearerTokenEnv, query,
     description: binding.description as string | undefined,
+    pageParam: readPageParam(binding.pagination, query),
   };
+}
+
+function readPageParam(value: unknown, query: QueryParameter[]): string | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || typeof value.pageParam !== "string"
+    || !query.some((entry) => entry.name === value.pageParam && entry.type === "integer")) {
+    throw new ToolError("invalid_binding", "Pagination must name an integer query parameter as pageParam.");
+  }
+  return value.pageParam;
 }
 
 export async function openHttpToolSession(root: string, tokenEnv?: string) {
@@ -163,28 +174,130 @@ async function dispatchHttpTool(binding: ReturnType<typeof readBinding>, args: R
     throw new ToolError("invalid_host", "Use an HTTPS origin or a loopback HTTP origin.");
   }
 
-  let response: Response;
-  try {
-    response = await fetch(new URL(path, host), {
-      method: "GET",
-      headers: { Authorization: "Bearer " + token, Accept: "application/json" },
-      redirect: "manual",
-      signal: AbortSignal.timeout(5_000),
+  const url = new URL(path, host);
+  if (binding.pageParam && !args.has(binding.pageParam)) {
+    return collectPages(url, token, (page) => {
+      const next = new URL(url);
+      next.searchParams.set(binding.pageParam!, String(page));
+      return next;
     });
-  } catch {
-    throw new ToolError("host_unreachable", "The host did not return a response.");
   }
+  return collectPages(url, token);
+}
 
-  if (response.status === 401 || response.status === 403) {
-    throw new ToolError("host_denied", "The host denied the tool call.", response.status);
-  }
-  if (!response.ok) {
-    throw new ToolError("host_error", "The host could not complete the tool call.", response.status);
-  }
+/** Most pages one read call follows before it returns what it has, marked truncated. */
+export const maxPagesPerCall = 5;
+/** Longest Retry-After a read waits for, and most retries per request. */
+const maxRetryWaitMs = 10_000;
+const maxRetries = 2;
 
+async function collectPages(first: URL, token: string, pageUrl?: (page: number) => URL): Promise<unknown> {
+  let url: URL | undefined = first;
+  const items: unknown[] = [];
+  for (let page = 1; url; page++) {
+    const { body, response } = await sendHostRequest({ method: "GET", url, token });
+    if (!Array.isArray(body)) return page === 1 ? body : items;
+    if (pageUrl && !body.length) break;
+    items.push(...body);
+    const next: URL | undefined = pageUrl ? (body.length ? pageUrl(page + 1) : undefined) : nextLink(response, url);
+    if (page === 1 && !next) return body;
+    if (next && page >= maxPagesPerCall) return { items, truncated: true, pagesFetched: page };
+    url = next;
+  }
+  return items;
+}
+
+function nextLink(response: Response, current: URL): URL | undefined {
+  const header = response.headers.get("link");
+  if (!header) return undefined;
+  for (const part of header.split(",")) {
+    const match = part.match(/^\s*<([^>]*)>\s*;(.*)$/);
+    if (!match || !/(?:^|;)\s*rel="?(?:[^";]*\s)?next(?:\s[^";]*)?"?\s*(?:;|$)/i.test(match[2])) continue;
+    try {
+      const next = new URL(match[1], current);
+      return next.origin === current.origin ? next : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function retryDelayMs(response: Response): number | undefined {
+  const value = response.headers.get("retry-after")?.trim();
+  if (!value) return undefined;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  if (Number.isNaN(ms)) return undefined;
+  return Math.max(0, ms);
+}
+
+async function hostDetail(response: Response) {
   try {
-    return await response.json();
+    const text = (await response.text()).trim();
+    let detail = text;
+    try {
+      const json = JSON.parse(text);
+      if (isRecord(json)) {
+        const field = [json.message, json.error, json.detail, json.title].find((entry) => typeof entry === "string");
+        if (field) detail = field as string;
+      }
+    } catch {}
+    return detail.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 200);
   } catch {
-    throw new ToolError("invalid_host_response", "The host did not return a valid JSON result.", response.status);
+    return "";
+  }
+}
+
+async function hostFailure(response: Response): Promise<ToolError> {
+  const status = response.status;
+  if (status === 401 || status === 403) return new ToolError("host_denied", "The host denied the tool call.", status);
+  const said = await hostDetail(response);
+  const suffix = said ? ": " + said : ".";
+  if (status === 429) {
+    return new ToolError("host_rate_limited", "The host rate-limited the tool call.", status, "The host rate-limited the call (HTTP 429)" + suffix);
+  }
+  if (status === 404) return new ToolError("host_not_found", "The host found no such resource.", status, "The host returned HTTP 404" + suffix);
+  if (status >= 500) {
+    return new ToolError("host_server_error", "The host failed to complete the tool call.", status, "The host failed with HTTP " + status + suffix);
+  }
+  return new ToolError("host_error", "The host could not complete the tool call.", status, "The host refused the request with HTTP " + status + suffix);
+}
+
+/**
+ * Sends one request to the host. Reads (GET) retry a 429 or 503 that carries a Retry-After within a bounded wait;
+ * writes are sent exactly once and never retried here. Failures come back as typed ToolErrors.
+ */
+export async function sendHostRequest(input: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; url: URL; token: string;
+  body?: unknown; headers?: Record<string, string> }): Promise<{ body: unknown; response: Response }> {
+  const read = input.method === "GET";
+  for (let attempt = 0; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(input.url, {
+        method: input.method,
+        headers: { ...input.headers, Authorization: "Bearer " + input.token, Accept: "application/json",
+          ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}) },
+        ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+        redirect: "manual",
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      throw new ToolError("host_unreachable", "The host did not return a response.");
+    }
+    if (read && (response.status === 429 || response.status === 503) && attempt < maxRetries) {
+      const delay = retryDelayMs(response);
+      if (delay !== undefined && delay <= maxRetryWaitMs) {
+        await response.body?.cancel();
+        await Bun.sleep(delay);
+        continue;
+      }
+    }
+    if (!response.ok) throw await hostFailure(response);
+    if (response.status === 204) return { body: null, response };
+    try {
+      return { body: await response.json(), response };
+    } catch {
+      throw new ToolError("invalid_host_response", "The host did not return a valid JSON result.", response.status);
+    }
   }
 }
