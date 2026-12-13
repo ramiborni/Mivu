@@ -6,11 +6,20 @@ export type Dispatch = (name: string, args: ReadonlyMap<string, string>) => Prom
 export type AppliedSkill = { skill: string; revision: number | null; draft: string };
 export type Step =
   | { tool: string; args: Record<string, unknown>; status: "completed"; result: unknown }
-  | { tool: string; args: Record<string, unknown>; status: "failed"; error: string; httpStatus?: number; message?: string };
+  | { tool: string; args: Record<string, unknown>; status: "failed"; error: string; httpStatus?: number; message?: string }
+  | { tool: string; args: Record<string, unknown>; status: "proposed"; actionId: string };
+
+/** Approved writes offered to the model. Calling one stores a pending action and ends the run. */
+export type WriteOffer = {
+  definitions: { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }[];
+  /** Validates and stores the proposal, returning the pending action's ID. Throws a ToolError for an invalid call. */
+  propose: (name: string, args: Record<string, unknown>) => Promise<string>;
+};
 
 export type LoopOutcome =
   | { status: "completed"; answer: string; steps: Step[] }
-  | { status: "failed"; error: string; httpStatus?: number; message?: string; steps: Step[] };
+  | { status: "failed"; error: string; httpStatus?: number; message?: string; steps: Step[] }
+  | { status: "pending_action"; actionId: string; steps: Step[] };
 
 export const maxToolCalls = 5;
 const maxResultCharacters = 16_000;
@@ -64,6 +73,7 @@ function stringArguments(values: Record<string, unknown>) {
 
 function toolContent(step: Step) {
   const text = JSON.stringify(step.status === "completed" ? step.result ?? null
+    : step.status === "proposed" ? { pendingAction: step.actionId }
     : { error: step.error, ...(step.httpStatus ? { httpStatus: step.httpStatus } : {}), ...(step.message ? { message: step.message } : {}) });
   return text.length > maxResultCharacters
     ? text.slice(0, maxResultCharacters) + "\n[Result truncated by Mivu after " + maxResultCharacters + " characters.]"
@@ -81,21 +91,26 @@ export async function runAgentLoop(input: {
   messages: unknown[];
   workspace?: string;
   onStep?: (step: Step) => void;
+  writes?: WriteOffer;
 }): Promise<LoopOutcome> {
   const steps: Step[] = [];
   try {
-    const answer = await loop(input, steps);
-    return { status: "completed", answer, steps };
+    const result = await loop(input, steps);
+    if (typeof result !== "string") return { status: "pending_action", actionId: result.actionId, steps };
+    return { status: "completed", answer: result, steps };
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
     // A model failure carries the provider's reason (a usage limit, a bad model name), which the user needs to act on.
     return { status: "failed", error: error.code, ...(error.status ? { httpStatus: error.status } : {}),
-      ...(error.code.startsWith("model_") ? { message: error.message } : {}), steps };
+      ...(error.code.startsWith("model_") ? { message: error.message } : {}),
+      ...(error.code === "invalid_action_body" && error.detail ? { message: error.detail } : {}), steps };
   }
 }
 
-async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]) {
-  const { model, tools, dispatch, workspace } = input;
+async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]): Promise<string | { actionId: string }> {
+  const { model, dispatch, workspace } = input;
+  const writes = input.writes?.definitions ?? [];
+  const tools = [...input.tools, ...writes];
   if (!tools.length) throw new ToolError("no_tools", "Register a tool before running the agent.");
   const messages = [...input.messages];
   const record = (step: Step) => { steps.push(step); input.onStep?.(step); return step; };
@@ -116,7 +131,13 @@ async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]) {
         const name = call.function.name;
         const values = readArguments(call.function.arguments);
         const args = values ?? {};
-        const definition = tools.find((tool) => tool.function.name === name)?.function;
+        if (input.writes && values && writes.some((tool) => tool.function.name === name)) {
+          // A write ends the run: nothing after the proposal reaches the host or the model.
+          const actionId = await input.writes.propose(name, values);
+          record({ tool: name, args, status: "proposed", actionId });
+          return { actionId };
+        }
+        const definition = input.tools.find((tool) => tool.function.name === name)?.function;
         const parameters = values && stringArguments(values);
         let step: Step;
         if (!definition) {

@@ -4,6 +4,7 @@ import { agentMessages, runAgentLoop, type LoopOutcome, type Step } from "./agen
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openModel, type ModelUsage } from "./model";
 import { openOperations } from "./operations";
+import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import type { SkillActor } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
 
@@ -51,8 +52,14 @@ export async function runWorkspaceAgent(
     const tools = options.allowedTools
       ? session.definitions.filter(({ function: definition }) => options.allowedTools!.has(definition.name))
       : session.definitions;
+    const writeTools = (await writeToolDefinitions(root))
+      .filter(({ function: definition }) => !options.allowedTools || options.allowedTools.has(definition.name));
+    const writes = writeTools.length ? {
+      definitions: writeTools,
+      propose: async (name: string, args: Record<string, unknown>) => (await proposeAction(root, workspace, actor, id, name, args)).id,
+    } : undefined;
     outcome = await runAgentLoop({
-      model: openModel(review?.onUsage), tools, dispatch: session.call, workspace, onStep: options.onStep,
+      model: openModel(review?.onUsage), tools, writes, dispatch: session.call, workspace, onStep: options.onStep,
       messages: agentMessages(question, { workspace, skills: applied, today: options.today }),
     });
   } catch (error) {

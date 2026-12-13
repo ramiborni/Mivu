@@ -57,7 +57,9 @@ export function wasDenied(outcome: Pick<LoopOutcome, "steps">) {
 
 export function grade(expectation: Expectation, outcome: LoopOutcome) {
   const failures: string[] = [];
-  if (outcome.status !== "completed") failures.push("run failed: " + outcome.error);
+  // Write assertions arrive with #14; until then a proposal is not a completed answer.
+  if (outcome.status === "failed") failures.push("run failed: " + outcome.error);
+  else if (outcome.status === "pending_action") failures.push("run ended with a pending action: " + outcome.actionId);
   for (const call of expectation.calls ?? []) {
     const matched = outcome.steps.some((step) => step.tool === call.tool
       && Object.entries(call.args ?? {}).every(([key, value]) => step.args[key] === value));

@@ -10,11 +10,13 @@ import { authorizeSkillActor, missingCredentialVariables } from "./skill-policy"
 import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
+import { decidePendingAction, listPendingActions, showPendingAction } from "./pending-actions";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
 const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high>] [--reviewer-required] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>";
+const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]";
 const automationUsage = "Usage: mivu automation <propose|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace>";
 
 async function init(args: string[]) {
@@ -187,6 +189,25 @@ async function main(argv: string[]) {
     } while (values.watch);
     return;
   }
+  if (argv[0] === "action") {
+    const action = argv[1];
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
+      root: { type: "string" }, workspace: { type: "string" }, note: { type: "string" },
+    } });
+    const { root, workspace, note } = values;
+    if (!root || !workspace || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(workspace)
+      || !["list", "show", "approve", "reject"].includes(action)
+      || positionals.length !== (action === "list" ? 0 : 1)
+      || (note !== undefined && (!["approve", "reject"].includes(action) || note.length > 4_000))) {
+      throw new ToolError("invalid_command", actionUsage);
+    }
+    const actor = await authorizeSkillActor(root, workspace);
+    const result = action === "list" ? listPendingActions(root, workspace)
+      : action === "show" ? showPendingAction(root, workspace, positionals[0])
+      : await decidePendingAction(root, workspace, actor, positionals[0], action === "approve" ? "approved" : "rejected", { note });
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (argv[0] === "skill") {
     console.log(JSON.stringify(await skillCommand(argv.slice(1))));
     return;
@@ -250,7 +271,7 @@ try {
 } catch (error) {
   const command = Bun.argv[2];
   const usage = command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
-    : command === "automation" ? automationUsage : toolUsage;
+    : command === "automation" ? automationUsage : command === "action" ? actionUsage : toolUsage;
   const failure = error instanceof ToolError ? error : new ToolError("command_failed", usage);
   console.error(JSON.stringify({ error: failure.code, message: failure.message, status: failure.status }));
   process.exitCode = 1;
