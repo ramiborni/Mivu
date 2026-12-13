@@ -172,10 +172,10 @@ export async function proposeAction(root: string, workspace: string, requester: 
     path: binding.path.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (_, name: string) => pathArgs[name]),
     pathArgs: JSON.stringify(pathArgs), body: args.body === undefined ? null : JSON.stringify(args.body),
     risk: record.write!.risk, reviewerRequired: record.write!.reviewerRequired ? 1 : 0, requestedBy: requester.id,
-    approvalDigest: approvalDigest(record), state: "pending",
+    approvalDigest: approvalDigest(record), state: "pending", receipt: null, reconciliation: null,
     createdAt: new Date(now).toISOString(), expiresAt: new Date(now + pendingActionLifetimeMs).toISOString(),
   };
-  if (options.persist === false) return { ...parse(action as Row), decidedBy: null, decidedAt: null, note: null };
+  if (options.persist === false) return { ...parse({ ...action, decidedBy: null, decidedAt: null, note: null } as Row) };
   const db = open(root);
   try {
     db.run("INSERT INTO pending_actions (id, workspace, runId, operation, method, path, pathArgs, body, risk, reviewerRequired, " +
