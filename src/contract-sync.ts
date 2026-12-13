@@ -42,7 +42,7 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
   const { tools, contractSync } = registry.manifest;
   const localApprovals = new Map(Object.entries(contractSync?.approvals ?? {})
     .filter(([, approval]) => approval.source.path === contract.source.path));
-  const base = discover(contract.document);
+  const base = discover(contract);
   const mappings = new Map<string, string>();
   const needsMapping = new Set<string>();
   for (const candidate of base) {
@@ -61,7 +61,7 @@ function buildPreview(contract: Contract, registry: Registry, environment: Envir
     mappings.set(operationId, scheme);
     needsMapping.delete(operationId);
   }
-  const candidates = mappings.size ? discover(contract.document, mappings) : base;
+  const candidates = mappings.size ? discover(contract, mappings) : base;
   checkMappings(candidates, bearerMappings);
   const proposed = new Map<string, Candidate>();
   for (const candidate of candidates) {
