@@ -23,7 +23,7 @@ const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
   + " [--suggested-body <json>] [--draft] (reject only; --draft needs --note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
-const automationUsage = "Usage: mivu automation <propose|allow|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]";
+const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]";
 
 async function init(args: string[]) {
   const { values } = parseArgs({
@@ -190,7 +190,7 @@ async function main(argv: string[]) {
     const writes = values.writes?.split(",").map((name) => name.trim()).filter(Boolean);
     const root = values.root;
     if (!root || !scoped || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(scoped)
-      || !["propose", "allow", "activate", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile"].includes(action)
+      || !["propose", "allow", "activate", "resume", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile"].includes(action)
       || positionals.length !== (["list", "jobs", "tick"].includes(action) ? 0 : 1)
       || (values["simulate-uncertain"] && action !== "deliver") || (values.watch && action !== "tick")
       || (writes !== undefined && action !== "propose" && action !== "allow") || (action === "allow" && writes === undefined)) {

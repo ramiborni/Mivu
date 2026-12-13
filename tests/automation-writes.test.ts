@@ -6,7 +6,7 @@ import { runJson, withEnv, project } from "./runtime-harness";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { automationAction } from "../src/automation";
 import { startRuntimeServer } from "../src/server";
-import { decidePendingAction, listPendingActions } from "../src/pending-actions";
+import { decidePendingAction, listPendingActions, proposeAction } from "../src/pending-actions";
 
 const sha = "a".repeat(64);
 const issueBody = { type: "object", required: ["title"], additionalProperties: false, properties: { title: { type: "string" } } };
@@ -48,8 +48,10 @@ async function withProject(reply: (turn: Turn) => Reply, run: (root: string, hos
   } finally { model.stop(); host.stop(true); await rm(root, { recursive: true, force: true }); }
 }
 
-const proposeIssue = () => ({ calls: [{ name: "issueCreate", args: { repo: "mivu", body: { title: "Stale" } } }] });
-const proposeDelete = () => ({ calls: [{ name: "repoDelete", args: { repo: "mivu" } }] });
+const once = (calls: { name: string; args: Record<string, unknown> }[]) => (turn: Turn): Reply =>
+  turn.toolResults.length ? { answer: "Done." } : { calls };
+const proposeIssue = once([{ name: "issueCreate", args: { repo: "mivu", body: { title: "Stale" } } }]);
+const proposeDelete = once([{ name: "repoDelete", args: { repo: "mivu" } }]);
 const act = (actor: typeof owner | typeof reviewer, action: any, input?: string, writes?: string[]) =>
   automationAction(root!, "team-a", actor, action, input, false, writes === undefined ? {} : { writes });
 let root: string | undefined;
@@ -87,11 +89,11 @@ test("an allowed write becomes a pending action requested by the owner and linke
   });
 }, 30_000);
 
-test("a write outside the allowlist is refused, recorded on the job, and creates nothing", async () => {
+test("a write outside the allowlist is refused, recorded on the job, creates nothing, and the run goes on", async () => {
   await withProject(proposeDelete, async (dir, hostRequests) => {
     await activeSchedule(dir, ["issueCreate"]);
     const job: any = await act(reviewer, "tick");
-    expect(job).toMatchObject({ state: "failed", actionIds: [], refusals: [{ operation: "repoDelete", reason: "write_not_allowed" }] });
+    expect(job).toMatchObject({ state: "waiting_approval", actionIds: [], refusals: [{ operation: "repoDelete", reason: "write_not_allowed" }] });
     expect(listPendingActions(dir, "team-a")).toEqual([]);
     expect(hostRequests).toEqual([]);
   });
@@ -114,6 +116,7 @@ test("the CLI sets and shows the allowlist and the action links", async () => {
     expect(await cli(tokens.owner, "allow", draft.id, "--writes", "")).toMatchObject({ writes: [] });
     expect(await cli(tokens.owner, "allow", draft.id, "--writes", "issueCreate")).toMatchObject({ writes: ["issueCreate"] });
     expect(await cli(tokens.reviewer, "activate", draft.id)).toMatchObject({ writesApprovedBy: "lead-a" });
+    expect((await cli(tokens.owner, "list"))[0]).toMatchObject({ status: "active", pausedReason: null });
     const job = await cli(tokens.reviewer, "tick");
     expect(job.actionIds).toHaveLength(1);
     const actions = await runJson([process.execPath, "run", "--silent", "mivu", "action", "list", "--root", dir, "--workspace", "team-a"],
@@ -133,15 +136,70 @@ test("the runtime API sets the allowlist, refuses unknown writes, and shows the 
       };
       expect((await (await fetch(new URL("/v1/capabilities", server.url), { headers: { Authorization: "Bearer " + tokens.owner } })).json() as any)
         .automationWrites).toBe(true);
+      expect((await (await fetch(new URL("/v1/capabilities", server.url), { headers: { Authorization: "Bearer " + tokens.owner } })).json() as any)
+        .automationLimits).toBe(true);
       const draft = await post(tokens.owner, { action: "propose", input: "Label stale issues every 60 minutes", writes: ["issueCreate"] });
       expect(draft).toMatchObject({ status: 200, body: { writes: ["issueCreate"], writesApprovedBy: null } });
       expect(await post(tokens.owner, { action: "allow", input: draft.body.id, writes: ["nope"] })).toMatchObject({ status: 400, body: { error: "invalid_schedule" } });
       expect(await post(tokens.owner, { action: "allow", input: draft.body.id, writes: "issueCreate" })).toMatchObject({ status: 400, body: { error: "invalid_automation" } });
       expect(await post(tokens.owner, { action: "tick", writes: [] })).toMatchObject({ status: 400 });
       expect((await post(tokens.reviewer, { action: "activate", input: draft.body.id })).body).toMatchObject({ writesApprovedBy: "lead-a" });
+      expect(await post(tokens.owner, { action: "resume", input: draft.body.id })).toMatchObject({ status: 409, body: { error: "automation_not_paused" } });
+      expect((await post(tokens.owner, { action: "list" })).body[0]).toMatchObject({ status: "active", pausedReason: null });
       const job = (await post(tokens.reviewer, { action: "tick" })).body;
       expect(job).toMatchObject({ state: "actions_proposed", automationId: draft.body.id });
       expect(listPendingActions(dir, "team-a")[0]).toMatchObject({ id: job.actionIds[0], origin: { automationId: draft.body.id, jobId: job.id } });
     } finally { await server.stop(true); }
+  });
+}, 30_000);
+
+// #41: limits on automation writes.
+const issue = (title: string) => ({ name: "issueCreate", args: { repo: "mivu", body: { title } } });
+
+test("an automation's duplicate of a pending action is skipped and recorded; an interactive duplicate is only flagged", async () => {
+  await withProject(once([issue("Stale"), issue("Stale")]), async (dir) => {
+    const interactive = await proposeAction(dir, "team-a", owner, "run-x", "issueCreate", { repo: "mivu", body: { title: "Stale" } });
+    const again = await proposeAction(dir, "team-a", owner, "run-y", "issueCreate", { repo: "mivu", body: { title: "Stale" } });
+    expect(again.duplicateOf).toEqual([interactive.id]);
+    await activeSchedule(dir, ["issueCreate"]);
+    const job: any = await act(reviewer, "tick");
+    expect(job.actionIds).toEqual([]);
+    expect(job.refusals).toEqual([{ operation: "issueCreate", reason: "skipped_duplicate" }, { operation: "issueCreate", reason: "skipped_duplicate" }]);
+    expect(listPendingActions(dir, "team-a")).toHaveLength(2);
+  });
+}, 30_000);
+
+test("a run proposing more than 5 actions creates 5 and records the rest as over the cap", async () => {
+  await withProject(once(["a", "b", "c", "d", "e", "f", "g"].map(issue)), async (dir) => {
+    await activeSchedule(dir, ["issueCreate"]);
+    const job: any = await act(reviewer, "tick");
+    expect(job).toMatchObject({ state: "actions_proposed" });
+    expect(job.actionIds).toHaveLength(5);
+    expect(job.refusals).toEqual([{ operation: "issueCreate", reason: "over_cap" }, { operation: "issueCreate", reason: "over_cap" }]);
+    expect(listPendingActions(dir, "team-a")).toHaveLength(5);
+  });
+}, 30_000);
+
+test("at 20 waiting actions the schedule pauses with a reason and is not run; the owner can resume it", async () => {
+  let turns = 0;
+  await withProject((turn) => { turns++; return once([issue("new")])(turn); }, async (dir) => {
+    const active = await activeSchedule(dir, ["issueCreate"]);
+    for (let i = 0; i < 20; i++) {
+      await proposeAction(dir, "team-a", owner, "run-" + i, "issueCreate", { repo: "mivu", body: { title: "t" + i } }, Date.now(),
+        { origin: { automationId: active.id, jobId: "seed" } });
+    }
+    const job: any = await act(reviewer, "tick");
+    expect(job).toMatchObject({ state: "failed", runId: null, refusals: [{ operation: "*", reason: "schedule_paused" }] });
+    expect(turns).toBe(0);
+    const [paused]: any = await act(owner, "list");
+    expect(paused).toMatchObject({ status: "paused", pausedReason: expect.stringContaining("20") });
+    expect(await act(reviewer, "tick")).toEqual({ status: "idle" });
+    await expect(act({ id: "dev-b", role: "contributor", hostTokenEnv: "x" } as any, "resume", active.id)).rejects.toMatchObject({ code: "skill_review_denied" });
+    expect(await act(owner, "resume", active.id)).toMatchObject({ status: "active", pausedReason: null });
+    await act(owner, "allow", active.id, ["issueCreate"]);
+    await act(reviewer, "activate", active.id);
+    expect(await act(reviewer, "tick")).toMatchObject({ refusals: [{ operation: "*", reason: "schedule_paused" }] });
+    await expect(act(owner, "resume", active.id)).resolves.toMatchObject({ status: "active" });
+    expect((await act(reviewer, "resume", active.id).catch((error) => error)).code).toBe("automation_not_paused");
   });
 }, 30_000);
