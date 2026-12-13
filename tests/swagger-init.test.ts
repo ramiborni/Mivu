@@ -66,7 +66,7 @@ test("proposes Swagger paths and authentication choices before a developer maps 
       }),
       expect.objectContaining({
         operationId: "repoDelete", effect: "write", risk: { level: "high", source: "method" }, eligible: false,
-        reason: "Unsupported or unresolved inputs. Use string or integer path parameters and simple query parameters.",
+        reason: "Unsupported or unresolved inputs. Use string, integer or number path parameters and simple query parameters.",
       }),
     ]);
     const proposalFile = join(project, "proposal.json");
@@ -125,7 +125,7 @@ test("rejects a Swagger bearer mapping to a query token or jointly required head
       eligible: false, authentication: { alternatives: [["HeaderToken", "Basic"]], bearerChoices: [] },
     });
     expect(candidates.find((item: { operationId: string }) => item.operationId === "filteredRead")).toMatchObject({
-      eligible: false, reason: "Unsupported or unresolved inputs. Use string or integer path parameters and simple query parameters.",
+      eligible: false, reason: "Unsupported or unresolved inputs. Use string, integer or number path parameters and simple query parameters.",
     });
     for (const mapping of ["repoGet=QueryToken", "protectedRead=HeaderToken", "filteredRead=HeaderToken"]) {
       const invalid = await init(project, "--openapi", source, "--map-bearer", mapping, "--json");

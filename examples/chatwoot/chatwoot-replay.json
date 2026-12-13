@@ -9,8 +9,8 @@
         "write": {
           "operation": "create-a-new-message-in-a-conversation",
           "args": {
-            "account_id": "1",
-            "conversation_id": "7"
+            "account_id": 1,
+            "conversation_id": 7
           },
           "body": {
             "content": "Your cancellation is confirmed. — Acme Support",
@@ -28,8 +28,8 @@
           "operation": "assign-a-conversation",
           "match": "exact",
           "args": {
-            "account_id": "1",
-            "conversation_id": "8"
+            "account_id": 1,
+            "conversation_id": 8
           },
           "body": {
             "assignee_id": 1
@@ -46,8 +46,8 @@
           "operation": "toggle-status-of-a-conversation",
           "match": "exact",
           "args": {
-            "account_id": "1",
-            "conversation_id": "9"
+            "account_id": 1,
+            "conversation_id": 9
           },
           "body": {
             "status": "resolved"

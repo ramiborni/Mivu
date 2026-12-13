@@ -65,16 +65,21 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
     // Bun bundles Studio on the first request; warm it up before the browser's timing starts.
     await fetch(base).then((r) => r.text());
 
-    const port = 9500 + Math.floor(Math.random() * 400);
-    children.push(Bun.spawn([browser!, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
-      ...(process.platform === "linux" ? ["--no-sandbox"] : []), // Ubuntu 24.04 runners block the user-namespace sandbox
-      `--remote-debugging-port=${port}`, "--user-data-dir=" + profile, "about:blank"], { stdout: "ignore", stderr: "ignore" }));
+    // Port 0 lets the browser pick a free port; it writes it to DevToolsActivePort in the profile.
+    const chrome = Bun.spawn([browser!, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
+      ...(process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : []), // Ubuntu 24.04 runners block the user-namespace sandbox
+      "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdout: "ignore", stderr: "pipe" });
+    children.push(chrome);
+    let stderr = "";
+    (async () => { for await (const c of chrome.stderr as ReadableStream<Uint8Array>) stderr = (stderr + new TextDecoder().decode(c)).slice(-2000); })().catch(() => {});
     let targets: any[] = [];
-    for (let i = 0; i < 100 && !targets.length; i++) {
+    for (let i = 0; i < 300 && !targets.length && chrome.exitCode === null; i++) {
       await Bun.sleep(100);
-      targets = ((await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json()).catch(() => [])) as any[]).filter((t) => t.type === "page");
+      const port = (await Bun.file(join(profile, "DevToolsActivePort")).text().catch(() => "")).split("\n")[0].trim();
+      if (!port) continue;
+      targets = ((await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json()).catch(() => [])) as any[]).filter((t) => t.type === "page");
     }
-    if (!targets.length) throw new Error("the browser did not open a debugging target");
+    if (!targets.length) throw new Error(`the browser did not open a debugging target (exit ${chrome.exitCode}): ${stderr.trim().slice(-600)}`);
     ws = new WebSocket(targets[0].webSocketDebuggerUrl);
     await new Promise((r) => ws.addEventListener("open", r, { once: true }));
     ws.addEventListener("message", (e) => { const m = JSON.parse(String(e.data)); waiting.get(m.id)?.(m); });

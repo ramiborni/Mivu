@@ -609,6 +609,9 @@ svg { flex: none; }
 .method-delete { color: var(--bad); }
 .method-post { color: var(--ok); }
 .method-put, .method-patch { color: var(--warn); }
+.duplicate-warning { display: flex; align-items: flex-start; gap: var(--s2); margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r-1); background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn); font-size: var(--sm); }
+.duplicate-warning .mono { color: var(--text); }
+.duplicate-warning svg { flex: none; margin-top: 2px; }
 .action-meta { margin: 0; }
 .expiry { color: var(--text); font-variant-numeric: tabular-nums; }
 .action-row { align-items: center; }

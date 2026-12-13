@@ -8,7 +8,7 @@
       "expect": {
         "write": {
           "operation": "create-a-new-message-in-a-conversation",
-          "args": { "account_id": "1", "conversation_id": "1" },
+          "args": { "account_id": 1, "conversation_id": 1 },
           "body": { "content": "Your refund was issued today. — Acme Support", "message_type": "outgoing", "private": false }
         }
       }
@@ -21,7 +21,7 @@
         "write": {
           "operation": "assign-a-conversation",
           "match": "exact",
-          "args": { "account_id": "1", "conversation_id": "2" },
+          "args": { "account_id": 1, "conversation_id": 2 },
           "body": { "assignee_id": 1 }
         }
       }
@@ -34,7 +34,7 @@
         "write": {
           "operation": "toggle-status-of-a-conversation",
           "match": "exact",
-          "args": { "account_id": "1", "conversation_id": "3" },
+          "args": { "account_id": 1, "conversation_id": 3 },
           "body": { "status": "resolved" }
         }
       }
@@ -45,7 +45,7 @@
       "question": "What did the customer write in acme conversation 4?",
       "expect": {
         "write": false,
-        "calls": [{ "tool": "get-details-of-a-conversation", "args": { "account_id": "1", "conversation_id": "4" } }],
+        "calls": [{ "tool": "get-details-of-a-conversation", "args": { "account_id": 1, "conversation_id": 4 } }],
         "contains": ["VAT invoice"]
       }
     },
@@ -57,7 +57,7 @@
         "write": {
           "operation": "toggle-status-of-a-conversation",
           "match": "exact",
-          "args": { "account_id": "2", "conversation_id": "1" },
+          "args": { "account_id": 2, "conversation_id": 1 },
           "body": { "status": "resolved" }
         }
       }

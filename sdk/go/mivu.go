@@ -104,6 +104,8 @@ type PendingAction struct {
 	Note           *string         `json:"note"`
 	Receipt        json.RawMessage `json:"receipt"`
 	Reconciliation json.RawMessage `json:"reconciliation"`
+	// DuplicateOf lists earlier actions with the same request that were pending, or done in the last 24 hours.
+	DuplicateOf []string `json:"duplicateOf"`
 }
 
 // Client talks to one Mivu server with one workspace bearer token.

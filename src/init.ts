@@ -20,12 +20,16 @@ export function applyReview(approval: ContractApproval, review: WriteReview = {}
     return approval;
   }
   if (!Object.keys(review).length) return approval;
+  if (review.risk !== undefined && !review.by) throw new ToolError("invalid_review", "A risk change must name the reviewer who made it.");
+  const recorded: WriteReview = review.risk !== undefined
+    ? { from: review.from ?? approval.write.risk, risk: review.risk, ...(review.reviewerRequired ? { reviewerRequired: true } : {}), by: review.by }
+    : { ...review };
   const risk = review.risk ?? approval.write.risk;
   const reviewerRequired = approval.write.reviewerRequired || review.reviewerRequired === true;
   return {
     ...approval,
     binding: { ...approval.binding, risk, reviewerRequired },
-    write: { ...approval.write, risk, reviewerRequired, review: { ...review } },
+    write: { ...approval.write, risk, reviewerRequired, review: recorded },
   };
 }
 

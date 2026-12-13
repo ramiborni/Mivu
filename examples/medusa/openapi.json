@@ -1,0 +1,91 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Medusa Admin API (Mivu demo subset)",
+    "version": "2.23.1",
+    "description": "Five operations copied from the Medusa v2.23.1 admin OpenAPI (https://docs.medusajs.com/api/download/admin) and trimmed for the Mivu demo. The two writes carry x-mivu-risk: high. The refund body lists amount and refund_reason_id as required so a proposal always names both."
+  },
+  "servers": [{ "url": "http://localhost:9000" }],
+  "components": {
+    "securitySchemes": {
+      "jwt_token": { "type": "http", "scheme": "bearer" }
+    },
+    "schemas": {
+      "AdminRefundPayment": {
+        "type": "object",
+        "description": "The refund's details.",
+        "required": ["amount", "refund_reason_id"],
+        "additionalProperties": false,
+        "properties": {
+          "amount": { "type": "number", "description": "The amount to refund." },
+          "refund_reason_id": { "type": "string", "description": "The ID of a refund reason." },
+          "note": { "type": "string", "description": "A note to attach to the refund." }
+        }
+      }
+    }
+  },
+  "security": [{ "jwt_token": [] }],
+  "paths": {
+    "/admin/orders": {
+      "get": {
+        "operationId": "GetOrders",
+        "summary": "List Orders",
+        "description": "Retrieve a page of orders. Use fields to pick the returned fields, for example id,display_id,status,email,total,currency_code,payment_collections.payments.id,payment_collections.payments.amount.",
+        "parameters": [
+          { "name": "fields", "in": "query", "required": false, "description": "Comma-separated fields to return.", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "required": false, "description": "The number of orders to return.", "schema": { "type": "integer" } },
+          { "name": "offset", "in": "query", "required": false, "description": "The number of orders to skip.", "schema": { "type": "integer" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/admin/orders/{id}": {
+      "get": {
+        "operationId": "GetOrdersId",
+        "summary": "Get an Order",
+        "description": "Retrieve an order by its ID.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "The order's ID.", "schema": { "type": "string" } },
+          { "name": "fields", "in": "query", "required": false, "description": "Comma-separated fields to return.", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/admin/refund-reasons": {
+      "get": {
+        "operationId": "GetRefundReasons",
+        "summary": "List Refund Reasons",
+        "description": "Retrieve the store's refund reasons, each with an id, label and code.",
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/admin/orders/{id}/cancel": {
+      "post": {
+        "operationId": "PostOrdersIdCancel",
+        "summary": "Cancel Order",
+        "description": "Cancel an order. The request has no body.",
+        "x-mivu-risk": "high",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "The order's ID.", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/admin/payments/{id}/refund": {
+      "post": {
+        "operationId": "PostPaymentsIdRefund",
+        "summary": "Refund Payment",
+        "description": "Refund an amount of a captured payment, with a refund reason.",
+        "x-mivu-risk": "high",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "The payment's ID.", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminRefundPayment" } } }
+        },
+        "responses": { "200": { "description": "OK" } }
+      }
+    }
+  }
+}

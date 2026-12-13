@@ -146,3 +146,15 @@ test("only a reviewer reconciles an uncertain action, and only uncertain actions
     expect(reconciled.body).toMatchObject({ state: "failed", reconciliation: { outcome: "not_done", by: "lead-a", check: null } });
   });
 }, 30_000);
+
+test("the runtime API flags a duplicate proposal with duplicateOf and the state of each earlier action", async () => {
+  await withActions(async ({ call, propose }) => {
+    const first = await propose("noteCreate");
+    const second = await propose("noteCreate");
+    const shown = await call(actions + "/" + second);
+    expect(shown.body).toMatchObject({ id: second, state: "pending", duplicateOf: [first], duplicates: [{ id: first, state: "pending" }] });
+    expect((await call(actions + "/" + first)).body).toMatchObject({ duplicateOf: [], duplicates: [] });
+    const listed = (await call(actions)).body.find((item: any) => item.id === second);
+    expect(listed.duplicateOf).toEqual([first]);
+  });
+}, 30_000);

@@ -4,9 +4,7 @@ Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, tea
 
 You need [Bun](https://bun.sh) 1.4 or later and a model that supports tool calls (see [Choose a model](#choose-a-model)).
 
-**Measured:** one scripted rehearsal on 2026-12-12, from a fresh clone through step 7 with Claude Code and `claude-sonnet-5-5`, took 4 min 55 s on Windows: about 30 s to start Gitea (including its download), 1 min 36 s for the replay, 2 min for the evaluation, and under 20 s for each other step. Studio's approve and promote took seconds. That is one rehearsal, not a guarantee: download speed and model latency vary.
-
-The write cases added on 2026-12-13 lengthen it. Measured with the same model, not as a full rehearsal: the 7-case replay took 3 min 25 s (was 1 min 36 s), the 7-case evaluation 2 min 53 s (was 2 min), and each write run 12 to 24 s. Step 7 adds three runs, two approvals and one rejection, so expect roughly 3 more minutes than before.
+**Measured:** one rehearsal on 2026-12-13, following this README word for word in PowerShell from a fresh clone through step 8, with Claude Code and `claude-sonnet-5-5`, took about 8 min 10 s of command time on Windows: 30 s to start Gitea (including its download), 3 min 9 s for the replay, 2 min 42 s for the evaluation, 48 s for step 6, about 40 s for the three write runs in step 7, and seconds for each approval. Studio's buttons were exercised through the same `POST /api` actions Studio calls. Reading and typing add a few minutes. That is one rehearsal, not a guarantee: download speed and model latency vary.
 
 ## 1. Start Gitea and register the tools
 
@@ -195,15 +193,15 @@ bun run --silent mivu action approve --root .demo/gitea/project --workspace acme
 
 The commands are the same in PowerShell.
 
-Ask the same question again. The label is there now, so the agent proposes the next write, typically a comment on #1. Approve this one in Studio: in the Studio tab from step 5, connect as alice (paste `$MIVU_ACME_ALICE`, PowerShell `$env:MIVU_ACME_ALICE`, as the **Credential**), open **Pending actions**, select the action, check the method, path, body and risk badge, and press **Approve and send**. The run trace then shows the write as proposed, approved, and its receipt. Check the result through Mivu, with alice's token:
+Ask the same question again. The label is there now, so the agent proposes the next write: a comment on #1, or the label on #2 (the order varies between runs). Approve this one in Studio: in the Studio tab from step 5, connect as alice (paste `$MIVU_ACME_ALICE`, PowerShell `$env:MIVU_ACME_ALICE`, as the **Credential**), open **Pending actions**, select the action, check the method, path, body and risk badge, and press **Approve and send**. The run trace then shows the write as proposed, approved, and its receipt. Check the result through Mivu, with alice's token:
 
 ```sh
 bun run --silent mivu tool call --root .demo/gitea/project issueListIssues --arg owner=acme --arg repo=infra --arg state=open
 ```
 
-Issue #1 now has the `stale` label and alice's comment. Asking twice more covers #2; each run proposes one write and stops.
+Issue #1 now has the `stale` label, and the second write you approved is there too (alice's comment on #1, or the label on #2). Each run proposes one write and stops, so asking twice more covers the rest.
 
-Read each request before you approve it. In one of two recorded live runs, the model proposed a second and third comment on #1 instead of commenting on #2; approving without reading would have posted them ([write-flow record](results/claude-code-sonnet-5-5-write-flow.json)).
+Read each request before you approve it. In one of two recorded live runs, the model proposed a second and third comment on #1 instead of commenting on #2; approving without reading would have posted them ([write-flow record](results/claude-code-sonnet-5-5-write-flow.json)). Mivu now flags such a repeat: `mivu action list` and `show` print a note naming the earlier action with the same request, and Studio shows it on the action. A flagged action is not refused; the decision stays with you.
 
 Now the control: ask to delete a repository.
 

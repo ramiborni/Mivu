@@ -121,8 +121,10 @@ async function runTool(root: string, workspace: string, actor: SkillActor,
       throw new ToolError("workspace_tool_denied", "The requested arguments are outside this workspace.");
     }
     const parameters = new Map<string, string>();
-    for (const [key, value] of Object.entries(selection.args)) {
-      if (typeof value !== "string" || !argumentPattern.test(value)) {
+    for (const [key, given] of Object.entries(selection.args)) {
+      // Integer and number path arguments may arrive as JSON numbers; the tool session validates their type.
+      const value = typeof given === "number" && Number.isFinite(given) ? String(given) : given;
+      if (typeof value !== "string" || !(argumentPattern.test(value) || /^-?\d{1,15}(?:\.\d{1,15})?$/.test(value))) {
         throw new ToolError("invalid_arguments", "Supply supported string path arguments.");
       }
       parameters.set(key, value);

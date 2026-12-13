@@ -94,7 +94,7 @@
           "args": {
             "owner": "acme",
             "repo": "infra",
-            "index": "1"
+            "index": 1
           },
           "body": {
             "labels": [

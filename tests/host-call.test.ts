@@ -266,11 +266,11 @@ test.each(["archiveOrder", "missingOperation"])("rejects approval of %s", async 
   });
 });
 
-test("reports unresolved metadata, missing IDs, and duplicate IDs in the proposal", async () => {
+test("reports unresolved metadata, invalid IDs, and duplicate IDs in the proposal", async () => {
   await withOpenApi(async (project, openapi) => {
     const spec = await Bun.file(openapi).json();
     spec.paths[operationPath].parameters[0].$ref = "#/components/parameters/Missing";
-    delete spec.paths[writePath].post.operationId;
+    spec.paths[writePath].post.operationId = "1-not-an-id";
     await Bun.write(openapi, JSON.stringify(spec));
     const unresolved = await saveProposal(project, openapi);
     const first = JSON.parse((await Bun.file(unresolved).text()).replace(/^\uFEFF/, ""));

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { environmentName, isBindingManifest, isRecord, routePattern, ToolError, type QueryParameter } from "./http-tool";
+import { environmentName, isBindingManifest, isRecord, routePattern, ToolError, type PathTypes, type QueryParameter } from "./http-tool";
 
 export type RiskLevel = "low" | "medium" | "high";
 
@@ -11,6 +11,8 @@ export type Binding = {
   baseUrlEnv: string;
   bearerTokenEnv: string;
   query?: QueryParameter[];
+  /** Integer and number path parameters; the others are strings. */
+  pathTypes?: PathTypes;
   description?: string;
   /** Writes only: the JSON request body schema, absent when the operation takes no body. */
   body?: Record<string, unknown>;
@@ -22,8 +24,11 @@ export type Binding = {
   idempotencyKey?: true;
 };
 
-/** What the reviewer explicitly chose when approving a write. Contract sync carries it forward. */
-export type WriteReview = { risk?: RiskLevel; reviewerRequired?: true };
+/**
+ * What the reviewer explicitly chose when approving a write. Contract sync carries it forward.
+ * A risk change records the level it replaced (`from`) and who made it (`by`).
+ */
+export type WriteReview = { from?: RiskLevel; risk?: RiskLevel; reviewerRequired?: true; by?: string };
 
 /** The risk record of an approved write: the source's suggestion, what was approved, and the reviewer's own choices. */
 export type WriteApproval = {
