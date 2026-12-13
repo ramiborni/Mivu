@@ -1,24 +1,23 @@
 /* Mivu Studio: one dark system for a dense developer tool. */
 :root {
-  --bg: #0b1020;
-  --side: #070b16;
-  --browser: #11182a;
-  --raise: #131b2e;
-  --raise-2: #1c263d;
-  --hover: #23304b;
+  --bg: #0a101c;
+  --side: #070c15;
+  --browser: #101928;
+  --raise: #121d2d;
+  --raise-2: #1b293b;
+  --hover: #213349;
   --line: #232e44;
   --line-2: #34435f;
   --edge: #637696;
   --text: #f6f8ff;
   --text-2: #c2cbe0;
   --text-3: #98a8c4;
-  --accent: #8ebaff;
-  --primary: #2256df;
-  --accent-hover: #2453cf;
-  --accent-ink: #fff;
-  --accent-soft: #428bff20;
-  --workspace-fill: linear-gradient(115deg, #154acb, #173994);
-  --glint: #a6cfff33;
+  --accent: #8bd5ff;
+  --accent-hover: #b8e6ff;
+  --accent-ink: #081828;
+  --accent-soft: #78caff1c;
+  --workspace-fill: linear-gradient(110deg, #1b3e59, #142a42);
+  --glint: #8bd5ff55;
   --ok: #81dfad;
   --bad: #ff9390;
   --warn: #f5c674;
@@ -49,7 +48,7 @@
   --heading: "Franklin Gothic Medium Cond", "Arial Narrow", "Roboto Condensed", var(--sans);
   --headline: 38px;
   --display: 28px;
-  --glow: #216aff19;
+  --glow: #54bfff19;
   --shadow-entry: 0 30px 90px #0006;
   --sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
@@ -94,7 +93,7 @@ code { background: var(--raise-2); border: 1px solid var(--line); border-radius:
 .brand { display: flex; align-items: center; gap: 10px; padding: 6px var(--s2) 14px; font-weight: 600; font-size: var(--lead); letter-spacing: -0.02em; }
 .new-run {
   display: flex; align-items: center; gap: 9px; padding: 9px 10px; margin: var(--s2) 0 var(--s3);
-  color: var(--accent-ink); background: var(--primary); border: 1px solid var(--line); border-radius: var(--r-2); font-weight: 500;
+  color: var(--accent-ink); background: var(--accent); border: 1px solid var(--line); border-radius: var(--r-2); font-weight: 500;
   transition: background 0.15s, border-color 0.15s, transform 0.15s var(--ease);
 }
 .new-run:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--line-2); transform: translateY(-1px); }
@@ -108,7 +107,7 @@ code { background: var(--raise-2); border: 1px solid var(--line); border-radius:
   color: var(--text-2); transition: background 0.12s, color 0.12s;
 }
 .nav-item:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.nav-item.current { background: var(--raise-2); color: var(--text); }
+.nav-item.current { background: var(--accent-soft); color: var(--accent); }
 .nav-item:disabled { opacity: 0.45; }
 .count { margin-left: auto; color: var(--text-3); font-size: var(--xs); font-variant-numeric: tabular-nums; }
 .badge {
@@ -124,7 +123,9 @@ code { background: var(--raise-2); border: 1px solid var(--line); border-radius:
 .workspaces { order: 3; overflow-y: auto; flex-shrink: 0; max-height: 30dvh; display: flex; flex-direction: column; gap: 2px; }
 .workspace { display: flex; align-items: center; border-radius: var(--r-2); border: 1px solid transparent; transition: background 0.12s, border-color 0.12s; }
 .workspace:hover { background: var(--hover); }
-.workspace.selected { background: var(--raise); border-color: var(--line-2); }
+.workspace.selected { background: var(--workspace-fill); border-color: var(--glint); }
+.workspace.selected .avatar { background: var(--accent); color: var(--accent-ink); }
+.workspace.selected .workspace-meta { color: var(--text-2); }
 .workspace-main { flex: 1; display: flex; align-items: center; gap: 10px; padding: 7px var(--s2); text-align: left; min-width: 0; }
 .workspace-text { display: flex; flex-direction: column; min-width: 0; }
 .workspace-name { font-weight: 550; line-height: 1.25; }
@@ -182,7 +183,7 @@ code { background: var(--raise-2); border: 1px solid var(--line); border-radius:
 .button:hover:not(:disabled) { transform: translateY(-1px); }
 .button:active:not(:disabled) { transform: translateY(0) scale(0.98); }
 .button:disabled { opacity: 0.45; }
-.button.primary { background: var(--primary); border-color: var(--primary); color: var(--accent-ink); }
+.button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .button.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .button.ghost { background: var(--raise); }
 .button.ghost:hover:not(:disabled) { background: var(--raise-2); border-color: var(--edge); }
@@ -220,7 +221,7 @@ code { background: var(--raise-2); border: 1px solid var(--line); border-radius:
 .hint { color: var(--text-3); font-size: var(--xs); white-space: nowrap; }
 .send {
   width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none;
-  background: var(--primary); color: var(--accent-ink); transition: transform 0.15s var(--ease), opacity 0.15s, background 0.15s;
+  background: var(--accent); color: var(--accent-ink); transition: transform 0.15s var(--ease), opacity 0.15s, background 0.15s;
 }
 .send:hover:not(:disabled) { transform: translateY(-1px); background: var(--accent-hover); }
 .send:active:not(:disabled) { transform: scale(0.94); }
@@ -428,7 +429,7 @@ button.table-row:hover { background: var(--raise); }
 .table-row.static { cursor: default; }
 
 /* Workspace landing and contextual navigation */
-.mark { background: var(--primary); border-radius: var(--r-1); padding: var(--s1); color: var(--accent-ink); }
+.mark { background: var(--accent); border-radius: var(--r-1); padding: var(--s1); color: var(--accent-ink); }
 .brand, .welcome-brand, .browser-title, .intro h2, .empty h2, .connect h2 {
   font-family: var(--heading);
   font-weight: 500;
@@ -485,13 +486,10 @@ button.table-row:hover { background: var(--raise); }
   .sidebar .nav-item { font-size: var(--sm); gap: var(--s2); padding-inline: var(--s2); }
   .sidebar-foot .mono { display: none; }
   .sidebar .workspace { position: relative; overflow: hidden; }
-  .workspace.selected { background: var(--workspace-fill); border-color: var(--glint); }
-  .workspace.selected .workspace-meta, .workspace.selected .avatar { color: var(--text); }
-  .workspace.selected .avatar { background: var(--glint); }
   .sidebar .reveal { opacity: 1; color: var(--text); }
   .history-list .history-item { min-height: 38px; }
   .history-q { font-size: var(--sm); }
-  .history-item.current { background: var(--raise-2); }
+  .history-item.current { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
   .history .search { background: var(--side); }
   .history .search input { width: 100%; }
   .topbar { height: 48px; padding-inline: var(--s3); }
