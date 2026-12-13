@@ -4,7 +4,7 @@ import { authorizeSkillActor, requireReviewer } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
 import { replaySkill } from "./skill-replay";
 
-export const skillUsage = "Usage: mivu skill <propose|list|show|replay|approve|reject|promote|rollback|active> --root <project> --workspace <workspace>";
+export const skillUsage = "Usage: mivu skill <propose|list|show|replay|approve|reject|promote|rollback|active|health> --root <project> --workspace <workspace>";
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 export async function skillCommand(argv: string[]) {
