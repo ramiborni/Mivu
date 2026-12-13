@@ -1,5 +1,6 @@
 /**
- * Starts a local Gitea with two organizations and connects Mivu to it.
+ * Starts a local Gitea with two organizations and connects Mivu to it, with stale issues in acme/infra to label and
+ * comment on through approved writes.
  *
  *   bun examples/gitea/demo.ts            # download Gitea if needed, seed, and keep it running
  *   bun examples/gitea/demo.ts --check    # seed, verify host authorization through Mivu, then stop
@@ -132,7 +133,7 @@ async function user(name: string) {
   if (!created.success) throw new Error(`Creating Gitea user ${name} failed: ${created.stderr.toString()}`);
   const basic = "Basic " + Buffer.from(name + ":" + password).toString("base64");
   const token = await api("POST", `/users/${name}/tokens`, basic,
-    { name: "mivu-demo", scopes: ["read:repository", "read:organization"] }) as { sha1: string };
+    { name: "mivu-demo", scopes: ["write:repository", "write:issue", "read:organization"] }) as { sha1: string };
   return { name, basic, token: token.sha1 };
 }
 
@@ -171,6 +172,13 @@ try {
   step("Creating private repositories");
   await repo("acme", alice, "billing-api", "Invoicing and payment API", { issues: 2 });
   await repo("acme", alice, "infra", "Terraform and deployment scripts");
+  step("Seeding acme/infra issues: two stale (past their due date), one active");
+  await api("POST", "/repos/acme/infra/labels", alice.basic, { name: "stale", color: "#9e9e9e", description: "No activity; closes soon" });
+  const soon = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  for (const [title, due] of [["Upgrade Terraform to 1.9", "2025-01-15T00:00:00Z"], ["Rotate the staging TLS certificate", "2025-03-01T00:00:00Z"],
+    ["Add a dashboard for deploy times", soon]]) {
+    await api("POST", "/repos/acme/infra/issues", alice.basic, { title, due_date: due });
+  }
   await repo("acme", alice, "legacy-portal", "Old customer portal", { issues: 1, archived: true });
   await repo("globex", bob, "storefront", "Online store frontend", { issues: 1 });
   await repo("globex", bob, "old-site", "Previous marketing site", { archived: true });
@@ -187,13 +195,16 @@ try {
     MIVU_ACME_EVE: "acme-eve-" + randomBytes(8).toString("hex"),
     MIVU_GLOBEX_BOB: "globex-bob-" + randomBytes(8).toString("hex"),
   };
-  const mappings = ["repoGet", "orgListRepos"].flatMap((name) => ["--map-bearer", name + "=AuthorizationHeaderToken"]);
+  const reads = ["repoGet", "orgListRepos", "issueListIssues"];
+  // DELETE stays at its default high risk; the two issue writes are medium.
+  const writes = ["issueAddLabel", "issueCreateComment", "repoDelete"];
+  const mappings = [...reads, ...writes].flatMap((name) => ["--map-bearer", name + "=AuthorizationHeaderToken"]);
   const proposal = await mivu(["init", "--root", project, "--openapi", join(project, "swagger.json"), ...mappings,
     "--base-url-env", "MIVU_GITEA_URL", "--bearer-token-env", "MIVU_GITEA_TOKEN", "--json"], env);
   if (proposal.code !== 0) throw new Error(proposal.stderr);
   await Bun.write(join(project, "proposal.json"), proposal.stdout);
   const applied = await mivu(["init", "--root", project, "--apply", join(project, "proposal.json"),
-    "--allow", "repoGet", "--allow", "orgListRepos"], env);
+    ...[...reads, ...writes].flatMap((name) => ["--allow", name])], env);
   if (applied.code !== 0) throw new Error(applied.stderr);
   console.log(applied.stdout.trim().split("\n").map((line) => "  " + line).join("\n"));
 
@@ -211,7 +222,7 @@ try {
     },
   }, null, 2) + "\n");
   await Bun.write(join(project, ".mivu", "runtime-policy.json"), JSON.stringify({
-    schemaVersion: 1, workspaces: { acme: { tools: ["repoGet", "orgListRepos"] }, globex: { tools: ["repoGet", "orgListRepos"] } },
+    schemaVersion: 1, workspaces: { acme: { tools: [...reads, ...writes] }, globex: { tools: [...reads] } },
   }, null, 2) + "\n");
 
   const evaluation = {

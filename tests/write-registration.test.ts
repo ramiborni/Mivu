@@ -210,3 +210,31 @@ test("contract sync flags a changed body schema and risk, keeping the reviewer's
     expect(manifest.contractSync.approvals.issueCreate.write).toMatchObject({ suggestedRisk: "low", riskSource: "x-mivu-risk", risk: "high" });
   });
 }, 30_000);
+
+test("an integer path parameter, such as an issue number, is offered as a path segment", () => {
+  const document = {
+    swagger: "2.0",
+    securityDefinitions: { Header: { type: "apiKey", in: "header", name: "Authorization" } },
+    security: [{ Header: [] }],
+    paths: {
+      "/issues/{index}/comments": {
+        post: { operationId: "commentCreate", parameters: [
+          { name: "index", in: "path", required: true, type: "integer", format: "int64" },
+          { name: "comment", in: "body", required: true, schema: { type: "object", properties: { body: { type: "string" } } } },
+        ] },
+      },
+      "/issues/{index}": { get: { operationId: "issueGet", parameters: [{ name: "index", in: "path", required: true, type: "integer" }] } },
+      "/odd/{index}": { get: { operationId: "oddGet", parameters: [{ name: "index", in: "path", required: true, type: "number" }] } },
+    },
+  };
+  const ids = ["commentCreate", "issueGet", "oddGet"];
+  const candidates = openApiAdapter.discover(document, new Map(ids.map((id) => [id, "Header"])));
+  const v3 = openapi("3.0.3", { "/issues/{index}": { get: { operationId: "issueGet3",
+    parameters: [{ name: "index", in: "path", required: true, schema: { type: "integer", format: "int64" } }] } } });
+  expect(byId(openApiAdapter.discover(v3, new Map([["issueGet3", "Token"]])), "issueGet3"))
+    .toMatchObject({ eligible: true, inputSchema: { required: ["index"] } });
+  for (const id of ids.slice(0, 2)) {
+    expect(byId(candidates, id)).toMatchObject({ eligible: true, inputSchema: { required: ["index"] } });
+  }
+  expect(byId(candidates, "oddGet")).toMatchObject({ eligible: false });
+});

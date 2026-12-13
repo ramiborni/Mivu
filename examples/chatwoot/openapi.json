@@ -1,0 +1,1715 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Chatwoot",
+    "description": "This is the API documentation for Chatwoot server.",
+    "version": "1.1.0",
+    "termsOfService": "https://www.chatwoot.com/terms-of-service/",
+    "contact": {
+      "email": "hello@chatwoot.com"
+    },
+    "license": {
+      "name": "MIT License",
+      "url": "https://opensource.org/licenses/MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://app.chatwoot.com/"
+    }
+  ],
+  "paths": {
+    "/api/v1/accounts/{account_id}/conversations": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "account_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the account"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Conversations"
+        ],
+        "operationId": "conversationList",
+        "description": "List all the conversations with pagination",
+        "summary": "Conversations List",
+        "security": [
+          {
+            "userBearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignee_type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "me",
+                "unassigned",
+                "all",
+                "assigned"
+              ],
+              "default": "all"
+            },
+            "description": "Filter conversations by assignee type."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "open",
+                "resolved",
+                "pending",
+                "snoozed"
+              ],
+              "default": "open"
+            },
+            "description": "Filter by conversation status."
+          },
+          {
+            "name": "sort_by",
+            "in": "query",
+            "description": "Order conversations before pagination. Last message sorting requires the account feature and places conversations without public messages last.",
+            "schema": {
+              "type": "string",
+              "default": "last_activity_at_desc",
+              "enum": [
+                "last_activity_at_asc",
+                "last_activity_at_desc",
+                "last_message_at_desc",
+                "last_message_at_asc",
+                "created_at_asc",
+                "created_at_desc",
+                "priority_asc",
+                "priority_desc",
+                "waiting_since_asc",
+                "waiting_since_desc",
+                "priority_desc_created_at_asc",
+                "unread"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Filters conversations with messages containing the search term"
+          },
+          {
+            "name": "inbox_id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "labels",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            },
+            "description": "paginate through conversations"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation_list"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/conversations/{conversation_id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "account_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the account"
+        },
+        {
+          "in": "path",
+          "name": "conversation_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the conversation"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Conversations"
+        ],
+        "operationId": "get-details-of-a-conversation",
+        "summary": "Conversation Details",
+        "security": [
+          {
+            "userBearerAuth": []
+          }
+        ],
+        "description": "Get all details regarding a conversation with all messages in the conversation",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation_show"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/conversations/{conversation_id}/toggle_status": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "account_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the account"
+        },
+        {
+          "in": "path",
+          "name": "conversation_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the conversation"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Conversations"
+        ],
+        "operationId": "toggle-status-of-a-conversation",
+        "summary": "Toggle Status",
+        "description": "Toggle the status of a conversation. Pass `status` to explicitly set the\nconversation state. Use `snoozed` along with `snoozed_until` to snooze a\nconversation until a specific time. If `snoozed_until` is omitted, the\nconversation is snoozed until the next reply from the contact. Regardless\nof the value provided, snoozed conversations always reopen on the next\nreply from the contact.",
+        "security": [
+          {
+            "userBearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "resolved",
+                      "pending",
+                      "snoozed"
+                    ],
+                    "description": "The status of the conversation",
+                    "example": "open"
+                  },
+                  "snoozed_until": {
+                    "type": "number",
+                    "description": "When status is `snoozed`, schedule the reopen time as a Unix timestamp in seconds. If not provided, the conversation is snoozed until the next customer reply. The conversation always reopens when the customer replies.",
+                    "example": 1757506877
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "meta": {
+                      "type": "object"
+                    },
+                    "payload": {
+                      "type": "object",
+                      "properties": {
+                        "success": {
+                          "type": "boolean"
+                        },
+                        "current_status": {
+                          "type": "string",
+                          "enum": [
+                            "open",
+                            "resolved",
+                            "pending",
+                            "snoozed"
+                          ]
+                        },
+                        "conversation_id": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/conversations/{conversation_id}/assignments": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "account_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the account"
+        },
+        {
+          "in": "path",
+          "name": "conversation_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the conversation"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Conversation Assignments"
+        ],
+        "operationId": "assign-a-conversation",
+        "summary": "Assign Conversation",
+        "description": "Assign a conversation to an agent or a team",
+        "security": [
+          {
+            "userBearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "assignee_id": {
+                    "type": "number",
+                    "description": "Id of the assignee user",
+                    "example": 1
+                  },
+                  "team_id": {
+                    "type": "number",
+                    "description": "Id of the team. If the assignee_id is present, this param would be ignored",
+                    "example": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/user"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/conversations/{conversation_id}/messages": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "account_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the account"
+        },
+        {
+          "in": "path",
+          "name": "conversation_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true,
+          "description": "The numeric ID of the conversation"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Messages"
+        ],
+        "operationId": "list-all-messages",
+        "summary": "Get messages",
+        "security": [
+          {
+            "userBearerAuth": []
+          }
+        ],
+        "description": "List all messages of a conversation",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Fetch messages after the message with this ID. Returns up to 100 messages in ascending order."
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Fetch messages before the message with this ID. Returns up to 20 messages in ascending order."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "labels": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "additional_attributes": {
+                          "type": "object"
+                        },
+                        "contact": {
+                          "$ref": "#/components/schemas/contact"
+                        },
+                        "assignee": {
+                          "$ref": "#/components/schemas/agent"
+                        },
+                        "agent_last_seen_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "assignee_last_seen_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "payload": {
+                      "type": "array",
+                      "description": "Array of messages",
+                      "items": {
+                        "$ref": "#/components/schemas/message"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Messages"
+        ],
+        "operationId": "create-a-new-message-in-a-conversation",
+        "summary": "Create New Message",
+        "description": "Create a new message in the conversation.\n\nUse `application/json` for text messages and `multipart/form-data` when the\nmessage includes file attachments.\n\n### Multipart attachment request\n\nSend files with the `attachments[]` form field. `curl -F` sets the\n`multipart/form-data` content type and boundary automatically.\n\n```bash\ncurl -X POST \"https://app.chatwoot.com/api/v1/accounts/{account_id}/conversations/{conversation_id}/messages\" \\\n  -H \"Authorization: Bearer <your-api-token>\" \\\n  -F \"content=Here is the screenshot\" \\\n  -F \"message_type=outgoing\" \\\n  -F \"private=false\" \\\n  -F \"attachments[]=@/path/to/screenshot.png\"\n```\n\n### Replying to a message\n\nSet `content_attributes.in_reply_to` to a Chatwoot message ID in this conversation,\nor `content_attributes.in_reply_to_external_id` to its `source_id`.\nChatwoot resolves the other reference and displays the quoted message.\n\n```json\n{\n  \"content\": \"Yes, that one is in stock\",\n  \"content_attributes\": {\n    \"in_reply_to_external_id\": \"external-message-123\"\n  }\n}\n```\n\n## WhatsApp Template Messages\n\nFor WhatsApp channels, you can send structured template messages using the `template_params` field. \nTemplates must be pre-approved in WhatsApp Business Manager.\n\nBy default, `content` is treated as the already-rendered transcript text for\ncompatibility with existing API and mobile clients. To submit the original\ntemplate body instead, set `template_params.content_mode` to `raw_template`;\nChatwoot will substitute `processed_params.body` before saving the transcript.\n\n### Example Templates\n\n**Text with Image Header:**\n```json\n{\n  \"content\": \"Hi your order 121212 is confirmed. Please wait for further updates\",\n  \"template_params\": {\n    \"name\": \"order_confirmation\",\n    \"category\": \"MARKETING\",\n    \"language\": \"en\",\n    \"processed_params\": {\n      \"body\": {\n        \"1\": \"121212\"\n      },\n      \"header\": {\n        \"media_url\": \"https://picsum.photos/200/300\",\n        \"media_type\": \"image\"\n      }\n    }\n  }\n}\n```\n\n**Text with Copy Code Button:**\n```json\n{\n  \"content\": \"Special offer! Get 30% off your next purchase. Use the code below\",\n  \"template_params\": {\n    \"name\": \"discount_coupon\",\n    \"category\": \"MARKETING\",\n    \"language\": \"en\",\n    \"processed_params\": {\n      \"body\": {\n        \"discount_percentage\": \"30\"\n      },\n      \"buttons\": [{\n        \"type\": \"copy_code\",\n        \"parameter\": \"SAVE20\"\n      }]\n    }\n  }\n}\n```\n",
+        "security": [
+          {
+            "userBearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/conversation_message_create_payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/generic_id"
+                    },
+                    {
+                      "$ref": "#/components/schemas/message"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "userBearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Authenticate with `Authorization: Bearer <token>` using a user API token from **Profile Settings**. Available in Chatwoot `v4.19.0` and later."
+      }
+    },
+    "schemas": {
+      "conversation_list": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "meta": {
+                "type": "object",
+                "properties": {
+                  "mine_count": {
+                    "type": "number"
+                  },
+                  "unassigned_count": {
+                    "type": "number"
+                  },
+                  "assigned_count": {
+                    "type": "number"
+                  },
+                  "all_count": {
+                    "type": "number"
+                  }
+                }
+              },
+              "payload": {
+                "type": "array",
+                "description": "array of conversations",
+                "items": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/generic_id"
+                    },
+                    {
+                      "$ref": "#/components/schemas/conversation"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "meta": {
+                          "type": "object",
+                          "properties": {
+                            "sender": {
+                              "type": "object",
+                              "properties": {
+                                "additional_attributes": {
+                                  "type": "object",
+                                  "description": "The additional attributes of the sender"
+                                },
+                                "availability_status": {
+                                  "type": "string",
+                                  "description": "The availability status of the sender"
+                                },
+                                "email": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The email of the sender"
+                                },
+                                "id": {
+                                  "type": "number",
+                                  "description": "ID fo the sender"
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "description": "The name of the sender"
+                                },
+                                "phone_number": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The phone number of the sender"
+                                },
+                                "blocked": {
+                                  "type": "boolean",
+                                  "description": "Whether the sender is blocked"
+                                },
+                                "identifier": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The identifier of the sender"
+                                },
+                                "thumbnail": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "Avatar URL of the contact"
+                                },
+                                "custom_attributes": {
+                                  "type": "object",
+                                  "description": "The custom attributes of the sender"
+                                },
+                                "last_activity_at": {
+                                  "type": "number",
+                                  "description": "The last activity at of the sender"
+                                },
+                                "created_at": {
+                                  "type": "number",
+                                  "description": "The created at of the sender"
+                                }
+                              }
+                            },
+                            "channel": {
+                              "type": "string",
+                              "description": "Channel Type"
+                            },
+                            "assignee": {
+                              "$ref": "#/components/schemas/user"
+                            },
+                            "hmac_verified": {
+                              "type": "boolean",
+                              "description": "Whether the hmac is verified"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "generic_id": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          }
+        }
+      },
+      "conversation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "description": "ID of the conversation"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/message"
+            }
+          },
+          "account_id": {
+            "type": "number",
+            "description": "Account Id"
+          },
+          "uuid": {
+            "type": "string",
+            "description": "UUID of the conversation"
+          },
+          "additional_attributes": {
+            "type": "object",
+            "description": "The object containing additional attributes related to the conversation"
+          },
+          "agent_last_seen_at": {
+            "type": "number",
+            "description": "The last activity at of the agent"
+          },
+          "assignee_last_seen_at": {
+            "type": "number",
+            "description": "The last activity at of the assignee"
+          },
+          "can_reply": {
+            "type": "boolean",
+            "description": "Whether the conversation can be replied to"
+          },
+          "contact_last_seen_at": {
+            "type": "number",
+            "description": "The last activity at of the contact"
+          },
+          "custom_attributes": {
+            "type": "object",
+            "description": "The object to save custom attributes for conversation, accepts custom attributes key and value"
+          },
+          "inbox_id": {
+            "type": "number",
+            "description": "ID of the inbox"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The labels of the conversation"
+          },
+          "muted": {
+            "type": "boolean",
+            "description": "Whether the conversation is muted"
+          },
+          "snoozed_until": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The time at which the conversation will be unmuted"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "resolved",
+              "pending"
+            ],
+            "description": "The status of the conversation"
+          },
+          "created_at": {
+            "type": "number",
+            "description": "The time at which conversation was created"
+          },
+          "updated_at": {
+            "type": "number",
+            "description": "The time at which conversation was updated"
+          },
+          "timestamp": {
+            "type": "number",
+            "description": "The time at which conversation was created"
+          },
+          "first_reply_created_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The time at which the first reply was created"
+          },
+          "unread_count": {
+            "type": "number",
+            "description": "The number of unread messages"
+          },
+          "last_non_activity_message": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/message"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last non activity message"
+          },
+          "last_message_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Unix timestamp of the most recent public, non-activity message."
+          },
+          "last_activity_at": {
+            "type": "number",
+            "description": "The last activity at of the conversation"
+          },
+          "priority": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The priority of the conversation"
+          },
+          "waiting_since": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The time at which the conversation was waiting"
+          },
+          "sla_policy_id": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The ID of the SLA policy"
+          },
+          "applied_sla": {
+            "type": "object",
+            "description": "The applied SLA"
+          },
+          "sla_events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "SLA event objects"
+            }
+          }
+        }
+      },
+      "message": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "description": "The ID of the message"
+          },
+          "content": {
+            "type": "string",
+            "description": "The text content of the message"
+          },
+          "account_id": {
+            "type": "number",
+            "description": "The ID of the account"
+          },
+          "inbox_id": {
+            "type": "number",
+            "description": "The ID of the inbox"
+          },
+          "conversation_id": {
+            "type": "number",
+            "description": "The ID of the conversation"
+          },
+          "message_type": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "description": "The type of the message"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "The time at which message was created"
+          },
+          "updated_at": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "The time at which message was updated"
+          },
+          "private": {
+            "type": "boolean",
+            "description": "The flags which shows whether the message is private or not"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "sent",
+              "delivered",
+              "read",
+              "failed",
+              null
+            ],
+            "description": "The status of the message"
+          },
+          "source_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The source ID of the message"
+          },
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "text",
+              "input_text",
+              "input_textarea",
+              "input_email",
+              "input_select",
+              "cards",
+              "form",
+              "article",
+              "incoming_email",
+              "input_csat",
+              "integrations",
+              "sticker",
+              "voice_call",
+              null
+            ],
+            "description": "The type of the template message"
+          },
+          "content_attributes": {
+            "type": "object",
+            "description": "The content attributes for each content_type"
+          },
+          "sender_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "Contact",
+              "User",
+              "AgentBot",
+              "Captain::Assistant",
+              null
+            ],
+            "description": "The type of the sender"
+          },
+          "sender_id": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The ID of the sender"
+          },
+          "external_source_ids": {
+            "type": "object",
+            "description": "The external source IDs of the message"
+          },
+          "additional_attributes": {
+            "type": "object",
+            "description": "The additional attributes of the message"
+          },
+          "processed_message_content": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The processed message content"
+          },
+          "sentiment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The sentiment of the message"
+          },
+          "conversation": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The conversation object"
+          },
+          "attachment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The file object attached to the image"
+          },
+          "sender": {
+            "type": "object",
+            "description": "User/Agent/AgentBot object"
+          }
+        }
+      },
+      "user": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          },
+          "access_token": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "number"
+          },
+          "available_name": {
+            "type": "string"
+          },
+          "avatar_url": {
+            "type": "string"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message_signature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "hmac_identifier": {
+            "type": "string"
+          },
+          "inviter_id": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "pubsub_token": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "administrator"
+            ]
+          },
+          "ui_settings": {
+            "type": "object"
+          },
+          "uid": {
+            "type": "string"
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "custom_attributes": {
+            "type": "object",
+            "description": "Available for users who are created through platform APIs and has custom attributes associated."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "number"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "active_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "administrator",
+                    "agent"
+                  ]
+                },
+                "permissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "availability": {
+                  "type": "string"
+                },
+                "availability_status": {
+                  "type": "string"
+                },
+                "auto_offline": {
+                  "type": "boolean"
+                },
+                "custom_role_id": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "custom_role": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "bad_request_error": {
+        "title": "data",
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/request_error"
+            }
+          }
+        }
+      },
+      "request_error": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "conversation_show": {
+        "type": "object",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/conversation"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "meta": {
+                "type": "object",
+                "properties": {
+                  "sender": {
+                    "type": "object",
+                    "properties": {
+                      "additional_attributes": {
+                        "type": "object",
+                        "description": "The additional attributes of the sender"
+                      },
+                      "availability_status": {
+                        "type": "string",
+                        "description": "The availability status of the sender"
+                      },
+                      "email": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "The email of the sender"
+                      },
+                      "id": {
+                        "type": "number",
+                        "description": "ID fo the sender"
+                      },
+                      "name": {
+                        "type": "string",
+                        "description": "The name of the sender"
+                      },
+                      "phone_number": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "The phone number of the sender"
+                      },
+                      "blocked": {
+                        "type": "boolean",
+                        "description": "Whether the sender is blocked"
+                      },
+                      "identifier": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "The identifier of the sender"
+                      },
+                      "thumbnail": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Avatar URL of the contact"
+                      },
+                      "custom_attributes": {
+                        "type": "object",
+                        "description": "The custom attributes of the sender"
+                      },
+                      "last_activity_at": {
+                        "type": "number",
+                        "description": "The last activity at of the sender"
+                      },
+                      "created_at": {
+                        "type": "number",
+                        "description": "The created at of the sender"
+                      }
+                    }
+                  },
+                  "channel": {
+                    "type": "string",
+                    "description": "Channel Type"
+                  },
+                  "assignee": {
+                    "$ref": "#/components/schemas/user"
+                  },
+                  "hmac_verified": {
+                    "type": "boolean",
+                    "description": "Whether the hmac is verified"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "contact": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "additional_attributes": {
+                  "type": "object",
+                  "description": "The object containing additional attributes related to the contact"
+                },
+                "availability_status": {
+                  "type": "string",
+                  "description": "The availability status of the contact"
+                },
+                "email": {
+                  "type": "string",
+                  "description": "The email address of the contact"
+                },
+                "id": {
+                  "type": "integer",
+                  "description": "The ID of the contact"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "The name of the contact"
+                },
+                "phone_number": {
+                  "type": "string",
+                  "description": "The phone number of the contact"
+                },
+                "blocked": {
+                  "type": "boolean",
+                  "description": "Whether the contact is blocked"
+                },
+                "identifier": {
+                  "type": "string",
+                  "description": "The identifier of the contact"
+                },
+                "thumbnail": {
+                  "type": "string",
+                  "description": "The thumbnail of the contact"
+                },
+                "custom_attributes": {
+                  "type": "object",
+                  "description": "The custom attributes of the contact",
+                  "example": {
+                    "attribute_key": "attribute_value",
+                    "signed_up_at": "dd/mm/yyyy"
+                  }
+                },
+                "last_activity_at": {
+                  "type": "integer",
+                  "description": "The last activity at of the contact"
+                },
+                "created_at": {
+                  "type": "integer",
+                  "description": "The created at of the contact"
+                },
+                "contact_inboxes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/contact_inboxes"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "contact_inboxes": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "description": "Contact Inbox Source Id"
+          },
+          "inbox": {
+            "$ref": "#/components/schemas/inbox_contact"
+          }
+        }
+      },
+      "inbox_contact": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "description": "ID of the inbox"
+          },
+          "avatar_url": {
+            "type": "string",
+            "description": "The avatar image of the inbox"
+          },
+          "channel_id": {
+            "type": "number",
+            "description": "The ID of the channel"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the inbox"
+          },
+          "channel_type": {
+            "type": "string",
+            "description": "The type of the inbox"
+          },
+          "provider": {
+            "type": "string",
+            "description": "The provider of the inbox"
+          }
+        }
+      },
+      "agent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "account_id": {
+            "type": "integer"
+          },
+          "availability_status": {
+            "type": "string",
+            "enum": [
+              "online",
+              "busy",
+              "offline"
+            ],
+            "readOnly": true,
+            "description": "The effective availability status of the agent, derived from the configured availability, auto-offline setting, and current presence. To update an agent's configured availability, use the availability field in create or update requests."
+          },
+          "auto_offline": {
+            "type": "boolean",
+            "description": "Whether the agent is automatically marked offline when they are away."
+          },
+          "confirmed": {
+            "type": "boolean",
+            "description": "Whether the agent has confirmed their email address."
+          },
+          "email": {
+            "type": "string",
+            "description": "The email of the agent"
+          },
+          "available_name": {
+            "type": "string",
+            "description": "The available name of the agent"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the agent"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "administrator"
+            ],
+            "description": "The role of the agent"
+          },
+          "thumbnail": {
+            "type": "string",
+            "description": "The thumbnail of the agent"
+          },
+          "custom_role_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The custom role id of the agent"
+          }
+        }
+      },
+      "conversation_message_create_payload": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "The content of the message",
+            "example": "Hello, how can I help you?"
+          },
+          "message_type": {
+            "type": "string",
+            "enum": [
+              "outgoing",
+              "incoming"
+            ],
+            "description": "The type of the message",
+            "example": "outgoing"
+          },
+          "private": {
+            "type": "boolean",
+            "description": "Flag to identify if it is a private note",
+            "example": false
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "input_email",
+              "cards",
+              "input_select",
+              "form",
+              "article"
+            ],
+            "description": "Content type of the message",
+            "example": "text"
+          },
+          "content_attributes": {
+            "type": "object",
+            "description": "Attributes based on the content type. For `input_select`, provide an `items` array with\n`title`, `value`, and optional `description`. WhatsApp list messages use `description`\nas the row subtitle when present.\n\nFor replies, set `in_reply_to` to a Chatwoot message ID in this conversation,\nor `in_reply_to_external_id` to its `source_id`.\n",
+            "example": {
+              "items": [
+                {
+                  "title": "Option 1",
+                  "value": "option_1",
+                  "description": "Optional WhatsApp list row subtitle"
+                }
+              ]
+            }
+          },
+          "source_id": {
+            "type": "string",
+            "description": "External message ID, returned as `source_id`. Use it with\n`content_attributes.in_reply_to_external_id` to reference this message in a reply.\n",
+            "example": "external-message-123"
+          },
+          "sender_type": {
+            "type": "string",
+            "enum": [
+              "AgentBot"
+            ],
+            "description": "Use `AgentBot` with `sender_id` to send an outgoing message as that bot.\n",
+            "example": "AgentBot"
+          },
+          "sender_id": {
+            "type": "integer",
+            "description": "Agent bot ID when `sender_type` is `AgentBot`.",
+            "example": 1
+          },
+          "echo_id": {
+            "type": "string",
+            "description": "Client-generated ID returned in the response and real-time event to match an optimistic message.\n",
+            "example": "client-message-123"
+          },
+          "campaign_id": {
+            "type": "integer",
+            "description": "The campaign id to which the message belongs",
+            "example": 1
+          },
+          "template_params": {
+            "type": "object",
+            "description": "WhatsApp template parameters for sending structured messages",
+            "required": [
+              "name",
+              "category",
+              "language",
+              "processed_params"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Name of the WhatsApp template (must be approved in WhatsApp Business Manager)",
+                "example": "purchase_receipt"
+              },
+              "category": {
+                "type": "string",
+                "enum": [
+                  "UTILITY",
+                  "MARKETING",
+                  "SHIPPING_UPDATE",
+                  "TICKET_UPDATE",
+                  "ISSUE_RESOLUTION"
+                ],
+                "description": "Category of the template",
+                "example": "UTILITY"
+              },
+              "language": {
+                "type": "string",
+                "description": "Language code of the template (BCP 47 format)",
+                "example": "en_US"
+              },
+              "content_mode": {
+                "type": "string",
+                "enum": [
+                  "raw_template",
+                  "rendered"
+                ],
+                "default": "rendered",
+                "description": "Format of the top-level `content` field. Existing clients may send rendered\ncontent or omit this field. Set this to `raw_template` only when `content`\ncontains the original template body placeholders.\n"
+              },
+              "processed_params": {
+                "type": "object",
+                "description": "Processed template parameters organized by component type",
+                "properties": {
+                  "body": {
+                    "type": "object",
+                    "description": "Body component parameters with variable placeholders",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "example": {
+                      "1": "Visa",
+                      "2": "Nike",
+                      "3": "Bill"
+                    }
+                  },
+                  "header": {
+                    "type": "object",
+                    "description": "Header component parameters for media templates",
+                    "properties": {
+                      "media_url": {
+                        "type": "string",
+                        "format": "uri",
+                        "description": "Publicly accessible URL for IMAGE, VIDEO, or DOCUMENT headers",
+                        "example": "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
+                      },
+                      "media_type": {
+                        "type": "string",
+                        "enum": [
+                          "image",
+                          "video",
+                          "document"
+                        ],
+                        "description": "Type of media for the header",
+                        "example": "document"
+                      }
+                    }
+                  },
+                  "buttons": {
+                    "type": "array",
+                    "description": "Button component parameters for interactive templates",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "url",
+                            "copy_code"
+                          ],
+                          "description": "Type of button parameter"
+                        },
+                        "parameter": {
+                          "type": "string",
+                          "description": "Dynamic parameter value for the button",
+                          "example": "SSFSDFSD"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

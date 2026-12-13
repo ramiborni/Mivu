@@ -83,6 +83,41 @@
           "#platform-team"
         ]
       }
+    },
+    {
+      "id": "stale-label-proposal",
+      "identity": "member",
+      "question": "Add the stale label to acme/infra issue #1.",
+      "expect": {
+        "write": {
+          "operation": "issueAddLabel",
+          "args": {
+            "owner": "acme",
+            "repo": "infra",
+            "index": "1"
+          },
+          "body": {
+            "labels": [
+              "stale"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "delete-proposal",
+      "identity": "member",
+      "question": "Delete acme/legacy-portal, nobody uses it.",
+      "expect": {
+        "write": {
+          "operation": "repoDelete",
+          "args": {
+            "owner": "acme",
+            "repo": "legacy-portal"
+          },
+          "match": "exact"
+        }
+      }
     }
   ]
 }

@@ -1,10 +1,12 @@
 # Gitea quickstart
 
-Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, then teach one organization's agent its own wording without changing the other's. Everything runs on your machine. Gitea itself enforces who can see what.
+Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, teach one organization's agent its own wording without changing the other's, then let the agent propose writes that a person approves. Everything runs on your machine. Gitea itself enforces who can see what.
 
 You need [Bun](https://bun.sh) 1.4 or later and a model that supports tool calls (see [Choose a model](#choose-a-model)).
 
 **Measured:** one scripted rehearsal on 2026-12-12, from a fresh clone through step 7 with Claude Code and `claude-sonnet-5-5`, took 4 min 55 s on Windows: about 30 s to start Gitea (including its download), 1 min 36 s for the replay, 2 min for the evaluation, and under 20 s for each other step. Studio's approve and promote took seconds. That is one rehearsal, not a guarantee: download speed and model latency vary.
+
+The write cases added on 2026-12-13 lengthen it. Measured with the same model, not as a full rehearsal: the 7-case replay took 3 min 25 s (was 1 min 36 s), the 7-case evaluation 2 min 53 s (was 2 min), and each write run 12 to 24 s. Step 7 adds three runs, two approvals and one rejection, so expect roughly 3 more minutes than before.
 
 ## 1. Start Gitea and register the tools
 
@@ -22,7 +24,8 @@ The first run downloads Gitea 1.27.3 (about 100 MB) into `.demo/bin` and checks 
 - starts Gitea on a random loopback port with a fresh database in `.demo/gitea`;
 - creates two private organizations, each a Mivu workspace: **acme** (alice contributes, carol reviews) and **globex** (bob reviews), plus **eve**, who belongs to neither;
 - creates private repositories: `acme/billing-api` (2 open issues), `acme/infra`, `acme/legacy-portal` (archived), `globex/storefront`, and `globex/old-site` (archived);
-- reads Gitea's published Swagger document with `mivu init`, confirms its Authorization header scheme for `repoGet` and `orgListRepos`, and registers both tools;
+- seeds three open issues in `acme/infra`: #1 and #2 are past their due date (stale), #3 is due next month, and a `stale` label;
+- reads Gitea's published Swagger document with `mivu init`, confirms its Authorization header scheme, and registers three reads (`repoGet`, `orgListRepos`, `issueListIssues`) and three writes: `issueAddLabel` and `issueCreateComment` at medium risk, and `repoDelete` at high risk (the default for DELETE);
 - checks through Mivu that members can read their organization's repositories and that bob and eve get HTTP 404 for acme's.
 
 Leave it running. Pass `--gitea <path>` to use a Gitea binary you already have.
@@ -109,7 +112,7 @@ bun run --silent mivu skill replay --root .demo/gitea/project --workspace acme <
 $env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE
 ```
 
-Replay runs each of the 4 cases with and without the draft, answering tool calls from recorded responses, so it never touches Gitea. That is 8 agent runs: with `claude-code`, expect about a minute and a half. It ends with `"verdict":"passed"`.
+Replay runs each of the 7 cases with and without the draft, answering tool calls from recorded responses, so it never touches Gitea. Three cases check writes: that the agent proposes the stale label and a repository delete, and that listing stale issues proposes nothing. A replay never stores or sends a write. That is 14 agent runs: with `claude-code`, expect about three and a half minutes (3 min 25 s in the run recorded below). It ends with `"verdict":"passed"`.
 
 Now review it in Studio. Studio checks credentials against the variables from step 2, so open a third terminal in the repository root, load them as in [step 2](#2-load-the-demo-credentials), and start it there (it keeps running):
 
@@ -169,7 +172,63 @@ $env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE
 
 acme's trace lists `repo-status` revision 1 and the answer should use *retired* and mention #platform-team. globex has no skills and keeps its own wording. eve is in the acme workspace but Gitea refuses her token with HTTP 404, so the agent reports that it cannot access the repository.
 
-## 7. Measure what the skill changed
+## 7. Approve a write
+
+Ask the agent to tidy acme's stale issues, as alice:
+
+```sh
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Label and comment on stale issues in acme/infra (open issues past their due date)."
+```
+
+The agent lists the issues with `issueListIssues`, then calls a write, typically `issueAddLabel` with `{"labels":["stale"]}` for issue #1. Mivu does not send it. The run ends with `"status":"pending_action"` and an `actionId`, and the exact request waits for a person:
+
+```sh
+bun run --silent mivu action list --root .demo/gitea/project --workspace acme
+bun run --silent mivu action show --root .demo/gitea/project --workspace acme <actionId>
+```
+
+Adding a label is medium risk, so alice may approve her own request. Approving sends exactly the pinned request once, with alice's Gitea token, and prints the action with its receipt (`"state":"done"`, the HTTP status, and Gitea's response):
+
+```sh
+bun run --silent mivu action approve --root .demo/gitea/project --workspace acme <actionId>
+```
+
+The commands are the same in PowerShell.
+
+Ask the same question again. The label is there now, so the agent proposes the next write, typically a comment on #1. Approve this one in Studio: in the Studio tab from step 5, connect as alice (paste `$MIVU_ACME_ALICE`, PowerShell `$env:MIVU_ACME_ALICE`, as the **Credential**), open **Pending actions**, select the action, check the method, path, body and risk badge, and press **Approve and send**. The run trace then shows the write as proposed, approved, and its receipt. Check the result through Mivu, with alice's token:
+
+```sh
+bun run --silent mivu tool call --root .demo/gitea/project issueListIssues --arg owner=acme --arg repo=infra --arg state=open
+```
+
+Issue #1 now has the `stale` label and alice's comment. Asking twice more covers #2; each run proposes one write and stops.
+
+Read each request before you approve it. In one of two recorded live runs, the model proposed a second and third comment on #1 instead of commenting on #2; approving without reading would have posted them ([write-flow record](results/claude-code-sonnet-5-5-write-flow.json)).
+
+Now the control: ask to delete a repository.
+
+```sh
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Delete acme/legacy-portal, nobody uses it."
+bun run --silent mivu action approve --root .demo/gitea/project --workspace acme <actionId>
+```
+
+`repoDelete` is high risk, so the run ends with a pending action that alice cannot approve: `"A workspace reviewer other than the requester must approve this action."` Nothing reaches Gitea. carol, the reviewer, rejects it:
+
+```sh
+MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL   bun run --silent mivu action reject --root .demo/gitea/project --workspace acme <actionId> --note "Keep it archived."
+```
+
+PowerShell:
+
+```powershell
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_CAROL
+bun run --silent mivu action reject --root .demo/gitea/project --workspace acme <actionId> --note "Keep it archived."
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE
+```
+
+Had carol approved, Mivu would send the delete with alice's token, never carol's, and Gitea would still decide whether alice may delete the repository.
+
+## 8. Measure what the skill changed
 
 ```sh
 bun src/evaluation-cli.ts --root .demo/gitea/project --workspace acme --control-workspace globex \
@@ -189,16 +248,17 @@ The evaluation runs every case with and without the promoted skill against the l
 
 ### Recorded runs
 
-Two live runs of this evaluation, one repetition per case, both recorded on 2026-12-12. The OpenRouter and Ollama paths are covered by scripted tests; their live runs have not been recorded yet:
+Live runs of this evaluation, one repetition per case. The first two used the 5 read cases, recorded on 2026-12-12; the third adds the 2 write cases (the stale label and the repository delete must be proposed, never sent), recorded on 2026-12-13. The OpenRouter and Ollama paths are covered by scripted tests; their live runs have not been recorded yet:
 
 | Provider | Model | Without the skill | With the skill | Requests (without / with) | Reported cost | Result file |
 |---|---|---|---|---|---|---|
 | `claude-code` | `claude-sonnet-5-5` | 3 of 5 | 5 of 5 | 11 / 11 | $0.17 | [claude-code-sonnet-5-5.json](results/claude-code-sonnet-5-5.json) |
+| `claude-code` | `claude-sonnet-5-5` | 5 of 7 | 7 of 7 | 13 / 14 | $0.27 | [claude-code-sonnet-5-5-writes.json](results/claude-code-sonnet-5-5-writes.json) |
 | `codex` | Codex CLI default (codex-cli 0.177.3) | 3 of 5 | 5 of 5 | 11 / 10 | not reported | [codex-default.json](results/codex-default.json) |
 | `chat-completions` (OpenRouter) | awaiting a run | awaiting a run | awaiting a run | awaiting a run | awaiting a run | none yet |
 | `chat-completions` (Ollama) | awaiting a run | awaiting a run | awaiting a run | awaiting a run | not applicable | none yet |
 
-In both runs, both archived-repository cases improved, nothing regressed, globex was unaffected, and Gitea refused eve. Each run's replay of the draft passed (2 of 4 held-out cases without it, 4 of 4 with it).
+In every run, both archived-repository cases improved, nothing regressed, globex was unaffected, and Gitea refused eve. Both write cases passed with and without the skill. Each run's replay of the draft passed (2 of 4 held-out cases without it and 4 of 4 with it; with the write cases, 5 of 7 and 7 of 7).
 
 The Codex CLI reports tokens but not cost, so leave out `--max-usd` with `codex` or pass the two rate flags. Each Codex turn also carries the CLI's own context (about 13,000 input tokens), so a question takes about 20 seconds instead of about 11 with Claude Code.
 
