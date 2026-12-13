@@ -79,7 +79,11 @@ export function since(value: string | number | undefined) {
 export function duration(start?: string, end?: string) {
   if (!start || !end) return "";
   const ms = new Date(end).getTime() - new Date(start).getTime();
-  return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
+  return formatMs(ms);
+}
+
+export function formatMs(ms: number) {
+  return ms < 100 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
 }
 
 /** Renders model text: paragraphs, "- " lists, **bold** and `code`. Never injects HTML. */

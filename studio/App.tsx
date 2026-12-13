@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from "react";
 import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type PendingAction, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
 import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
-import { ago, since, duration, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
+import { ago, since, duration, formatMs, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
 type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" }
   | { kind: "actions" } | { kind: "action"; id: string };
@@ -46,18 +46,18 @@ export function App() {
 
   useEffect(() => { sessionStorage.setItem(storageKey, JSON.stringify(connections)); }, [connections]);
 
-  const current = useRef(active);
-  useEffect(() => { current.current = active; setPending(null); setLoadError(null); }, [active]);
+  const selectedConnection = useRef(active);
+  useEffect(() => { selectedConnection.current = active; setPending(null); setLoadError(null); }, [active]);
 
   const refresh = useCallback(async () => {
     if (!active) return;
     try {
       const next = await studio.overview(active);
-      if (current.current !== active) return;
+      if (selectedConnection.current !== active) return;
       setOverview(next);
       setLoadError(null);
     } catch (error) {
-      if (current.current !== active) return;
+      if (selectedConnection.current !== active) return;
       setLoadError(error instanceof StudioError ? error.message : "Studio could not load this workspace.");
     }
   }, [active]);
@@ -88,14 +88,14 @@ export function App() {
     setView({ kind: "new" });
     try {
       const trace = await studio.run(active, question, (step) =>
-        current.current === active && setPending((current) => current && { ...current, steps: [...current.steps, step] }));
-      if (current.current !== active) return;
+        selectedConnection.current === active && setPending((current) => current && { ...current, steps: [...current.steps, step] }));
+      if (selectedConnection.current !== active) return;
       await refresh();
-      if (current.current !== active) return;
+      if (selectedConnection.current !== active) return;
       setPending(null);
       setView((previous) => previous.kind === "new" ? { kind: "run", id: trace.id } : previous);
     } catch (error) {
-      if (current.current !== active) return;
+      if (selectedConnection.current !== active) return;
       setPending((current) => current && { ...current, error: error instanceof Error ? error.message : "The run failed." });
     }
   };
@@ -117,10 +117,10 @@ export function App() {
   const title = connecting || !active ? "Connect a workspace"
     : view.kind === "skills" ? "Skills" : view.kind === "skill" ? "Skill proposal"
     : view.kind === "automations" ? "Automations"
-    : view.kind === "actions" ? "Pending actions" : view.kind === "action" ? "Pending action" : run ? (run.question ?? "Run") : pending ? pending.question : "New run";
+    : view.kind === "actions" ? "Pending actions" : view.kind === "action" ? "Pending action" : run ? "Run " + run.id.slice(0, 8) : pending ? "Current run" : "New run";
 
   return (
-    <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "") + (menu.open ? " menu-open" : "")}>
+    <div className={"app" + (!active ? " welcome" : "") + (inspector && active && !connecting ? " with-inspector" : "") + (menu.open ? " menu-open" : "")}>
       {menu.open && <div className="scrim" aria-hidden="true" onClick={() => menuEvent("outside")} />}
       <Sidebar ref={sidebar} connections={connections} active={active} overview={overview} view={view} pending={pending}
         onClose={() => menuEvent("toggle")} onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); menuEvent("navigate"); }}
@@ -132,11 +132,13 @@ export function App() {
             aria-label="Menu" aria-expanded={menu.open} aria-controls="studio-nav">
             <Icon name={menu.open ? "x" : "menu"} />
           </button>
+          {!active && <div className="welcome-brand"><Mark />Mivu Studio</div>}
           <div className="crumbs">
-            {active && !connecting && <span className="crumb-ws"><Icon name="workspace" />{active.workspace}</span>}
+            {active && !connecting && <span className="crumb-ws"><Icon name="workspace" /><span className="truncate">{active.workspace}</span></span>}
             {active && !connecting && <span className="crumb-sep" aria-hidden="true">/</span>}
             <h1 className="crumb-title" title={title}>{title}</h1>
           </div>
+          {!active && <span className="local"><Icon name="shield" size={14} />Local session</span>}
           {active && !connecting && (
             <button className="icon-button panel-toggle" onClick={() => setInspector((open) => !open)}
               aria-pressed={inspector} aria-label={inspector ? "Hide workspace panel" : "Show workspace panel"}>
@@ -171,15 +173,16 @@ function Sidebar(props: {
 }) {
   const { overview, view } = props;
   const [filter, setFilter] = useState("");
+  useEffect(() => setFilter(""), [props.active]);
   const history = overview?.runs.filter((run) => (run.question ?? run.mode ?? "").toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
   const pendingSkills = overview?.proposals.filter((p) => p.status === "pending").length ?? 0;
   const waitingJobs = overview?.jobs.filter((j) => j.state === "waiting_approval").length ?? 0;
   const waitingActions = overview?.actions.filter((a) => a.state === "pending" || a.state === "uncertain").length ?? 0;
   return (
     <nav ref={props.ref} id="studio-nav" className="sidebar" aria-label="Studio">
-      <div className="brand"><Mark /><span>Mivu <span className="muted">Studio</span></span><button className="menu-button icon-button" onClick={props.onClose} aria-label="Close menu"><Icon name="x" /></button></div>
+      <div className="brand"><Mark /><span>Mivu <span className="muted">Studio</span></span><button className="drawer-close icon-button" onClick={props.onClose} aria-label="Close menu"><Icon name="x" /></button></div>
       <button className="new-run" onClick={() => props.onView({ kind: "new" })} disabled={!props.active}>
-        <Icon name="plus" /><span>New run</span><span className="new-run-keys"><Kbd>Ctrl</Kbd><Kbd>N</Kbd></span>
+        <Icon name="plus" /><span>New run</span><span className="new-run-keys"><Kbd>Ctrl N</Kbd></span>
       </button>
       <div className="nav-list">
         <NavItem icon="runs" label="Runs" current={view.kind === "new" || view.kind === "run"} count={overview?.runs.length}
@@ -222,8 +225,8 @@ function Sidebar(props: {
           {overview.runs.length > 0 && <label className="search"><Icon name="search" /><input type="search" aria-label="Search runs" placeholder="Search runs" value={filter} onChange={(e) => setFilter(e.target.value)} /></label>}
           <ul className="history-list">
             {props.pending && (
-              <li><span className="history-item current"><Dot value="running" /><span className="history-q">{props.pending.question}</span>
-                <span className="history-t">now</span></span></li>
+              <li><span className="history-item current"><Dot value={props.pending.error ? "failed" : "running"} /><span className="history-q">{props.pending.question}</span>
+                <span className="history-t">{props.pending.error ? "failed" : "now"}</span></span></li>
             )}
             {history.slice(0, 40).map((run) => (
               <li key={run.id}>
@@ -238,7 +241,7 @@ function Sidebar(props: {
           </ul>
         </div>
       )}
-      <div className="sidebar-foot"><Icon name="shield" size={14} /><span>Local only · 127.0.0.1</span></div>
+      <div className="sidebar-foot"><Icon name="shield" size={14} /><span>Local session</span><span className="mono">127.0.0.1</span></div>
     </nav>
   );
 }
@@ -251,6 +254,16 @@ function NavItem(props: { icon: "runs" | "skills" | "clock" | "inbox"; label: st
       {props.badge ? <span className="badge" aria-label={props.badge + " waiting"}>{props.badge}</span>
         : props.count !== undefined ? <span className="count">{props.count}</span> : null}
     </button>
+  );
+}
+
+/** Stepped columns echo the M in the rail. */
+function Signal() {
+  return (
+    <svg className="signal" viewBox="0 0 88 52" aria-hidden="true">
+      {[7, 7, 5, 4, 3, 4, 5, 7, 7].map((height, i) =>
+        <rect key={i} x={i * 10} y={(7 - height) * 5} width="7" height={height * 6} rx="2" />)}
+    </svg>
   );
 }
 
@@ -273,7 +286,7 @@ function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => vo
   return (
     <div className="center entry">
       <form className="connect" onSubmit={submit}>
-        <Mark />
+        <Signal />
         <h2>Connect a workspace</h2>
         <p className="muted">Enter the workspace ID and a member credential configured in <code>.mivu/skill-policy.json</code>.</p>
         <label className="field"><span>Workspace</span>
@@ -296,7 +309,9 @@ function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => vo
 
 function Conversation({ overview, run, pending, onAsk, onOpenAction }: { overview: Overview | null; run?: Trace; pending: Pending | null; onAsk: (q: string) => void; onOpenAction: (id: string) => void }) {
   const thread = useRef<HTMLDivElement>(null);
-  useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "auto" }); }, [pending?.steps.length, run?.id]);
+  useEffect(() => {
+    if (thread.current) thread.current.scrollTop = run ? 0 : thread.current.scrollHeight;
+  }, [pending?.steps.length, run?.id]);
   return (
     <div className="conversation">
       <div className={"thread" + (!run && !pending ? " center" : "")} ref={thread}>
@@ -304,7 +319,7 @@ function Conversation({ overview, run, pending, onAsk, onOpenAction }: { overvie
           {run ? <RunTrace key={run.id} run={run} onOpenAction={onOpenAction} /> : pending
             ? <PendingRun pending={pending} onOpenAction={onOpenAction} />
             : <div className="empty">
-                <Mark />
+                <Signal />
                 <h2>What should we check{overview ? " in " + overview.workspace : ""}?</h2>
                 <p className="muted">{overview ? <>Running as <strong>{overview.actor.id}</strong>. Writes wait for approval.</> : "Loading workspace…"}</p>
                 <div className="row">{overview?.tools.map((tool) => <span key={tool} className="chip mono"><Icon name="tool" size={14} />{tool}</span>)}</div>
@@ -366,7 +381,7 @@ function RunTrace({ run, onOpenAction }: { run: Trace; onOpenAction: (id: string
 
       </div>
       <Steps steps={run.steps ?? []} onOpenAction={onOpenAction} />
-      {run.status === "pending_action" ? <p className="muted">This run proposed a write. Check the action for its current status.</p>
+      {run.status === "pending_action" ? <div className="notice"><Icon name="shield" />Writes require approval. Open the action to check its status.</div>
         : run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
         : <Failure code={run.error ?? "failed"} status={run.httpStatus} message={run.message} />}
     </article>
@@ -402,13 +417,13 @@ function StepCard({ step, onOpenAction }: { step: Step; onOpenAction: (id: strin
         <span className="step-icon"><Icon name={proposed ? "inbox" : "tool"} /></span>
         <span className="step-tool">{step.tool}</span>
         <span className="step-args">{args.map(([k, v]) => <span key={k}><i>{k}</i>={String(v)}</span>)}</span>
-        {step.elapsedMs !== undefined && <span className="elapsed" title="Elapsed since run start, including model time">+{step.elapsedMs} ms</span>}
+        {step.elapsedMs !== undefined && <span className="elapsed" title="Elapsed since run start, including model time">+{formatMs(step.elapsedMs)}</span>}
         <Pill value={proposed ? "pending" : step.status} label={proposed ? "Proposed" : step.httpStatus ? "HTTP " + step.httpStatus : undefined} />
         <Icon name="chevron" size={14} className="step-chevron" />
       </button>
       {open && <div className="step-body">
-        <div className="muted small-text">Arguments</div>
-        <Json value={step.args} />
+        <div className="muted small-text">{proposed && step.args.body !== undefined ? "Proposed request body" : "Arguments"}</div>
+        <Json value={proposed && step.args.body !== undefined ? step.args.body : step.args} />
         {!proposed && <><div className="muted small-text">Result</div>
           <Json value={step.status === "completed" ? step.result : { error: step.error, httpStatus: step.httpStatus }} /></>}
       </div>}
