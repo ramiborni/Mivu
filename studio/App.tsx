@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from "react";
 import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type PendingAction, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
 import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
 import { ago, since, duration, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
@@ -46,16 +46,21 @@ export function App() {
 
   useEffect(() => { sessionStorage.setItem(storageKey, JSON.stringify(connections)); }, [connections]);
 
+  const current = useRef(active);
+  useEffect(() => { current.current = active; setPending(null); setLoadError(null); }, [active]);
+
   const refresh = useCallback(async () => {
     if (!active) return;
     try {
       const next = await studio.overview(active);
+      if (current.current !== active) return;
       setOverview(next);
       setLoadError(null);
     } catch (error) {
+      if (current.current !== active) return;
       setLoadError(error instanceof StudioError ? error.message : "Studio could not load this workspace.");
     }
-  }, [active?.workspace, active?.token]);
+  }, [active]);
 
   useEffect(() => {
     setOverview(null);
@@ -78,16 +83,19 @@ export function App() {
   }, [active]);
 
   const ask = async (question: string) => {
-    if (!active || pending) return;
+    if (!active || (pending && !pending.error)) return;
     setPending({ question, steps: [] });
     setView({ kind: "new" });
     try {
       const trace = await studio.run(active, question, (step) =>
-        setPending((current) => current && { ...current, steps: [...current.steps, step] }));
+        current.current === active && setPending((current) => current && { ...current, steps: [...current.steps, step] }));
+      if (current.current !== active) return;
       await refresh();
+      if (current.current !== active) return;
       setPending(null);
-      setView({ kind: "run", id: trace.id });
+      setView((previous) => previous.kind === "new" ? { kind: "run", id: trace.id } : previous);
     } catch (error) {
+      if (current.current !== active) return;
       setPending((current) => current && { ...current, error: error instanceof Error ? error.message : "The run failed." });
     }
   };
@@ -288,26 +296,22 @@ function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => vo
 
 function Conversation({ overview, run, pending, onAsk, onOpenAction }: { overview: Overview | null; run?: Trace; pending: Pending | null; onAsk: (q: string) => void; onOpenAction: (id: string) => void }) {
   const thread = useRef<HTMLDivElement>(null);
-  useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" }); }, [pending?.steps.length, run?.id]);
-  if (!run && !pending) {
-    return (
-      <div className="center">
-        <div className="empty">
-          <h2>What should {overview?.workspace ?? "this workspace"}’s agent check?</h2>
-          <p className="muted">{overview ? <>It answers with {overview.tools.length} read-only {overview.tools.length === 1 ? "tool" : "tools"}, as <strong>{overview.actor.id}</strong>, and your app decides what that user can see.</> : "Loading the workspace…"}</p>
-          <Composer overview={overview} busy={false} onAsk={onAsk} autoFocus />
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "auto" }); }, [pending?.steps.length, run?.id]);
   return (
     <div className="conversation">
-      <div className="thread" ref={thread}>
+      <div className={"thread" + (!run && !pending ? " center" : "")} ref={thread}>
         <div className="thread-inner">
-          {run ? <RunTrace run={run} onOpenAction={onOpenAction} /> : pending && <PendingRun pending={pending} onOpenAction={onOpenAction} />}
+          {run ? <RunTrace key={run.id} run={run} onOpenAction={onOpenAction} /> : pending
+            ? <PendingRun pending={pending} onOpenAction={onOpenAction} />
+            : <div className="empty">
+                <Mark />
+                <h2>What should we check{overview ? " in " + overview.workspace : ""}?</h2>
+                <p className="muted">{overview ? <>Running as <strong>{overview.actor.id}</strong>. Writes wait for approval.</> : "Loading workspace…"}</p>
+                <div className="row">{overview?.tools.map((tool) => <span key={tool} className="chip mono"><Icon name="tool" size={14} />{tool}</span>)}</div>
+              </div>}
         </div>
       </div>
-      <div className="dock"><Composer overview={overview} busy={!!pending && !pending.error} onAsk={onAsk} /></div>
+      <div className="dock"><Composer key={overview?.workspace} autoFocus={!run} overview={overview} busy={!!pending && !pending.error} onAsk={onAsk} /></div>
     </div>
   );
 }
@@ -337,12 +341,12 @@ function Composer({ overview, busy, onAsk, autoFocus }: { overview: Overview | n
         placeholder={busy ? "The agent is working…" : "Ask about this workspace"} autoFocus={autoFocus} maxLength={4096} />
       <div className="composer-bar">
         <div className="chips">
-          <span className="chip" title={overview?.tools.join(", ")}><Icon name="tool" size={13} />{overview?.tools.length ?? "–"} tools · read-only</span>
+          <span className="chip" title={overview?.tools.join(", ")}><Icon name="tool" size={13} />{overview?.tools.length ?? "–"} read tools</span>
           {overview?.active.map((skill) => (
             <span key={skill.skill} className="chip accent"><Icon name="skills" size={13} />{skill.skill} r{skill.revision}</span>
           ))}
         </div>
-        <span className="hint">Enter to run · Shift+Enter for a new line</span>
+        <span className="hint">Shift + Enter for a new line</span>
         <button className="send" disabled={!text.trim() || busy || !overview} aria-label="Run question">
           {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowUp" />}
         </button>
@@ -356,13 +360,13 @@ function RunTrace({ run, onOpenAction }: { run: Trace; onOpenAction: (id: string
     <article className="run">
       <div className="question">{run.question}</div>
       <div className="run-meta">
-        <span>{run.actor}</span><span>·</span><span>{since(run.startedAt)}</span>
+        <Mark /><strong>Mivu</strong><Pill value={run.status} /><span>as {run.actor}</span><span>·</span><span>{since(run.startedAt)}</span>
         {duration(run.startedAt, run.finishedAt) && <><span>·</span><span>{duration(run.startedAt, run.finishedAt)}</span></>}
         {run.skills?.map((s) => <span key={s.skill} className="chip accent small"><Icon name="skills" size={12} />{s.skill} r{s.revision}</span>)}
-        {!run.skills?.length && <span className="chip small">no skills</span>}
+
       </div>
       <Steps steps={run.steps ?? []} onOpenAction={onOpenAction} />
-      {run.status === "pending_action" ? <p className="muted">The run ended with a proposed write. Nothing is sent until someone approves it.</p>
+      {run.status === "pending_action" ? <p className="muted">This run proposed a write. Check the action for its current status.</p>
         : run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
         : <Failure code={run.error ?? "failed"} status={run.httpStatus} message={run.message} />}
     </article>
@@ -373,6 +377,7 @@ function PendingRun({ pending, onOpenAction }: { pending: Pending; onOpenAction:
   return (
     <article className="run">
       <div className="question">{pending.question}</div>
+      <div className="run-meta"><Mark /><strong>Mivu</strong><Pill value={pending.error ? "failed" : "running"} /></div>
       <Steps steps={pending.steps} onOpenAction={onOpenAction} />
       {pending.error ? <Failure code="run_failed" message={pending.error} />
         : <div className="thinking" role="status"><span className="pulse" aria-hidden="true" />
@@ -383,44 +388,33 @@ function PendingRun({ pending, onOpenAction }: { pending: Pending; onOpenAction:
 
 function Steps({ steps, onOpenAction }: { steps: Step[]; onOpenAction: (id: string) => void }) {
   if (!steps.length) return null;
-  return <ol className="steps">{steps.map((step, index) => step.status === "proposed"
-    ? <ProposedStep key={index} step={step} index={index} onOpenAction={onOpenAction} />
-    : <StepCard key={index} step={step} index={index} />)}</ol>;
+  return <ol className="steps">{steps.map((step, index) =>
+    <StepCard key={index} step={step} onOpenAction={onOpenAction} />)}</ol>;
 }
 
-/** A write the agent proposed: it is not sent; the step links to the pending action. */
-function ProposedStep({ step, index, onOpenAction }: { step: Step; index: number; onOpenAction: (id: string) => void }) {
+function StepCard({ step, onOpenAction }: { step: Step; onOpenAction: (id: string) => void }) {
+  const proposed = step.status === "proposed";
+  const [open, setOpen] = useState(proposed);
   const args = Object.entries(step.args).filter(([name]) => name !== "body");
   return (
-    <li className="step proposed" style={{ "--i": index } as CSSProperties}>
-      <div className="step-head static">
-        <span className="step-icon tone-warn"><Icon name="inbox" size={14} /></span>
+    <li className={["step", proposed && "proposed", open && "open"].filter(Boolean).join(" ")}>
+      <button className="step-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="step-icon"><Icon name={proposed ? "inbox" : "tool"} /></span>
         <span className="step-tool">{step.tool}</span>
         <span className="step-args">{args.map(([k, v]) => <span key={k}><i>{k}</i>={String(v)}</span>)}</span>
-        <Pill value="pending" label="proposed" />
-      </div>
-      {step.actionId && (
-        <div className="step-foot">
-          <button className="button ghost small" onClick={() => onOpenAction(step.actionId!)}>Open pending action</button>
-        </div>
-      )}
-    </li>
-  );
-}
-
-function StepCard({ step, index }: { step: Step; index: number }) {
-  const [open, setOpen] = useState(false);
-  const args = Object.entries(step.args).filter(([name]) => name !== "workspaceId");
-  return (
-    <li className={"step" + (open ? " open" : "")} style={{ "--i": index } as CSSProperties}>
-      <button className="step-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <span className={"step-icon tone-" + (step.status === "completed" ? "ok" : "bad")}><Icon name="tool" size={14} /></span>
-        <span className="step-tool">{step.tool}</span>
-        <span className="step-args">{args.map(([k, v]) => <span key={k}><i>{k}</i>={String(v)}</span>)}</span>
-        {step.status === "completed" ? <Pill value="completed" label="200" /> : <Pill value="failed" label={step.httpStatus ? String(step.httpStatus) : step.error ?? "failed"} />}
+        {step.elapsedMs !== undefined && <span className="elapsed" title="Elapsed since run start, including model time">+{step.elapsedMs} ms</span>}
+        <Pill value={proposed ? "pending" : step.status} label={proposed ? "Proposed" : step.httpStatus ? "HTTP " + step.httpStatus : undefined} />
         <Icon name="chevron" size={14} className="step-chevron" />
       </button>
-      {open && <div className="step-body">{step.status === "completed" ? <Json value={step.result} /> : <Json value={{ error: step.error, httpStatus: step.httpStatus }} />}</div>}
+      {open && <div className="step-body">
+        <div className="muted small-text">Arguments</div>
+        <Json value={step.args} />
+        {!proposed && <><div className="muted small-text">Result</div>
+          <Json value={step.status === "completed" ? step.result : { error: step.error, httpStatus: step.httpStatus }} /></>}
+      </div>}
+      {proposed && step.actionId && <div className="step-foot">
+        <button className="button ghost small" onClick={() => onOpenAction(step.actionId!)}>Open pending action<Icon name="chevron" /></button>
+      </div>}
     </li>
   );
 }
