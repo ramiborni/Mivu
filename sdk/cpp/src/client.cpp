@@ -92,6 +92,26 @@ std::string workspace_path(const std::string& workspace, const std::string& reso
     return "/v1/workspaces/" + workspace + "/" + resource;
 }
 
+std::string encode(const std::string& value) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : value) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+std::string action_path(const std::string& workspace, const std::string& id) {
+    return workspace_path(workspace, "actions") + "/" + encode(id);
+}
+
 size_t collect(char* data, size_t size, size_t count, void* target) {
     static_cast<std::string*>(target)->append(data, size * count);
     return size * count;
@@ -187,6 +207,44 @@ nlohmann::json Client::automation(const std::string& workspace, const std::strin
     auto path = workspace_path(workspace, "automation");
     nlohmann::json body = {{"action", action}};
     if (input) body["input"] = *input;
+    return send("POST", path, &body, true);
+}
+
+nlohmann::json Client::actions(const std::string& workspace, const std::optional<std::string>& state) const {
+    auto path = workspace_path(workspace, "actions");
+    if (state) path += "?state=" + encode(*state);
+    auto value = send("GET", path, nullptr, true);
+    if (!value.is_array()) throw Error(200, "invalid_response", "Mivu returned invalid JSON.");
+    return value;
+}
+
+nlohmann::json Client::action(const std::string& workspace, const std::string& id) const {
+    return send("GET", action_path(workspace, id), nullptr, true);
+}
+
+nlohmann::json Client::approve_action(const std::string& workspace, const std::string& id,
+                                      const std::optional<std::string>& note) const {
+    return decide(workspace, id, "approve", note);
+}
+
+nlohmann::json Client::reject_action(const std::string& workspace, const std::string& id,
+                                     const std::optional<std::string>& note) const {
+    return decide(workspace, id, "reject", note);
+}
+
+nlohmann::json Client::reconcile_action(const std::string& workspace, const std::string& id,
+                                        const std::string& outcome, const std::optional<std::string>& check) const {
+    auto path = action_path(workspace, id) + "/reconcile";
+    nlohmann::json body = {{"outcome", outcome}};
+    if (check) body["check"] = *check;
+    return send("POST", path, &body, true);
+}
+
+nlohmann::json Client::decide(const std::string& workspace, const std::string& id, const std::string& verb,
+                              const std::optional<std::string>& note) const {
+    auto path = action_path(workspace, id) + "/" + verb;
+    nlohmann::json body = nlohmann::json::object();
+    if (note) body["note"] = *note;
     return send("POST", path, &body, true);
 }
 
