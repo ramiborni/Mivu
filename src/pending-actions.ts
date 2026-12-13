@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { digest, readRegistry, type ContractApproval, type RiskLevel } from "./binding-registry";
 import { validateBody } from "./body-schema";
 import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, sendHostRequest, ToolError } from "./http-tool";
-import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
+import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
 
@@ -186,6 +186,33 @@ export async function proposeAction(root: string, workspace: string, requester: 
   } finally { db.close(); }
 }
 
+/**
+ * Why `actor` may not take `step` on the action because of who they are, or null when their role allows it.
+ * Approve and reject also need the action to be pending; Studio shows that as the reason when it is not.
+ * The CLI and Studio both decide through this, so the rules are the same everywhere.
+ */
+export function reviewRule(action: PendingAction, actor: SkillActor, step: "approve" | "reject" | "reconcile"): string | null {
+  const reviewer = actor.role === "reviewer";
+  const own = actor.id === action.requestedBy;
+  if (step === "reconcile") return reviewer ? null : "Only a workspace reviewer may reconcile an action.";
+  if (step === "reject") return own || reviewer ? null : "Only the requester or a workspace reviewer may reject this action.";
+  if (action.risk === "high" || action.reviewerRequired) {
+    if (own) return "A workspace reviewer other than the requester must approve this action.";
+    return reviewer ? null : "A workspace reviewer must approve this action.";
+  }
+  return own || reviewer ? null : "Only the requester or a workspace reviewer may approve this action.";
+}
+
+/** What `actor` cannot do with the action, with the reason; null means the step is open to them now. */
+export function actionBlocks(action: PendingAction, actor: SkillActor) {
+  const notPending = action.state === "expired" ? "The action expired before it was decided." : "The action is no longer pending.";
+  return {
+    approve: action.state === "pending" ? reviewRule(action, actor, "approve") : notPending,
+    reject: action.state === "pending" ? reviewRule(action, actor, "reject") : notPending,
+    reconcile: action.state === "uncertain" ? reviewRule(action, actor, "reconcile") : "Only an uncertain action can be reconciled.",
+  };
+}
+
 function denied(message: string): never {
   throw new ToolError("pending_action_review_denied", message);
 }
@@ -203,14 +230,9 @@ export async function decidePendingAction(root: string, workspace: string, actor
   const action = showPendingAction(root, workspace, id, now);
   if (action.state === "expired") throw new ToolError("pending_action_expired", "The pending action expired before it was decided.");
   if (action.state !== "pending") throw new ToolError("pending_action_not_pending", "The pending action has already been decided.");
-  const own = actor.id === action.requestedBy;
+  const blocked = reviewRule(action, actor, decision === "approved" ? "approve" : "reject");
+  if (blocked) denied(blocked);
   if (decision === "approved") {
-    if (action.risk === "high" || action.reviewerRequired) {
-      if (own) denied("A workspace reviewer other than the requester must approve this action.");
-      try { requireReviewer(actor); } catch { denied("A workspace reviewer must approve this action."); }
-    } else if (!own) {
-      try { requireReviewer(actor); } catch { denied("Only the requester or a workspace reviewer may approve this action."); }
-    }
     const approved = approvalFor((await readRegistry(root)).manifest, action.operation);
     if (!approved || approvalDigest(approved.record) !== action.approvalDigest || approved.binding.method !== action.method) {
       throw new ToolError("pending_action_stale", "The operation's contract or policy changed after the action was proposed. Ask the agent again.");
@@ -222,8 +244,6 @@ export async function decidePendingAction(root: string, workspace: string, actor
     if (!token) throw new ToolError("pending_action_stale", "The requester has no host credential configured.");
     const url = hostUrl(approved.binding.baseUrlEnv, action.path);
     return execute(root, workspace, actor, action, { url, token, idempotent: approved.binding.idempotencyKey === true, now, note: options.note });
-  } else if (!own) {
-    try { requireReviewer(actor); } catch { denied("Only the requester or a workspace reviewer may reject this action."); }
   }
   const db = open(root);
   try {
@@ -280,7 +300,7 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
 export async function reconcilePendingAction(root: string, workspace: string, actor: SkillActor, id: string,
   outcome: "done" | "not_done", options: { check?: string; now?: number } = {}): Promise<PendingAction> {
   const action = showPendingAction(root, workspace, id);
-  try { requireReviewer(actor); } catch { denied("Only a workspace reviewer may reconcile an action."); }
+  if (reviewRule(action, actor, "reconcile")) denied("Only a workspace reviewer may reconcile an action.");
   if (action.state !== "uncertain") throw new ToolError("pending_action_not_uncertain", "Only an uncertain action can be reconciled.");
   let check: ActionReconciliation["check"] = null;
   if (options.check !== undefined) {
