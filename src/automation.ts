@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { openHttpToolSession, ToolError } from "./http-tool";
-import { openOperations } from "./operations";
+import { isRunnable, openOperations } from "./operations";
 import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
 import { wasDenied } from "./expectations";
 import { runWorkspaceAgent } from "./workspace-agent";
@@ -26,11 +26,41 @@ function destination(root: string, operationId: string, notification?: string) {
   }
 }
 
+/** Adds the next run time as an ISO string; null while the schedule is not runnable. */
+function withNextRun<T extends { status: string; nextDueAt: number | null }>(schedule: T) {
+  return { ...schedule, nextRunAt: isRunnable(schedule) && schedule.nextDueAt !== null ? new Date(schedule.nextDueAt).toISOString() : null };
+}
+
+/**
+ * Claims one due job (or one whose lease expired) and runs it as the schedule's owner. The claim is a single
+ * immediate transaction, so two workers or runtimes never run the same job. Returns idle when nothing is due.
+ * Used by `mivu automation tick` and by the runtime scheduler.
+ */
+export async function runDueJob(root: string, workspace: string) {
+  const store = openOperations(root, workspace);
+  try {
+    const job = store.claim();
+    if (!job) return { status: "idle" as const };
+    const schedule = store.automation(job.automationId);
+    let owner: SkillActor;
+    try { owner = await loadWorkspaceActor(root, workspace, schedule.owner); }
+    catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      return { ...store.finish(job, null, null), error: error.code };
+    }
+    const run = await runWorkspaceAgent(root, workspace, owner, schedule.question);
+    const notification = run.status === "completed" && !wasDenied(run) ? run.answer : null;
+    return store.finish(job, run.id, notification);
+  } finally {
+    store.close();
+  }
+}
+
 export async function automationAction(root: string, workspace: string, actor: SkillActor,
   action: AutomationAction, input?: string, simulateUncertain = false) {
   const store = openOperations(root, workspace);
   try {
-    if (action === "list") return store.schedules();
+    if (action === "list") return store.schedules().map(withNextRun);
     if (action === "jobs") return store.jobs();
     if (action === "propose") {
       const match = input?.trim().match(/^(.{3,400}?)\s+every\s+([1-9]\d{0,3})\s+minutes?\.?$/is);
@@ -46,18 +76,7 @@ export async function automationAction(root: string, workspace: string, actor: S
     if (action === "tick") {
       const ready = store.jobs().find((item) => item.state === "approved");
       if (ready) return automationAction(root, workspace, actor, "deliver", ready.id);
-      const job = store.claim();
-      if (!job) return { status: "idle" };
-      const schedule = store.automation(job.automationId);
-      let owner: SkillActor;
-      try { owner = await loadWorkspaceActor(root, workspace, schedule.owner); }
-      catch (error) {
-        if (!(error instanceof ToolError)) throw error;
-        return { ...store.finish(job, null, null), error: error.code };
-      }
-      const run = await runWorkspaceAgent(root, workspace, owner, schedule.question);
-      const notification = run.status === "completed" && !wasDenied(run) ? run.answer : null;
-      return store.finish(job, run.id, notification);
+      return runDueJob(root, workspace);
     }
     if (!input) throw new ToolError("invalid_command", "Supply an automation or job ID.");
     if (action === "activate") return store.activate(input);
