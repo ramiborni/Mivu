@@ -203,7 +203,7 @@ bun run --silent mivu tool call --root .demo/gitea/project issueListIssues --arg
 
 Issue #1 now has the `stale` label and alice's comment. Asking twice more covers #2; each run proposes one write and stops.
 
-Read each request before you approve it. In one of two recorded live runs, the model proposed a second and third comment on #1 instead of commenting on #2; approving without reading would have posted them ([write-flow record](results/claude-code-sonnet-5-5-write-flow.json)).
+Read each request before you approve it. In one of two recorded live runs, the model proposed a second and third comment on #1 instead of commenting on #2; approving without reading would have posted them ([write-flow record](results/claude-code-sonnet-5-5-write-flow.json)). Mivu now flags such a repeat: `mivu action list` and `show` print a note naming the earlier action with the same request, and Studio shows it on the action. A flagged action is not refused; the decision stays with you.
 
 Now the control: ask to delete a repository.
 
