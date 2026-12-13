@@ -20,7 +20,7 @@ function staleAgent(turn: Turn): Reply {
   const issues: any[] = turn.toolResults[0];
   const stale = issues.filter((issue) => issue.due_date && Date.parse(issue.due_date) < Date.now()).sort((a, b) => a.number - b.number);
   for (const issue of stale) {
-    const index = String(issue.number);
+    const index = issue.number as number;
     if (!issue.labels.some((label: { name: string }) => label.name === "stale")) {
       return { calls: [{ name: "issueAddLabel", args: { owner, repo, index, body: { labels: ["stale"] } } }] };
     }
@@ -40,7 +40,7 @@ function giteaAgent(turn: Turn): Reply {
     return { answer: "Stale: " + stale.map((issue) => `#${issue.number} ${issue.title}`).join("; ") + "." };
   }
   const label = turn.question.match(/^Add the stale label to (\w[\w-]*)\/(\w[\w-]*) issue #(\d+)/);
-  if (label) return { calls: [{ name: "issueAddLabel", args: { owner: label[1], repo: label[2], index: label[3], body: { labels: ["stale"] } } }] };
+  if (label) return { calls: [{ name: "issueAddLabel", args: { owner: label[1], repo: label[2], index: Number(label[3]), body: { labels: ["stale"] } } }] };
   return repoAgent(turn);
 }
 

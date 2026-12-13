@@ -164,7 +164,7 @@
           "args": {
             "owner": "acme",
             "repo": "ops",
-            "index": "4"
+            "index": 4
           },
           "body": {
             "labels": [

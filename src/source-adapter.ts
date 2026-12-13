@@ -9,12 +9,19 @@
  * section, never in `tools`, so they cannot be called as model tools; pending actions send them.
  */
 import type { Binding, ContractApproval, WriteApproval } from "./binding-registry";
-import { isRecord, ToolError, type QueryParameter, type QueryType } from "./http-tool";
+import { isRecord, pathParameters, ToolError, type QueryParameter, type QueryType } from "./http-tool";
 import { openApiAdapter } from "./sources/openapi";
 import { yamlDescriptionAdapter } from "./sources/yaml-description";
 
 export type Environment = { baseUrlEnv: string; bearerTokenEnv: string };
-export type SwaggerAuthentication = { alternatives: string[][]; bearerChoices: string[]; mappedBearer?: string };
+/**
+ * The security alternatives of an operation that does not publish exactly one HTTP bearer scheme. `bearerChoices` are the
+ * alternatives Mivu can satisfy with its bearer credential; `mappedBearer` is the one used (picked automatically when it
+ * is the only one in OpenAPI 3, otherwise chosen by the reviewer with --map-bearer); `skipped` says why the others are not.
+ */
+export type SwaggerAuthentication = {
+  alternatives: string[][]; bearerChoices: string[]; mappedBearer?: string; skipped?: { scheme: string; reason: string }[];
+};
 export type Property = { type: QueryType; pattern?: string; enum?: (string | number | boolean)[]; description?: string };
 export type InputSchema = {
   type: "object";
@@ -35,6 +42,8 @@ export type JsonSchema = { [key: string]: unknown };
 /** One operation an adapter proposes for review. Only an eligible candidate can be approved. */
 export type Candidate = {
   operationId: string | null;
+  /** The source has no operationId, so `operationId` is derived from the method and path. Shown to the reviewer. */
+  derivedName?: true;
   /** Upper-case HTTP method. */
   method: string;
   path: string;
@@ -109,16 +118,44 @@ const ignoredKeywords = new Set(["title", "example", "examples", "default", "rea
   "xml", "externalDocs", "discriminator", "$schema", "$id"]);
 
 /**
- * Builds a self-contained JSON Schema for a request body. `resolve` turns a `$ref` into its target, or undefined when it
- * cannot. Nested objects and arrays are kept. Returns null for anything Mivu cannot check before approval: unresolved
- * or cyclic references, composition keywords (allOf, oneOf, anyOf, not), or unknown keywords.
+ * How many times one schema may appear along a path through a body: the schema itself and one nested copy. When that
+ * expansion is larger than `bodySizeLimit` characters (every turn sends it to the model), it is offered one level deep.
  */
-export function bodySchema(schema: unknown, resolve: (ref: string) => unknown, seen: readonly string[] = []): JsonSchema | null {
-  if (!isRecord(schema)) return null;
+export const selfReferenceDepth = 2;
+const bodySizeLimit = 24_000;
+/** The most schema nodes one expanded body may have. */
+const bodyNodeLimit = 5_000;
+
+/**
+ * Builds a self-contained JSON Schema for a request body. `resolve` turns a `$ref` into its target, or undefined when it
+ * cannot. Nested objects and arrays are kept. A self-referencing schema (a task holding related tasks) is expanded
+ * `selfReferenceDepth` levels deep, or one when that is too large; past that the field must be null, so nothing deeper
+ * is sent unchecked.
+ * Returns null for anything Mivu cannot check before approval: unresolved references, composition keywords
+ * (allOf, oneOf, anyOf, not), unknown keywords, or a body that expands past `bodyNodeLimit` nodes.
+ */
+export function bodySchema(schema: unknown, resolve: (ref: string) => unknown): JsonSchema | null {
+  const deep = expand(schema, resolve, [], { nodes: 0, depth: selfReferenceDepth });
+  if (deep && JSON.stringify(deep).length <= bodySizeLimit) return deep;
+  return expand(schema, resolve, [], { nodes: 0, depth: 1 }) ?? deep;
+}
+
+function expand(schema: unknown, resolve: (ref: string) => unknown, seen: readonly string[], budget: { nodes: number; depth: number }): JsonSchema | null {
+  if (!isRecord(schema) || ++budget.nodes > bodyNodeLimit) return null;
   if (Object.hasOwn(schema, "$ref")) {
     const ref = schema.$ref;
-    if (typeof ref !== "string" || seen.includes(ref)) return null;
-    return bodySchema(resolve(ref), resolve, [...seen, ref]);
+    if (typeof ref !== "string") return null;
+    if (seen.filter((entry) => entry === ref).length >= budget.depth) {
+      return { type: "null", description: `Not offered: ${ref.split("/").pop()} nested more than ${budget.depth} level${budget.depth > 1 ? "s" : ""} deep.` };
+    }
+    return expand(resolve(ref), resolve, [...seen, ref], budget);
+  }
+  // `allOf` with one entry and only annotations beside it is how some generators attach a description to a reference.
+  if (Array.isArray(schema.allOf) && schema.allOf.length === 1
+    && Object.keys(schema).every((key) => key === "allOf" || key.startsWith("x-") || key === "description" || ignoredKeywords.has(key))) {
+    const inner = expand(schema.allOf[0], resolve, seen, budget);
+    const description = shortText(schema.description);
+    return inner && description && inner.type !== "null" ? { ...inner, description } : inner;
   }
   const result: JsonSchema = {};
   for (const key of Object.keys(schema)) {
@@ -137,7 +174,7 @@ export function bodySchema(schema: unknown, resolve: (ref: string) => unknown, s
     if (!isRecord(schema.properties)) return null;
     const properties: Record<string, JsonSchema> = {};
     for (const [name, value] of Object.entries(schema.properties)) {
-      const property = bodySchema(value, resolve, seen);
+      const property = expand(value, resolve, seen, budget);
       if (!property) return null;
       properties[name] = property;
     }
@@ -148,14 +185,14 @@ export function bodySchema(schema: unknown, resolve: (ref: string) => unknown, s
     if (schema.required.length) result.required = schema.required;
   }
   if (schema.items !== undefined) {
-    const items = bodySchema(schema.items, resolve, seen);
+    const items = expand(schema.items, resolve, seen, budget);
     if (!items) return null;
     result.items = items;
   }
   if (schema.additionalProperties !== undefined) {
     if (typeof schema.additionalProperties === "boolean") result.additionalProperties = schema.additionalProperties;
     else {
-      const extra = bodySchema(schema.additionalProperties, resolve, seen);
+      const extra = expand(schema.additionalProperties, resolve, seen, budget);
       if (!extra) return null;
       result.additionalProperties = extra;
     }
@@ -192,7 +229,13 @@ export function approvedBinding(candidate: Candidate, environment: Environment):
     ...(candidate.query?.length ? { query: candidate.query } : {}),
     ...(candidate.description ? { description: candidate.description } : {}),
   };
-  const inputs = Object.keys(candidate.inputSchema?.properties ?? {});
+  const properties = candidate.inputSchema?.properties ?? {};
+  const pathTypes = Object.fromEntries(pathParameters(candidate.path).flatMap((name) => {
+    const type = properties[name]?.type;
+    return type === "integer" || type === "number" ? [[name, type]] : [];
+  }));
+  if (Object.keys(pathTypes).length) binding.pathTypes = pathTypes;
+  const inputs = Object.keys(properties);
   if (candidate.effect !== "write" || !candidate.risk) return { binding, inputs };
   const reviewerRequired = candidate.reviewerRequired === true;
   const write: WriteApproval = {

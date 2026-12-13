@@ -24,16 +24,17 @@ The first run downloads Vikunja 2.8.0 for Windows, Linux, or macOS into `.demo/b
   - **Stakeholders** team (rory): read only on the same two projects;
   - **Marketing** team (sam): read and write on Website, which the others cannot see;
 - seeds 94 tasks. 18 are overdue in the shared projects, so listing them takes two pages, and 6 more are in Website;
-- registers three tools with `mivu init`: `tasksList` and `taskGet` (reads) and `taskUpdate` (`POST /tasks/{id}`, a medium-risk write);
+- registers three tools with `mivu init`: `get_tasks` and `get_tasks_by_id` (reads) and `post_tasks_by_id` (`POST /tasks/{id}`, a medium-risk write);
 - checks the authorization: each user sees only their projects' overdue tasks, wren may update a Platform task, and rory gets HTTP 403.
 
-Vikunja publishes its Swagger document at `/api/v1/docs.json`. The demo saves a copy with three changes before `mivu init` reads it, because Mivu could not register these operations from the original:
+Vikunja publishes its Swagger 2.0 document at `/api/v1/docs.json`. The demo checks its SHA-256 against the file the pinned Vikunja serves and gives it to `mivu init` unchanged:
 
-- Vikunja's operations have no `operationId`, so the copy names the three it uses.
-- Task ids are integer path parameters, and Mivu takes path parameters as strings, so the copy declares them as strings.
-- The `models.Task` body refers to itself, through related and sub tasks, so the copy gives `taskUpdate` a narrower body with the task's own fields.
+- Vikunja's operations have no `operationId`, so Mivu derives each tool's name from the method and path, and `mivu init` shows the reviewer that the name is derived.
+- Task ids are integer path parameters, so the model sends a number, and Mivu checks it before calling Vikunja.
+- The `models.Task` body refers to itself through related tasks. Mivu expands it two levels deep, or one when that would be too large for the model, as here. Deeper related tasks must be null.
+- Vikunja's only security scheme is an API key in the `Authorization` header; the demo confirms it as a bearer token with `--map-bearer`.
 
-Vikunja's task update replaces every one of those fields, so the copy's description tells the model to read the task first and send the current values back. The contract does not describe Vikunja's `?page=` pagination either, so the demo adds it to `tasksList` in `.mivu/bindings.json`.
+Vikunja's task update replaces every field of the task, so the model reads the task first and sends the current values back. The contract does not describe Vikunja's `?page=` pagination, so the demo adds it to `get_tasks` in `.mivu/bindings.json`.
 
 Mivu workspace **acme** has olivia as reviewer and wren, rory, and sam as contributors. Each acts in Vikunja with their own API token. Leave the script running. Pass `--vikunja <path>` to use a Vikunja binary you already have, or `--check` to seed, verify, and stop.
 
@@ -57,7 +58,7 @@ source .demo/vikunja/env.sh  # bash or zsh
 MIVU_SKILLS_TOKEN=$MIVU_ACME_WREN bun run --silent mivu run --root .demo/vikunja/project --workspace acme "Summarize the overdue tasks."
 ```
 
-The agent calls `tasksList` with wren's token. Mivu follows the pages and gives it all 18 overdue tasks in Platform and Releases. Website's tasks never appear, because Vikunja does not show them to wren.
+The agent calls `get_tasks` with wren's token. Mivu follows the pages and gives it all 18 overdue tasks in Platform and Releases. Website's tasks never appear, because Vikunja does not show them to wren.
 
 ## 4. Write: close a task, approved and run
 

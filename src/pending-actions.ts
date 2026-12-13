@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { digest, readRegistry, type ContractApproval, type RiskLevel } from "./binding-registry";
 import { validateBody } from "./body-schema";
-import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, sendHostRequest, ToolError } from "./http-tool";
+import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, pathProperty, readPathTypes, sendHostRequest, ToolError } from "./http-tool";
 import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
@@ -103,7 +103,7 @@ export function showPendingAction(root: string, workspace: string, id: string, n
 }
 
 type WriteBinding = { method: PendingAction["method"]; path: string; baseUrlEnv: string; body?: Record<string, unknown>;
-  description?: string; idempotencyKey?: boolean };
+  description?: string; idempotencyKey?: boolean; pathTypes?: unknown };
 
 function approvalFor(manifest: Awaited<ReturnType<typeof readRegistry>>["manifest"], name: string) {
   const binding = manifest.writes && Object.hasOwn(manifest.writes, name) ? manifest.writes[name] : undefined;
@@ -123,6 +123,7 @@ export async function writeToolDefinitions(root: string) {
     if (!approved || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) return [];
     const { binding, record } = approved;
     const path = pathParameters(binding.path);
+    const pathTypes = readPathTypes(binding.pathTypes, binding.path) ?? {};
     const reviewer = record.write!.risk === "high" || record.write!.reviewerRequired ? "a workspace reviewer" : "a person";
     const description = "Proposes " + binding.method + " " + binding.path + (binding.description ? " (" + binding.description + ")" : "")
       + ". Calling this does not perform the action: it creates a pending action that " + reviewer
@@ -134,7 +135,7 @@ export async function writeToolDefinitions(root: string) {
         parameters: {
           type: "object",
           properties: Object.fromEntries([
-            ...path.map((key) => [key, { type: "string", pattern: argumentPattern.source }]),
+            ...path.map((key) => [key, pathProperty(key, pathTypes)]),
             ...(binding.body ? [["body", binding.body]] : []),
           ]),
           required: [...path, ...(binding.body ? ["body"] : [])],
@@ -159,9 +160,14 @@ export async function proposeAction(root: string, workspace: string, requester: 
   const names = pathParameters(binding.path);
   const errors: string[] = [];
   const pathArgs: Record<string, string> = {};
+  const pathTypes = readPathTypes(binding.pathTypes, binding.path) ?? {};
   for (const name of names) {
     const value = args[name];
-    if (typeof value !== "string" || !argumentPattern.test(value)) errors.push(name + " must be a path segment of letters, digits, _ or -");
+    const type = Object.hasOwn(pathTypes, name) ? pathTypes[name] : null;
+    if (type) {
+      if (typeof value !== "number" || !(type === "integer" ? Number.isSafeInteger(value) : Number.isFinite(value))) errors.push(name + " must be " + (type === "integer" ? "an integer" : "a number"));
+      else pathArgs[name] = String(value);
+    } else if (typeof value !== "string" || !argumentPattern.test(value)) errors.push(name + " must be a path segment of letters, digits, _ or -");
     else pathArgs[name] = value;
   }
   for (const key of Object.keys(args)) if (!names.includes(key) && key !== "body") errors.push(key + " is not an argument of " + operation);

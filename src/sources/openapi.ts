@@ -16,14 +16,28 @@ const methods = ["get", "head", "options", "trace", "post", "put", "patch", "del
 const operationIdPattern = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 const swaggerBasePathPattern = /^(?:\/[A-Za-z0-9_-]+)+$/;
 const swaggerPathParameterFields = new Set(["name", "in", "description", "required", "type", "format", "pattern"]);
-/** An integer path parameter (an issue number, say) is offered as a path segment like a string one. */
-const pathTypes = new Set(["string", "integer"]);
-const integerFormats = new Set([undefined, "int32", "int64"]);
+/** Integer and number path parameters (an issue number, say) are typed inputs, validated and serialised into the path. */
+const pathTypes = new Set(["string", "integer", "number"]);
+const numericFormats: Record<string, Set<string | undefined>> = {
+  string: new Set([undefined]), integer: new Set([undefined, "int32", "int64"]), number: new Set([undefined, "float", "double"]),
+};
 const queryTypes = new Set<QueryType>(["string", "integer", "number", "boolean"]);
 const swaggerQueryFields = new Set(["name", "in", "description", "required", "type", "format", "default", "enum",
   "minimum", "maximum", "maxLength", "minLength"]);
 const schemaQueryFields = new Set(["type", "format", "default", "enum", "minimum", "maximum", "maxLength", "minLength",
   "title", "description"]);
+
+/**
+ * The name of an operation without an operationId, from its method and its path in the source (without a Swagger
+ * basePath): GET /tasks/{id} is get_tasks_by_id. Stable while the method and path stay the same.
+ */
+export function derivedOperationName(method: string, path: string): string {
+  const words = path.split("/").filter(Boolean).map((segment) => {
+    const parameter = /^\{(.+)\}$/.exec(segment);
+    return (parameter ? "by_" + parameter[1] : segment).replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  }).filter(Boolean);
+  return [method.toLowerCase(), ...words].join("_").slice(0, 64).replace(/_+$/, "");
+}
 
 export function parseJson(content: string): unknown {
   return JSON.parse(content.replace(/^\uFEFF/, ""));
@@ -125,20 +139,22 @@ function readInputs(
     // Optional inputs Mivu cannot express are left out of the tool. A required one makes the operation ineligible.
     if (parameter.required === true || parameter.in === "body" || parameter.in === "formData") return null;
   }
+  const pathProperties: [string, Property][] = [];
   for (const name of required) {
     const parameter = parameters.get("path:" + name);
     if (parameter?.required !== true) return null;
+    const definition = swagger ? parameter : parameter.schema;
+    if (!isRecord(definition) || !pathTypes.has(definition.type as string)
+      || !numericFormats[definition.type as string].has(definition.format as string | undefined)
+      || (definition.pattern !== undefined && (definition.type !== "string" || definition.pattern !== argumentPattern.source))) return null;
+    const type = definition.type as "string" | "integer" | "number";
+    pathProperties.push([name, type === "string" ? { type, pattern: argumentPattern.source } : { type }]);
     if (swagger) {
-      if (!pathTypes.has(parameter.type as string) || (parameter.type === "string" && parameter.format !== undefined)
-        || (parameter.type === "integer" && !integerFormats.has(parameter.format as string | undefined)) || (parameter.pattern !== undefined && parameter.pattern !== argumentPattern.source)
-        || Object.keys(parameter).some((key) => !swaggerPathParameterFields.has(key) && !key.startsWith("x-"))) return null;
+      if (Object.keys(parameter).some((key) => !swaggerPathParameterFields.has(key) && !key.startsWith("x-"))) return null;
       continue;
     }
-    const schema = parameter?.schema;
-    if (!isRecord(schema) || !pathTypes.has(schema.type as string)
-      || (schema.type === "integer" ? !integerFormats.has(schema.format as string | undefined) : schema.format !== undefined)
-      || (schema.pattern !== undefined && schema.pattern !== argumentPattern.source)
-      || Object.keys(schema).some((key) => !["type", "format", "pattern", "title", "description"].includes(key))
+
+    if (Object.keys(definition).some((key) => !["type", "format", "pattern", "title", "description"].includes(key))
       || (parameter.style !== undefined && parameter.style !== "simple")
       || (parameter.explode !== undefined && parameter.explode !== false)) return null;
   }
@@ -146,7 +162,7 @@ function readInputs(
     schema: {
       type: "object",
       properties: Object.fromEntries([
-        ...required.map((name): [string, Property] => [name, { type: "string", pattern: argumentPattern.source }]),
+        ...pathProperties,
         ...queryProperties,
       ]),
       required: [...required, ...query.filter((entry) => entry.required).map((entry) => entry.name)],
@@ -158,7 +174,7 @@ function readInputs(
 
 const jsonMedia = /^application\/(?:[\w.-]+\+)?json$/i;
 const formMedia = /^(?:multipart\/|application\/x-www-form-urlencoded)/i;
-const unsupportedBody = "Unsupported request body schema. Use JSON objects, arrays and scalars without $ref cycles or allOf, oneOf, anyOf or not.";
+const unsupportedBody = "Unsupported request body schema. Use JSON objects, arrays and scalars without allOf, oneOf, anyOf or not.";
 
 /** Reads a write's JSON request body. Returns its schema (null for no body) or why it cannot be registered. */
 function readBody(
@@ -209,6 +225,46 @@ function usesBearer(operation: Record<string, unknown>, document: Record<string,
     && scheme.scheme.toLowerCase() === "bearer";
 }
 
+const bearerOnly = " Mivu sends the credential as an Authorization bearer token.";
+
+function skipReason(scheme: unknown, scopes: unknown): string {
+  if (!isRecord(scheme)) return "The scheme is not defined in components.securitySchemes.";
+  if (scheme.type === "apiKey") return `An API key in the ${String(scheme.name)} ${String(scheme.in)}.` + bearerOnly;
+  if (scheme.type === "http") return `HTTP ${String(scheme.scheme)} authentication is not supported.` + bearerOnly;
+  if (scheme.type === "oauth2") return "OAuth 2 is not supported." + bearerOnly;
+  if (scheme.type === "openIdConnect") return "OpenID Connect is not supported." + bearerOnly;
+  if (Array.isArray(scopes) && scopes.length) return "Scoped requirements are not supported." + bearerOnly;
+  return `The ${String(scheme.type)} scheme is not supported.` + bearerOnly;
+}
+
+/** OpenAPI 3 security that is not a single bearer requirement: its alternatives, the bearer ones, and the skipped ones. */
+function openApiAuthentication(operation: Record<string, unknown>, document: Record<string, unknown>): SwaggerAuthentication | undefined {
+  if (usesBearer(operation, document)) return undefined;
+  const security = Object.hasOwn(operation, "security") ? operation.security : document.security;
+  const requirements = Array.isArray(security) ? security.filter(isRecord) : [];
+  const schemes = isRecord(document.components) && isRecord(document.components.securitySchemes) ? document.components.securitySchemes : {};
+  const bearerChoices: string[] = [];
+  const skipped: { scheme: string; reason: string }[] = [];
+  for (const requirement of requirements) {
+    const entries = Object.entries(requirement);
+    const name = entries.map(([key]) => key).join(" + ");
+    if (entries.length !== 1) {
+      if (entries.length) skipped.push({ scheme: name, reason: "Requires several schemes together." + bearerOnly });
+      continue;
+    }
+    const [key, scopes] = entries[0];
+    const scheme = Object.hasOwn(schemes, key) ? schemes[key] : undefined;
+    if (isRecord(scheme) && scheme.type === "http" && typeof scheme.scheme === "string" && scheme.scheme.toLowerCase() === "bearer"
+      && Array.isArray(scopes) && !scopes.length) {
+      if (!bearerChoices.includes(key)) bearerChoices.push(key);
+    } else if (!skipped.some((entry) => entry.scheme === key)) skipped.push({ scheme: key, reason: skipReason(scheme, scopes) });
+  }
+  return {
+    alternatives: requirements.map((requirement) => Object.keys(requirement)), bearerChoices,
+    ...(bearerChoices.length === 1 ? { mappedBearer: bearerChoices[0] } : {}), ...(skipped.length ? { skipped } : {}),
+  };
+}
+
 function swaggerAuthentication(operation: Record<string, unknown>, document: Record<string, unknown>): SwaggerAuthentication {
   const security = Object.hasOwn(operation, "security") ? operation.security : document.security;
   const requirements = Array.isArray(security) ? security.filter(isRecord) : [];
@@ -253,8 +309,9 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
     for (const method of methods) {
       if (!Object.hasOwn(item, method)) continue;
       const operation = isRecord(item[method]) ? item[method] : {};
-      const operationId = typeof operation.operationId === "string" && operationIdPattern.test(operation.operationId)
-        ? operation.operationId : null;
+      const derivedName = !Object.hasOwn(operation, "operationId");
+      const operationId = derivedName ? derivedOperationName(method, sourcePath)
+        : typeof operation.operationId === "string" && operationIdPattern.test(operation.operationId) ? operation.operationId : null;
       if (operationId) counts.set(operationId, (counts.get(operationId) ?? 0) + 1);
       const write = ["post", "put", "patch", "delete"].includes(method);
       const inputs = sourcePath.startsWith("/") ? readInputs(path, item, operation, document, swagger, write) : null;
@@ -262,18 +319,26 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
       const risk = write ? suggestRisk(method.toUpperCase(), operation["x-mivu-risk"]) : null;
       const inputSchema = inputs?.schema ?? null;
       const description = shortText(operation.summary) ?? shortText(operation.description);
-      const authentication = swagger ? swaggerAuthentication(operation, document) : undefined;
+      const authentication = swagger ? swaggerAuthentication(operation, document) : openApiAuthentication(operation, document);
       const mapped = operationId ? mappings.get(operationId) : undefined;
       let reason: string | null = null;
       if (!operationId) reason = "Missing or invalid operationId.";
       else if (!write && method !== "get") reason = "Only GET, POST, PUT, PATCH and DELETE operations can be registered.";
       else if (!inputSchema || (!write && Object.hasOwn(operation, "requestBody"))) reason = swagger
-        ? "Unsupported or unresolved inputs. Use string or integer path parameters and simple query parameters."
+        ? "Unsupported or unresolved inputs. Use string, integer or number path parameters and simple query parameters."
         : "Unsupported or unresolved input metadata.";
       else if (body && "reason" in body) reason = body.reason;
       else if (write && !risk) reason = riskHintReason;
       else if (write && operation["x-mivu-reviewer-required"] !== undefined && typeof operation["x-mivu-reviewer-required"] !== "boolean") {
         reason = "x-mivu-reviewer-required must be true or false.";
+      } else if (authentication && !swagger) {
+        if (mapped && authentication.bearerChoices.includes(mapped)) authentication.mappedBearer = mapped;
+        else if (mapped || !authentication.mappedBearer) {
+          delete authentication.mappedBearer;
+          reason = authentication.bearerChoices.length
+            ? `Choose one of the operation's bearer schemes with --map-bearer ${operationId}=<scheme>.`
+            : "No HTTP bearer scheme is among the operation's security alternatives.";
+        }
       } else if (authentication) {
         if (mapped && authentication.bearerChoices.includes(mapped)) {
           authentication.mappedBearer = mapped;
@@ -282,9 +347,10 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
             ? "Confirm a published Authorization header scheme with --map-bearer <operationId>=<scheme>."
             : "No standalone Authorization header scheme is published for this operation.";
         }
-      } else if (!usesBearer(operation, document)) reason = "Expected one HTTP bearer security scheme.";
+      }
       candidates.push({
         operationId,
+        ...(derivedName ? { derivedName: true as const } : {}),
         method: method.toUpperCase(),
         path,
         effect: write ? "write" : "read",
@@ -328,7 +394,7 @@ function describeApproval(
   }
   const requirements = Object.hasOwn(operation, "security") ? operation.security : document.security;
   const schemes = Array.isArray(requirements) ? [...new Set(requirements.filter(isRecord).flatMap(Object.keys))].sort() : [];
-  const definitions = candidate.authentication
+  const definitions = document.swagger === "2.0" && !Object.hasOwn(document, "openapi")
     ? document.securityDefinitions
     : isRecord(document.components) ? document.components.securitySchemes : null;
   const authEvidence = {

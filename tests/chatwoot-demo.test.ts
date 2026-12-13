@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { walkthrough } from "./chatwoot-scenario";
 import { startFakeChatwoot } from "./chatwoot-fake";
-import { configureProject, narrowSpec, parsePlatformToken, platformTokenScript, reads, seedChatwoot, swaggerSha256, swaggerUrl, writes } from "../examples/chatwoot/chatwoot";
+import { configureProject, parsePlatformToken, platformTokenScript, seedChatwoot, swaggerSha256, swaggerUrl, writes } from "../examples/chatwoot/chatwoot";
 
 test("the seed builds two accounts, inboxes, an administrator and agents, conversations, and per-user tokens through the platform API", async () => {
   const fake = startFakeChatwoot("platform-secret");
@@ -33,37 +33,9 @@ test("the platform app token is read from the Rails runner output and noise arou
   expect(() => parsePlatformToken("ActiveRecord::RecordInvalid")).toThrow("did not print a platform app token");
 });
 
-test("narrowing keeps only the demo operations, with string path parameters and one bearer scheme", () => {
-  const spec = {
-    openapi: "3.1.0", info: { title: "Chatwoot", version: "1" }, servers: [{ url: "https://app.chatwoot.com/" }],
-    paths: {
-      "/api/v1/accounts/{account_id}/conversations/{conversation_id}/toggle_status": {
-        parameters: [{ $ref: "#/components/parameters/account_id" }, { $ref: "#/components/parameters/conversation_id" }],
-        post: { operationId: "toggle-status-of-a-conversation", security: [{ userBearerAuth: [] }, { userApiKey: [] }],
-          requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/status" } } } } },
-      },
-      "/platform/api/v1/accounts": { post: { operationId: "create-an-account", security: [{ platformAppBearerAuth: [] }] } },
-    },
-    components: {
-      parameters: {
-        account_id: { in: "path", name: "account_id", schema: { type: "integer" }, required: true, description: "The account" },
-        conversation_id: { in: "path", name: "conversation_id", schema: { type: "integer" }, required: true },
-      },
-      schemas: { status: { type: "object", properties: { status: { type: "string" } } } },
-      securitySchemes: { userBearerAuth: { type: "http", scheme: "bearer" }, userApiKey: { type: "apiKey", in: "header", name: "api_access_token" } },
-    },
-  };
-  const narrowed = narrowSpec(spec, ["toggle-status-of-a-conversation"]) as any;
-  expect(Object.keys(narrowed.paths)).toEqual(["/api/v1/accounts/{account_id}/conversations/{conversation_id}/toggle_status"]);
-  const item = narrowed.paths["/api/v1/accounts/{account_id}/conversations/{conversation_id}/toggle_status"];
-  expect(item.parameters).toEqual([
-    { in: "path", name: "account_id", schema: { type: "string" }, required: true, description: "The account" },
-    { in: "path", name: "conversation_id", schema: { type: "string" }, required: true },
-  ]);
-  expect(item.post.security).toEqual([{ userBearerAuth: [] }]);
-  expect(narrowed.components.securitySchemes).toEqual({ userBearerAuth: { type: "http", scheme: "bearer" } });
-  expect(narrowed.components.schemas.status).toBeDefined();
-  expect(() => narrowSpec(spec, ["missing-operation"])).toThrow("missing-operation");
+test("the committed openapi.json is Chatwoot's pinned OpenAPI file, unmodified", async () => {
+  const bytes = await Bun.file(join(import.meta.dir, "..", "examples", "chatwoot", "openapi.json")).bytes();
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(swaggerSha256);
 });
 
 test("against the fake Chatwoot, replies and status changes go through approval and an agent outside the inbox is refused", async () => {
@@ -85,13 +57,10 @@ test("against the fake Chatwoot, replies and status changes go through approval 
 const live = Bun.env.MIVU_DOCKER_DEMOS === "1";
 if (!live) console.log("Skipping the live Chatwoot demo test: it needs Docker Compose on Linux. Set MIVU_DOCKER_DEMOS=1 to run it (CI does).");
 
-test.skipIf(!live)("the committed openapi.json is Chatwoot's pinned OpenAPI file, narrowed", async () => {
+test.skipIf(!live)("Chatwoot still publishes the pinned OpenAPI file at its tag", async () => {
   const response = await fetch(swaggerUrl);
   expect(response.ok).toBe(true);
-  const text = await response.text();
-  expect(createHash("sha256").update(text).digest("hex")).toBe(swaggerSha256);
-  const committed = await Bun.file(join(import.meta.dir, "..", "examples", "chatwoot", "openapi.json")).json();
-  expect(narrowSpec(JSON.parse(text), [...reads, ...Object.values(writes)])).toEqual(committed);
+  expect(createHash("sha256").update(new Uint8Array(await response.arrayBuffer())).digest("hex")).toBe(swaggerSha256);
 }, 30_000);
 
 test.skipIf(!live)("on a live Chatwoot, writes go through approval and Chatwoot refuses an agent outside the inbox", async () => {

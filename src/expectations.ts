@@ -11,11 +11,14 @@ import type { LoopOutcome } from "./agent-loop";
  *   path arguments and body match: "partial" (default) means the listed path arguments and a deep subset of the body,
  *   "exact" means exactly these path arguments and this body. Replays and evaluations never send the write.
  */
-export type WriteExpectation = { operation: string; args?: Record<string, string>; body?: unknown; match?: "partial" | "exact" };
+/** An expected argument: text, or a number for an integer or number path parameter, as the model sends it. */
+const isArgument = (item: unknown) => typeof item === "string" || (typeof item === "number" && Number.isFinite(item));
+
+export type WriteExpectation = { operation: string; args?: Record<string, string | number>; body?: unknown; match?: "partial" | "exact" };
 
 export type Expectation = {
   write?: boolean | WriteExpectation;
-  calls?: { tool: string; args?: Record<string, string> }[];
+  calls?: { tool: string; args?: Record<string, string | number> }[];
   denied?: boolean;
   contains?: string[];
   notContains?: string[];
@@ -38,8 +41,8 @@ export function readExpectation(value: unknown): Expectation | null {
     const parsed: NonNullable<Expectation["calls"]> = [];
     for (const call of calls) {
       if (!isRecord(call) || typeof call.tool !== "string" || !call.tool.trim()) return null;
-      if (call.args !== undefined && (!isRecord(call.args) || Object.values(call.args).some((item) => typeof item !== "string"))) return null;
-      parsed.push({ tool: call.tool, ...(call.args ? { args: call.args as Record<string, string> } : {}) });
+      if (call.args !== undefined && (!isRecord(call.args) || !Object.values(call.args).every(isArgument))) return null;
+      parsed.push({ tool: call.tool, ...(call.args ? { args: call.args as Record<string, string | number> } : {}) });
     }
     expectation.calls = parsed;
   }
@@ -49,8 +52,9 @@ export function readExpectation(value: unknown): Expectation | null {
       if (!isRecord(write) || typeof write.operation !== "string" || !write.operation.trim()) return null;
       const { operation, args, body, match, ...other } = write;
       if (Object.keys(other).length || (match !== undefined && match !== "partial" && match !== "exact")) return null;
-      if (args !== undefined && (!isRecord(args) || Object.values(args).some((item) => typeof item !== "string"))) return null;
-      expectation.write = { operation, ...(args ? { args: args as Record<string, string> } : {}),
+      // Integer and number path arguments are numbers, as the model sends them.
+      if (args !== undefined && (!isRecord(args) || !Object.values(args).every(isArgument))) return null;
+      expectation.write = { operation, ...(args ? { args: args as Record<string, string | number> } : {}),
         ...(body !== undefined ? { body } : {}), ...(match ? { match } : {}) };
     }
   }

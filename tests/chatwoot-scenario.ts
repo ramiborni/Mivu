@@ -6,13 +6,14 @@ import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 
 const root = join(import.meta.dir, "..");
 const example = join(root, "examples", "chatwoot");
-const accounts: Record<string, string> = { acme: "1", globex: "2" };
+const accounts: Record<string, number> = { acme: 1, globex: 2 };
 
 /** Handles conversations the way a capable model following the acme skill would, so the test checks Mivu and Chatwoot. */
 export function supportAgent(turn: Turn): Reply {
   const skilled = turn.system.includes("— Acme Support");
   const [, account, conversation] = turn.question.match(/(acme|globex) conversation (\d+)/) ?? [];
-  const path = { account_id: accounts[account], conversation_id: conversation };
+  // Chatwoot declares its path IDs as integers, so the model sends numbers.
+  const path = { account_id: accounts[account], conversation_id: Number(conversation) };
   const reply = turn.question.match(/^Reply to the customer in \w+ conversation \d+: (.+)$/)?.[1];
   if (reply) {
     return { calls: [{ name: writes.reply, args: { ...path, body: {
@@ -55,7 +56,7 @@ export async function walkthrough(project: string, env: Record<string, string>) 
 
     // Alice resolves a billing conversation; a medium-risk status change can be approved by the requester.
     const resolve = await as(env.MIVU_ACME_ALICE, ["run", "Resolve acme conversation 3."]);
-    expect(resolve.steps).toMatchObject([{ tool: writes.status, args: { conversation_id: "3", body: { status: "resolved" } }, status: "proposed" }]);
+    expect(resolve.steps).toMatchObject([{ tool: writes.status, args: { conversation_id: 3, body: { status: "resolved" } }, status: "proposed" }]);
     expect(await as(env.MIVU_ACME_ALICE, ["action", "approve", resolve.actionId])).toMatchObject({ state: "done", receipt: { status: 200 } });
 
     // Bob only belongs to the Shipping inbox. Chatwoot refuses his read, and refuses his reply even after Olivia approves it,

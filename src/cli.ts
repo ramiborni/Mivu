@@ -122,14 +122,16 @@ async function init(args: string[]) {
     const inputs = item.inputSchema?.required.join(", ") || "none";
     console.log(`- ${item.operationId ?? "unnamed"} ${item.method} ${JSON.stringify(item.path)}: ${status}`);
     console.log(`  Effect: ${item.effect}. Inputs: ${inputs}. Source: ${JSON.stringify(item.evidence)}`);
+    if (item.derivedName) console.log(`  Name derived from the method and path: the source gives no operationId.`);
     if (item.risk) {
       const required = item.reviewerRequired ? " Reviewer required." : "";
       console.log(`  Risk: ${item.risk.level} (${item.risk.source}). JSON body: ${item.body ? "yes" : "none"}.${required}`);
     }
     if (item.authentication) {
-      const { alternatives, bearerChoices, mappedBearer } = item.authentication;
-      console.log(`  Published auth alternatives: ${JSON.stringify(alternatives)}. Bearer mapping choices: ${JSON.stringify(bearerChoices)}.`);
-      if (mappedBearer) console.log(`  Confirmed bearer mapping: ${JSON.stringify(mappedBearer)}.`);
+      const { alternatives, bearerChoices, mappedBearer, skipped } = item.authentication;
+      console.log(`  Published auth alternatives: ${JSON.stringify(alternatives)}. Bearer scheme choices: ${JSON.stringify(bearerChoices)}.`);
+      if (mappedBearer) console.log(`  Confirmed bearer scheme: ${JSON.stringify(mappedBearer)}.`);
+      for (const entry of skipped ?? []) console.log(`  Skipped ${entry.scheme}: ${entry.reason}`);
     }
   }
   if (inspection) {

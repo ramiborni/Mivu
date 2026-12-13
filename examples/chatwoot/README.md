@@ -29,9 +29,9 @@ The script:
 
 Leave it running. `Ctrl+C` stops the containers and deletes their volumes. `--check` runs the checks and stops.
 
-### Why `openapi.json` and not Chatwoot's own file
+### About `openapi.json`
 
-`openapi.json` is Chatwoot's `swagger/swagger.json` at v4.20.3 narrowed to the six operations by `narrowSpec` in `chatwoot.ts`: Chatwoot declares integer path IDs and offers both a bearer token and an `api_access_token` header, while Mivu registers string path arguments and one HTTP bearer scheme. Chatwoot accepts `Authorization: Bearer <user token>` from v4.19.0. The CI test downloads the pinned file, checks its SHA-256, and checks that narrowing it still gives `openapi.json`.
+`openapi.json` is Chatwoot's own `swagger/swagger.json` at v4.20.3, unmodified. A test checks its SHA-256 against the pinned file, and the CI job also checks that Chatwoot still publishes that file at the tag. Mivu reads it as it is: the account and conversation IDs are integer path parameters, so the model sends numbers. Each operation lists four alternative security schemes. Mivu skips the two `api_access_token` header schemes and gives the reason, and the demo chooses `userBearerAuth` with `--map-bearer`, so each member acts with their own user token. Chatwoot accepts `Authorization: Bearer <user token>` from v4.19.0.
 
 ## 2. Load the credentials and choose a model
 

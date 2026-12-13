@@ -7,6 +7,29 @@ export const queryNamePattern = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
 
 export type QueryType = "string" | "integer" | "number" | "boolean";
 export type QueryParameter = { name: string; type: QueryType; required: boolean };
+/** The type of a numeric path parameter. Path parameters not listed in a binding's `pathTypes` are strings. */
+export type PathType = "integer" | "number";
+export type PathTypes = Record<string, PathType>;
+
+/** Reads a binding's `pathTypes`: each key a path parameter, each value integer or number. Returns null when invalid. */
+export function readPathTypes(value: unknown, path: string): PathTypes | null {
+  if (value === undefined) return {};
+  if (!isRecord(value)) return null;
+  const names = pathParameters(path);
+  for (const [name, type] of Object.entries(value)) if (!names.includes(name) || (type !== "integer" && type !== "number")) return null;
+  return value as PathTypes;
+}
+
+/** The model-facing JSON Schema of one path parameter. */
+export function pathProperty(name: string, types: PathTypes): { type: string; pattern?: string } {
+  return Object.hasOwn(types, name) ? { type: types[name] } : { type: "string", pattern: argumentPattern.source };
+}
+
+/** Checks a path argument given as text (tool calls pass every argument as a string). */
+export function validPathText(name: string, value: string | undefined, types: PathTypes): value is string {
+  if (value === undefined) return false;
+  return Object.hasOwn(types, name) ? queryValuePatterns[types[name]].test(value) : argumentPattern.test(value);
+}
 
 const queryValuePatterns: Record<QueryType, RegExp> = {
   string: /^[^\u0000-\u001f\u007f]{1,500}$/,
@@ -70,8 +93,9 @@ function readBinding(tools: Record<string, unknown>, name: string) {
 
   const binding = tools[name];
   const query = isRecord(binding) && typeof binding.path === "string" ? readQueryParameters(binding.query, binding.path) : null;
+  const pathTypes = isRecord(binding) && typeof binding.path === "string" ? readPathTypes(binding.pathTypes, binding.path) : null;
   if (
-    !isRecord(binding) || !query ||
+    !isRecord(binding) || !query || !pathTypes ||
     binding.method !== "GET" ||
     typeof binding.path !== "string" || !routePattern.test(binding.path) ||
     typeof binding.baseUrlEnv !== "string" || !environmentName.test(binding.baseUrlEnv) ||
@@ -81,7 +105,7 @@ function readBinding(tools: Record<string, unknown>, name: string) {
     throw new ToolError("invalid_binding", "Expected a GET binding with a path and environment variable references.");
   }
   return {
-    path: binding.path, baseUrlEnv: binding.baseUrlEnv, bearerTokenEnv: binding.bearerTokenEnv, query,
+    path: binding.path, baseUrlEnv: binding.baseUrlEnv, bearerTokenEnv: binding.bearerTokenEnv, query, pathTypes,
     description: binding.description as string | undefined,
     pageParam: readPageParam(binding.pagination, query),
   };
@@ -112,7 +136,7 @@ export async function openHttpToolSession(root: string, tokenEnv?: string) {
         parameters: {
           type: "object",
           properties: Object.fromEntries([
-            ...path.map((key) => [key, { type: "string", pattern: argumentPattern.source }]),
+            ...path.map((key) => [key, pathProperty(key, binding.pathTypes)]),
             ...binding.query.map(({ name: key, type }) => [key, { type }]),
           ]),
           required: [...path, ...binding.query.filter((entry) => entry.required).map((entry) => entry.name)],
@@ -142,8 +166,7 @@ async function dispatchHttpTool(binding: ReturnType<typeof readBinding>, args: R
 
   const parameters = pathParameters(binding.path);
   for (const parameter of parameters) {
-    const value = args.get(parameter);
-    if (!value || !argumentPattern.test(value)) {
+    if (!validPathText(parameter, args.get(parameter), binding.pathTypes)) {
       throw new ToolError("invalid_arguments", "A required path argument is missing or invalid.");
     }
   }

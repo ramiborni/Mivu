@@ -24,6 +24,11 @@ const builds: Record<string, { file: string; sha256: string }> = {
   "darwin-x64": { file: `vikunja-v${version}-darwin-10.15-amd64`, sha256: "44fb9bf413a5a9f7a99c5b710ea0a0fe65269f2ab9763710d3b9e1b21c08b4aa" },
 };
 
+/** The SHA-256 of the Swagger 2.0 file Vikunja serves at /api/v1/docs.json. */
+const swaggerSha256 = "50b1be471e341e90c776a43cde7a629a35f3a33f7ee15f5de26c3434c45a4f90";
+/** The tool names Mivu derives for the operations the demo registers: Vikunja's Swagger has no operationIds. */
+const names = { list: "get_tasks", get: "get_tasks_by_id", update: "post_tasks_by_id" };
+
 const repoRoot = resolve(import.meta.dir, "..", "..");
 const demoRoot = join(repoRoot, ".demo");
 const demo = join(demoRoot, "vikunja");
@@ -228,32 +233,13 @@ try {
 
   step("Registering Vikunja tools with mivu init");
   await mkdir(project, { recursive: true });
-  // Vikunja's Swagger has no operationIds, so the demo names the three operations it registers.
-  // Mivu takes path parameters as strings; Vikunja declares task ids as integers, so the copy says string.
-  const swagger = await (await fetch(base + "/api/v1/docs.json")).json() as any;
-  const operationIds: [string, string, string][] = [
-    ["/tasks", "get", "tasksList"], ["/tasks/{id}", "get", "taskGet"], ["/tasks/{id}", "post", "taskUpdate"],
-  ];
-  for (const [path, method, id] of operationIds) {
-    const operation = swagger.paths[path][method];
-    operation.operationId = id;
-    for (const parameter of operation.parameters ?? []) if (parameter.in === "path") parameter.type = "string";
-  }
-  // models.Task refers to itself (related and sub tasks), which Mivu does not accept as a body schema.
-  // The copy narrows the update body to the task's own fields. Vikunja replaces every one of them on
-  // update, so the description tells the model to send the current values of the fields it keeps.
-  const update = swagger.paths["/tasks/{id}"].post;
-  update.description = "Updates a task. Every field below is replaced: read the task first and send its current values for the fields you are not changing.";
-  update.parameters.find((parameter: { in: string }) => parameter.in === "body").schema = {
-    type: "object", required: ["title"], additionalProperties: false,
-    properties: {
-      title: { type: "string" }, description: { type: "string" }, done: { type: "boolean" },
-      due_date: { type: "string" }, start_date: { type: "string" }, end_date: { type: "string" },
-      priority: { type: "integer" }, percent_done: { type: "number" }, repeat_after: { type: "integer" },
-      repeat_mode: { type: "integer" }, hex_color: { type: "string" },
-    },
-  };
-  await Bun.write(join(project, "swagger.json"), JSON.stringify(swagger, null, 2));
+  // Mivu reads Vikunja's served Swagger as it is. It has no operationIds, so Mivu derives the tool names from the method
+  // and path; the task id is an integer path parameter; and the task body, which refers to itself through related
+  // tasks, is expanded two levels deep. The pinned binary serves the same file every time; its digest checks that.
+  const swagger = new Uint8Array(await (await fetch(base + "/api/v1/docs.json")).arrayBuffer());
+  const swaggerDigest = createHash("sha256").update(swagger).digest("hex");
+  if (swaggerDigest !== swaggerSha256) throw new Error(`Vikunja ${version} served a different Swagger file: ${swaggerDigest}`);
+  await Bun.write(join(project, "swagger.json"), swagger);
   const env: Record<string, string> = {
     MIVU_VIKUNJA_URL: base,
     MIVU_VIKUNJA_TOKEN: olivia.token,
@@ -263,7 +249,7 @@ try {
     MIVU_ACME_RORY: "acme-rory-" + randomBytes(8).toString("hex"),
     MIVU_ACME_SAM: "acme-sam-" + randomBytes(8).toString("hex"),
   };
-  const tools = operationIds.map(([, , id]) => id);
+  const tools = [names.list, names.get, names.update];
   const mappings = tools.flatMap((name) => ["--map-bearer", name + "=JWTKeyAuth"]);
   const proposal = await mivu(["init", "--root", project, "--openapi", join(project, "swagger.json"), ...mappings,
     "--base-url-env", "MIVU_VIKUNJA_URL", "--bearer-token-env", "MIVU_VIKUNJA_TOKEN", "--json"], env);
@@ -277,7 +263,7 @@ try {
   // Vikunja pages with ?page=N and returns an empty page past the end; the contract does not say so, so the demo does.
   const bindingsFile = join(project, ".mivu", "bindings.json");
   const bindings = await Bun.file(bindingsFile).json();
-  bindings.tools.tasksList.pagination = { pageParam: "page" };
+  bindings.tools[names.list].pagination = { pageParam: "page" };
   await Bun.write(bindingsFile, JSON.stringify(bindings, null, 2) + "\n");
 
   // One Mivu workspace for the organization. Each actor acts in Vikunja with their own API token.
@@ -301,7 +287,7 @@ try {
   step("Checking access through Mivu with each user's own Vikunja token");
   const cert = ids["Rotate the staging TLS certificate"];
   const overdue = async (token: string) => {
-    const result = await mivu(["tool", "call", "--root", project, "tasksList", "--arg", "filter=done = false && due_date < now"],
+    const result = await mivu(["tool", "call", "--root", project, names.list, "--arg", "filter=done = false && due_date < now"],
       { ...env, MIVU_VIKUNJA_TOKEN: token });
     return result.code === 0 ? `${JSON.parse(result.stdout).length} overdue` : "denied (" + JSON.parse(result.stderr).status + ")";
   };

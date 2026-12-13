@@ -211,7 +211,7 @@ test("contract sync flags a changed body schema and risk, keeping the reviewer's
   });
 }, 30_000);
 
-test("an integer path parameter, such as an issue number, is offered as a path segment", () => {
+test("an integer path parameter, such as an issue number, is a typed path input; a number one too", () => {
   const document = {
     swagger: "2.0",
     securityDefinitions: { Header: { type: "apiKey", in: "header", name: "Authorization" } },
@@ -234,7 +234,7 @@ test("an integer path parameter, such as an issue number, is offered as a path s
   expect(byId(openApiAdapter.discover(v3, new Map([["issueGet3", "Token"]])), "issueGet3"))
     .toMatchObject({ eligible: true, inputSchema: { required: ["index"] } });
   for (const id of ids.slice(0, 2)) {
-    expect(byId(candidates, id)).toMatchObject({ eligible: true, inputSchema: { required: ["index"] } });
+    expect(byId(candidates, id)).toMatchObject({ eligible: true, inputSchema: { required: ["index"], properties: { index: { type: "integer" } } } });
   }
-  expect(byId(candidates, "oddGet")).toMatchObject({ eligible: false });
+  expect(byId(candidates, "oddGet")).toMatchObject({ eligible: true, inputSchema: { properties: { index: { type: "number" } } } });
 });

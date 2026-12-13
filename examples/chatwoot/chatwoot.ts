@@ -1,19 +1,25 @@
 /**
  * The Chatwoot demo's building blocks, shared by demo.ts and tests/chatwoot-demo.test.ts:
  * reading the platform app token from the Rails runner, seeding through the platform and account APIs,
- * narrowing Chatwoot's OpenAPI file to what Mivu registers, and writing the Mivu project.
+ * and registering Chatwoot's own OpenAPI file, unmodified, in the Mivu project.
  */
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 export const chatwootVersion = "v4.20.3";
-/** Chatwoot's swagger/swagger.json at the pinned tag; openapi.json in this folder is narrowed from it. */
+/** Chatwoot's swagger/swagger.json at the pinned tag; openapi.json in this folder is that file, byte for byte. */
 export const swaggerUrl = `https://raw.githubusercontent.com/chatwoot/chatwoot/${chatwootVersion}/swagger/swagger.json`;
 export const swaggerSha256 = "eaed01bb0a67e7cbb517e978a18a60f40a9931833017e3c2ce924593cbe9a624";
 
 export const reads = ["conversationList", "get-details-of-a-conversation", "list-all-messages"];
 export const writes = { reply: "create-a-new-message-in-a-conversation", status: "toggle-status-of-a-conversation", assign: "assign-a-conversation" };
+/**
+ * Each operation accepts a user or an agent bot bearer token, or the same tokens in an api_access_token header. Mivu skips
+ * the header schemes, and the reviewer chooses the user bearer scheme: members act with their own user tokens.
+ * Chatwoot accepts `Authorization: Bearer <user token>` from v4.19.0.
+ */
+export const bearerScheme = "userBearerAuth";
 
 /** Run with `rails runner` inside the rails container. Platform apps have no public creation API. */
 export const platformTokenScript = 'app = PlatformApp.create!(name: "Mivu demo"); puts "MIVU_PLATFORM_TOKEN=#{app.access_token.token}"';
@@ -115,61 +121,6 @@ export async function seedChatwoot(base: string, platformToken: string): Promise
   return { password, users, inboxes };
 }
 
-type Json = Record<string, any>;
-
-/**
- * Keeps only the named operations of Chatwoot's OpenAPI file, in a shape Mivu registers: Chatwoot declares integer
- * path IDs and offers a bearer token or an api_access_token header, while Mivu takes string path arguments and one
- * HTTP bearer scheme. Chatwoot accepts `Authorization: Bearer <user token>` from v4.19.0.
- */
-export function narrowSpec(spec: Json, operationIds: readonly string[]): Json {
-  const wanted = new Set(operationIds);
-  const resolveRef = (value: Json) => typeof value?.$ref === "string"
-    ? value.$ref.split("/").slice(1).reduce((node: Json, key: string) => node?.[key], spec) : value;
-  const parameter = (entry: Json) => {
-    const resolved = structuredClone(resolveRef(entry));
-    if (resolved?.in === "path" && (resolved.schema?.type === "integer" || resolved.schema?.type === "number")) {
-      resolved.schema = { ...resolved.schema, type: "string" };
-      delete resolved.schema.format;
-    }
-    return resolved;
-  };
-  const paths: Json = {};
-  for (const [path, item] of Object.entries<Json>(spec.paths)) {
-    for (const method of ["get", "post", "put", "patch", "delete"]) {
-      const operation = item[method];
-      if (!operation || !wanted.has(operation.operationId)) continue;
-      wanted.delete(operation.operationId);
-      const narrowed: Json = { ...structuredClone(operation), security: [{ userBearerAuth: [] }] };
-      if (narrowed.parameters) narrowed.parameters = narrowed.parameters.map(parameter);
-      if (narrowed.requestBody?.content) {
-        narrowed.requestBody.content = Object.fromEntries(Object.entries(narrowed.requestBody.content)
-          .filter(([media]) => media === "application/json"));
-      }
-      paths[path] ??= item.parameters ? { parameters: item.parameters.map(parameter) } : {};
-      paths[path][method] = narrowed;
-    }
-  }
-  if (wanted.size) throw new Error("Chatwoot's OpenAPI file has no operation " + [...wanted].join(", "));
-  // Keep only the components the kept operations reference, directly or through other components.
-  const components: Json = { securitySchemes: { userBearerAuth: spec.components.securitySchemes.userBearerAuth } };
-  const visit = (node: unknown) => {
-    if (Array.isArray(node)) return node.forEach(visit);
-    if (!node || typeof node !== "object") return;
-    const ref = (node as Json).$ref;
-    if (typeof ref === "string" && ref.startsWith("#/components/")) {
-      const [, , kind, name] = ref.split("/");
-      if (!components[kind]?.[name]) {
-        (components[kind] ??= {})[name] = spec.components[kind][name];
-        visit(spec.components[kind][name]);
-      }
-    }
-    Object.values(node).forEach(visit);
-  };
-  visit(paths);
-  return { openapi: spec.openapi, info: spec.info, servers: spec.servers, paths, components };
-}
-
 const repoRoot = resolve(import.meta.dir, "..", "..");
 
 export async function mivu(args: string[], env: Record<string, string | undefined>) {
@@ -181,7 +132,7 @@ export async function mivu(args: string[], env: Record<string, string | undefine
 }
 
 /**
- * Registers the narrowed Chatwoot operations with `mivu init` and writes the workspace policy. Each Mivu workspace
+ * Registers the demo's Chatwoot operations with `mivu init` and writes the workspace policy. Each Mivu workspace
  * is one Chatwoot account, and every member acts in Chatwoot with their own user token. Replying to a customer
  * needs a reviewer; resolving and assigning can be approved by the requester. Returns the demo environment.
  */
@@ -203,7 +154,8 @@ export async function configureProject(project: string, base: string, seed: Seed
     return result.stdout;
   };
   const proposal = join(project, "proposal.json");
-  await Bun.write(proposal, await run(["--openapi", join(project, "openapi.json"),
+  const mappings = [...reads, ...Object.values(writes)].flatMap((name) => ["--map-bearer", name + "=" + bearerScheme]);
+  await Bun.write(proposal, await run(["--openapi", join(project, "openapi.json"), ...mappings,
     "--base-url-env", "MIVU_CHATWOOT_URL", "--bearer-token-env", "MIVU_CHATWOOT_TOKEN", "--json"]));
   const registered = [
     await run(["--apply", proposal, ...reads.flatMap((name) => ["--allow", name])]),
