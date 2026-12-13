@@ -37,6 +37,19 @@ var rejected = new Dictionary<string, bool>
 var denied = await Failure(() => client.RunsAsync(Env("MIVU_SDK_OTHER_WORKSPACE")));
 var invalid = await Failure(() => client.AutomationAsync(workspace, "approve"));
 var workflow = await client.RunAsync(workspace, RunRequest.Workflow(Env("MIVU_SDK_TOOL"), toolArgs));
+using var reviewer = new MivuClient(Env("MIVU_SDK_ORIGIN"), Env("MIVU_SDK_REVIEWER_TOKEN"));
+var approveId = Env("MIVU_SDK_APPROVE_ACTION");
+var rejectId = Env("MIVU_SDK_REJECT_ACTION");
+var pending = (await client.ActionsAsync(workspace, "pending")).EnumerateArray().Select(action => action.GetProperty("id").GetString()).ToList();
+var actions = new Dictionary<string, object?>
+{
+    ["pending"] = pending,
+    ["shown"] = await client.ActionAsync(workspace, approveId),
+    ["approved"] = await client.ApproveActionAsync(workspace, approveId, "Approved by the SDK."),
+    ["rejected"] = await client.RejectActionAsync(workspace, rejectId),
+    ["conflict"] = await Failure(() => client.ApproveActionAsync(workspace, rejectId)),
+    ["reconciled"] = await reviewer.ReconcileActionAsync(workspace, Env("MIVU_SDK_UNCERTAIN_ACTION"), "done"),
+};
 var native = await client.RunAsync(workspace, RunRequest.Native(Env("MIVU_SDK_QUESTION")));
 var runs = (await client.RunsAsync(workspace)).Select(run => run.Id).ToList();
 
@@ -51,5 +64,6 @@ var report = new Dictionary<string, object?>
     ["native"] = native,
     ["runs"] = runs,
     ["automations"] = await client.AutomationAsync(workspace, "list"),
+    ["actions"] = actions,
 };
 Console.WriteLine(JsonSerializer.Serialize(report, MivuClient.JsonOptions));

@@ -3,7 +3,7 @@
 import json
 import re
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 __all__ = ["MivuClient", "MivuClientError"]
@@ -61,6 +61,28 @@ class MivuClient:
         if value is not None:
             request["input"] = value
         return self._request(self._workspace_path(workspace, "automation"), request)
+
+    def actions(self, workspace: str, state: str | None = None) -> list:
+        query = "" if state is None else "?state=" + quote(state, safe="")
+        return self._request(self._workspace_path(workspace, "actions") + query)
+
+    def action(self, workspace: str, action_id: str) -> dict:
+        return self._request(self._action_path(workspace, action_id))
+
+    def approve_action(self, workspace: str, action_id: str, note: str | None = None) -> dict:
+        return self._request(self._action_path(workspace, action_id) + "/approve", {} if note is None else {"note": note})
+
+    def reject_action(self, workspace: str, action_id: str, note: str | None = None) -> dict:
+        return self._request(self._action_path(workspace, action_id) + "/reject", {} if note is None else {"note": note})
+
+    def reconcile_action(self, workspace: str, action_id: str, outcome: str, check: str | None = None) -> dict:
+        request = {"outcome": outcome}
+        if check is not None:
+            request["check"] = check
+        return self._request(self._action_path(workspace, action_id) + "/reconcile", request)
+
+    def _action_path(self, workspace: str, action_id: str) -> str:
+        return self._workspace_path(workspace, "actions") + "/" + quote(action_id, safe="")
 
     @staticmethod
     def _workspace_path(workspace: str, resource: str) -> str:

@@ -100,6 +100,52 @@ final class MivuClient
         return $this->send('POST', $path, $body, true, false);
     }
 
+    /** Lists the workspace's pending actions, optionally only those in one state. */
+    public function actions(string $workspace, ?string $state = null): array
+    {
+        $query = $state === null ? '' : '?state=' . rawurlencode($state);
+        return $this->send('GET', self::workspacePath($workspace, 'actions') . $query, null, true);
+    }
+
+    /** Shows one pending action. */
+    public function action(string $workspace, string $id): array
+    {
+        return $this->send('GET', self::actionPath($workspace, $id), null, true);
+    }
+
+    /** Approves a pending action, which sends its request. */
+    public function approveAction(string $workspace, string $id, ?string $note = null): array
+    {
+        return $this->decide($workspace, $id, 'approve', $note);
+    }
+
+    /** Rejects a pending action. */
+    public function rejectAction(string $workspace, string $id, ?string $note = null): array
+    {
+        return $this->decide($workspace, $id, 'reject', $note);
+    }
+
+    /** Rules an uncertain action 'done' or 'not_done', optionally after calling a read operation. */
+    public function reconcileAction(string $workspace, string $id, string $outcome, ?string $check = null): array
+    {
+        $body = ['outcome' => $outcome];
+        if ($check !== null) {
+            $body['check'] = $check;
+        }
+        return $this->send('POST', self::actionPath($workspace, $id) . '/reconcile', $body, true);
+    }
+
+    private function decide(string $workspace, string $id, string $verb, ?string $note): array
+    {
+        $body = $note === null ? new \stdClass() : ['note' => $note];
+        return $this->send('POST', self::actionPath($workspace, $id) . '/' . $verb, $body, true);
+    }
+
+    private static function actionPath(string $workspace, string $id): string
+    {
+        return self::workspacePath($workspace, 'actions') . '/' . rawurlencode($id);
+    }
+
     private static function workspacePath(string $workspace, string $resource): string
     {
         if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) !== 1) {
@@ -108,7 +154,7 @@ final class MivuClient
         return '/v1/workspaces/' . $workspace . '/' . $resource;
     }
 
-    private function send(string $method, string $path, ?array $payload, bool $authenticated, bool $array = true): mixed
+    private function send(string $method, string $path, array|object|null $payload, bool $authenticated, bool $array = true): mixed
     {
         $headers = ['Accept: application/json'];
         if ($authenticated) {

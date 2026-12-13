@@ -77,7 +77,50 @@ module Mivu
       request(Net::HTTP::Post, path, body, true)
     end
 
+    # Lists the workspace's pending actions, optionally only those in one state.
+    def actions(workspace, state = nil)
+      query = state.nil? ? "" : "?state=#{encode(state)}"
+      request(Net::HTTP::Get, workspace_path(workspace, "actions") + query, nil, true)
+    end
+
+    # Shows one pending action.
+    def action(workspace, id)
+      request(Net::HTTP::Get, action_path(workspace, id), nil, true)
+    end
+
+    # Approves a pending action, which sends its request.
+    def approve_action(workspace, id, note = nil)
+      decide(workspace, id, "approve", note)
+    end
+
+    # Rejects a pending action.
+    def reject_action(workspace, id, note = nil)
+      decide(workspace, id, "reject", note)
+    end
+
+    # Rules an uncertain action "done" or "not_done", optionally after calling a read operation.
+    def reconcile_action(workspace, id, outcome, check = nil)
+      body = { "outcome" => outcome }
+      body["check"] = check unless check.nil?
+      request(Net::HTTP::Post, "#{action_path(workspace, id)}/reconcile", body, true)
+    end
+
     private
+
+    def decide(workspace, id, verb, note)
+      body = note.nil? ? {} : { "note" => note }
+      request(Net::HTTP::Post, "#{action_path(workspace, id)}/#{verb}", body, true)
+    end
+
+    def action_path(workspace, id)
+      raise ArgumentError, "Supply a pending action ID." unless id.is_a?(String)
+
+      "#{workspace_path(workspace, "actions")}/#{encode(id)}"
+    end
+
+    def encode(value)
+      URI.encode_www_form_component(value).gsub("+", "%20")
+    end
 
     def parse_origin(origin)
       problem = "Use an HTTPS origin or a loopback HTTP origin."

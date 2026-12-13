@@ -22,6 +22,17 @@ const failure = async (action: () => Promise<unknown>) => {
 const workflow = await client.run(workspace, {
   mode: "workflow", tool: env("MIVU_SDK_TOOL"), args: JSON.parse(env("MIVU_SDK_ARGS")),
 });
+const reviewer = new MivuClient(env("MIVU_SDK_ORIGIN"), env("MIVU_SDK_REVIEWER_TOKEN"));
+const approveId = env("MIVU_SDK_APPROVE_ACTION");
+const rejectId = env("MIVU_SDK_REJECT_ACTION");
+const actions = {
+  pending: (await client.actions(workspace, "pending")).map((action) => action.id),
+  shown: await client.action(workspace, approveId),
+  approved: await client.approveAction(workspace, approveId, "Approved by the SDK."),
+  rejected: await client.rejectAction(workspace, rejectId),
+  conflict: await failure(() => client.approveAction(workspace, rejectId)),
+  reconciled: await reviewer.reconcileAction(workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done"),
+};
 const native = await client.run(workspace, { mode: "native", question: env("MIVU_SDK_QUESTION") });
 console.log(JSON.stringify({
   health: await client.health(),
@@ -37,4 +48,5 @@ console.log(JSON.stringify({
   native,
   runs: (await client.runs(workspace)).map((run) => run.id),
   automations: await client.automation(workspace, { action: "list" }),
+  actions,
 }));
