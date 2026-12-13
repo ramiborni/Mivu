@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type Ref } from "react";
 import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type PendingAction, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
 import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
-import { ago, since, duration, hue, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
+import { ago, since, duration, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
 type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" }
   | { kind: "actions" } | { kind: "action"; id: string };
@@ -22,7 +22,7 @@ export function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [view, setView] = useState<View>({ kind: "new" });
   const [pending, setPending] = useState<Pending | null>(null);
-  const [inspector, setInspector] = useState(() => window.innerWidth >= 1280);
+  const [inspector, setInspector] = useState(false);
   const active = connections.find((c) => keyOf(c) === activeKey) ?? null;
   const [menu, setMenu] = useState(drawerClosed);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -115,22 +115,22 @@ export function App() {
     <div className={"app" + (inspector && active && !connecting ? " with-inspector" : "") + (menu.open ? " menu-open" : "")}>
       {menu.open && <div className="scrim" aria-hidden="true" onClick={() => menuEvent("outside")} />}
       <Sidebar ref={sidebar} connections={connections} active={active} overview={overview} view={view} pending={pending}
-        onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); menuEvent("navigate"); }}
+        onClose={() => menuEvent("toggle")} onSelect={(c) => { setActiveKey(keyOf(c)); setConnecting(false); menuEvent("navigate"); }}
         onConnect={() => { setConnecting(true); menuEvent("navigate"); }} onDisconnect={disconnect}
         onView={(next) => { setConnecting(false); setView(next); menuEvent("navigate"); }} />
-      <main className="main" id="main">
+      <main inert={menu.open} className="main" id="main">
         <header className="topbar">
           <button ref={menuButton} className="icon-button menu-button" onClick={() => menuEvent("toggle")}
             aria-label="Menu" aria-expanded={menu.open} aria-controls="studio-nav">
             <Icon name={menu.open ? "x" : "menu"} />
           </button>
           <div className="crumbs">
-            {active && !connecting && <span className="crumb-ws">{active.workspace}</span>}
+            {active && !connecting && <span className="crumb-ws"><Icon name="workspace" />{active.workspace}</span>}
             {active && !connecting && <span className="crumb-sep" aria-hidden="true">/</span>}
             <h1 className="crumb-title" title={title}>{title}</h1>
           </div>
           {active && !connecting && (
-            <button className="icon-button" onClick={() => setInspector((open) => !open)}
+            <button className="icon-button panel-toggle" onClick={() => setInspector((open) => !open)}
               aria-pressed={inspector} aria-label={inspector ? "Hide workspace panel" : "Show workspace panel"}>
               <Icon name="panel" />
             </button>
@@ -157,29 +157,31 @@ export function App() {
 }
 
 function Sidebar(props: {
-  ref?: Ref<HTMLElement>;
+  ref?: Ref<HTMLElement>; onClose: () => void;
   connections: Connection[]; active: Connection | null; overview: Overview | null; view: View; pending: Pending | null;
   onSelect: (c: Connection) => void; onConnect: () => void; onDisconnect: (c: Connection) => void; onView: (v: View) => void;
 }) {
   const { overview, view } = props;
+  const [filter, setFilter] = useState("");
+  const history = overview?.runs.filter((run) => (run.question ?? run.mode ?? "").toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
   const pendingSkills = overview?.proposals.filter((p) => p.status === "pending").length ?? 0;
   const waitingJobs = overview?.jobs.filter((j) => j.state === "waiting_approval").length ?? 0;
   const waitingActions = overview?.actions.filter((a) => a.state === "pending" || a.state === "uncertain").length ?? 0;
   return (
     <nav ref={props.ref} id="studio-nav" className="sidebar" aria-label="Studio">
-      <div className="brand"><Mark /><span>Mivu Studio</span></div>
+      <div className="brand"><Mark /><span>Mivu <span className="muted">Studio</span></span><button className="menu-button icon-button" onClick={props.onClose} aria-label="Close menu"><Icon name="x" /></button></div>
       <button className="new-run" onClick={() => props.onView({ kind: "new" })} disabled={!props.active}>
         <Icon name="plus" /><span>New run</span><span className="new-run-keys"><Kbd>Ctrl</Kbd><Kbd>N</Kbd></span>
       </button>
       <div className="nav-list">
         <NavItem icon="runs" label="Runs" current={view.kind === "new" || view.kind === "run"} count={overview?.runs.length}
           onClick={() => props.onView({ kind: "new" })} disabled={!props.active} />
+        <NavItem icon="inbox" label="Pending actions" current={view.kind === "actions" || view.kind === "action"} badge={waitingActions}
+          onClick={() => props.onView({ kind: "actions" })} disabled={!props.active} />
         <NavItem icon="skills" label="Skills" current={view.kind === "skills" || view.kind === "skill"} badge={pendingSkills}
           onClick={() => props.onView({ kind: "skills" })} disabled={!props.active} />
         <NavItem icon="clock" label="Automations" current={view.kind === "automations"} badge={waitingJobs}
           onClick={() => props.onView({ kind: "automations" })} disabled={!props.active} />
-        <NavItem icon="inbox" label="Pending actions" current={view.kind === "actions" || view.kind === "action"} badge={waitingActions}
-          onClick={() => props.onView({ kind: "actions" })} disabled={!props.active} />
       </div>
 
       <div className="section-label">
@@ -192,7 +194,7 @@ function Sidebar(props: {
           return (
             <div key={keyOf(c)} className={"workspace" + (selected ? " selected" : "")}>
               <button className="workspace-main" onClick={() => props.onSelect(c)} aria-current={selected ? "true" : undefined}>
-                <span className="avatar" style={{ "--h": hue(c.workspace) } as CSSProperties}>{initials(c.workspace)}</span>
+                <span className="avatar">{initials(c.workspace)}</span>
                 <span className="workspace-text">
                   <span className="workspace-name">{c.workspace}</span>
                   <span className="workspace-meta">{c.actor} · {c.role}</span>
@@ -209,21 +211,22 @@ function Sidebar(props: {
       {props.active && overview && (
         <div className="history">
           <div className="section-label"><span>Recent runs</span></div>
+          {overview.runs.length > 0 && <label className="search"><Icon name="search" /><input type="search" aria-label="Search runs" placeholder="Search runs" value={filter} onChange={(e) => setFilter(e.target.value)} /></label>}
           <ul className="history-list">
             {props.pending && (
               <li><span className="history-item current"><Dot value="running" /><span className="history-q">{props.pending.question}</span>
                 <span className="history-t">now</span></span></li>
             )}
-            {overview.runs.slice(0, 40).map((run) => (
+            {history.slice(0, 40).map((run) => (
               <li key={run.id}>
                 <button className={"history-item" + (view.kind === "run" && view.id === run.id ? " current" : "")}
                   onClick={() => props.onView({ kind: "run", id: run.id })}>
-                  <Dot value={run.status} /><span className="history-q">{run.question ?? run.mode}</span>
+                  <span className={"history-status tone-" + run.status} role="img" aria-label={run.status.replace(/_/g, " ")}><Icon name={run.status === "completed" ? "check" : run.status === "failed" ? "x" : "inbox"} size={14} /></span><span className="history-q">{run.question ?? run.mode}</span>
                   <span className="history-t">{ago(run.startedAt)}</span>
                 </button>
               </li>
             ))}
-            {!overview.runs.length && !props.pending && <li className="history-empty">No runs yet</li>}
+            {!history.length && !props.pending && <li className="history-empty">{filter ? "No matching runs" : "No runs yet"}</li>}
           </ul>
         </div>
       )}
@@ -260,22 +263,23 @@ function Connect({ onConnected, onCancel }: { onConnected: (c: Connection) => vo
     } finally { setBusy(false); }
   };
   return (
-    <div className="center">
+    <div className="center entry">
       <form className="connect" onSubmit={submit}>
-        <div className="connect-icon"><Icon name="plug" size={20} /></div>
+        <Mark />
         <h2>Connect a workspace</h2>
-        <p className="muted">Use a member's workspace credential from <code>.mivu/skill-policy.json</code>. Studio keeps it in this tab only.</p>
+        <p className="muted">Enter the workspace ID and a member credential configured in <code>.mivu/skill-policy.json</code>.</p>
         <label className="field"><span>Workspace</span>
           <input value={workspace} onChange={(e) => setWorkspace(e.target.value)} placeholder="acme" autoComplete="off" spellCheck={false} required autoFocus />
         </label>
         <label className="field"><span>Credential</span>
-          <input value={token} onChange={(e) => setToken(e.target.value)} type="password" autoComplete="off" required
+          <input value={token} onChange={(e) => setToken(e.target.value)} placeholder="Paste your token" type="password" autoComplete="off" required
             aria-invalid={error ? true : undefined} aria-describedby={error ? "connect-error" : undefined} />
         </label>
+        <p className="privacy"><Icon name="shield" size={14} />Credentials stay in this tab.</p>
         {error && <p className="field-error" id="connect-error" role="alert">{error}</p>}
         <div className="row end">
           {onCancel && <button type="button" className="button ghost" onClick={onCancel}>Cancel</button>}
-          <button className="button primary" disabled={busy || !workspace.trim() || !token.trim()}>{busy ? "Connecting…" : "Connect workspace"}</button>
+          <button className="button primary" disabled={busy || !workspace.trim() || !token.trim()}>{busy ? "Connecting…" : "Connect workspace"}<Icon name="chevron" /></button>
         </div>
       </form>
     </div>
@@ -842,7 +846,7 @@ function Inspector({ overview, onOpenSkill }: { overview: Overview | null; onOpe
       {!overview ? <p className="muted">Loading…</p> : (
         <>
           <div className="panel">
-            <div className="panel-row"><span className="avatar" style={{ "--h": hue(overview.workspace) } as CSSProperties}>{initials(overview.workspace)}</span>
+            <div className="panel-row"><span className="avatar">{initials(overview.workspace)}</span>
               <div><div className="panel-title">{overview.workspace}</div><div className="muted small-text">{overview.actor.id} · {overview.actor.role}</div></div></div>
             <div className="stats">
               <div><b>{stats.runs}</b><span>runs</span></div>
