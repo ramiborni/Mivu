@@ -9,7 +9,7 @@ Mivu gives an existing application agents that act with each user's own permissi
 - `mivu init` from OpenAPI 3.0/3.1 or Swagger 2.0: reviewable proposals, explicit approval, typed path and query inputs, and contract sync when the host's API changes.
 - `mivu tool call` and `mivu run`: an agent loop over approved read-only tools, with every step traced and the host deciding access on each call.
 - Workspace skills: propose, review, replay on held-out cases, promote, and roll back, with each workspace's skills isolated from the others.
-- Studio: a local app to run the agent with each tool call streamed as it happens, review skill proposals beside their replays, and approve pending actions.
+- Studio: a local app to run the agent with each tool call streamed as it happens, review skill proposals beside their replays, promote or roll back skills, and approve pending actions.
 - A Gitea quickstart and a comparison of the same agent with and without a learned skill.
 
 **Experimental** (interfaces may change)
@@ -26,7 +26,7 @@ v0.1 registers read-only (GET) operations only.
 - **Writes with approval.** Register POST, PUT, PATCH, and DELETE operations with a risk level, require approval before they run, and record operation receipts so a retry cannot repeat an effect.
 - **Richer discovery.** Request bodies, array and object inputs, response summaries, and more authentication schemes.
 - **Learning from corrections.** Draft a skill proposal from a user's correction in a run, with its supporting trace and suggested replay cases.
-- **Studio.** Skill revision history, promotion and rollback from Studio, and run search.
+- **Studio.** Skill revision history and run search.
 - **Server.** Packaged builds, shared storage, and a stable protocol once the experimental API settles.
 
 ## Later
