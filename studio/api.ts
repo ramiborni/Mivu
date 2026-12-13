@@ -4,6 +4,8 @@ export type Connection = { workspace: string; token: string; actor: string; role
 
 export type Step = {
   tool: string;
+  /** From Studio run start to step completion, including model time. */
+  elapsedMs?: number;
   args: Record<string, unknown>;
   status: "completed" | "failed" | "proposed";
   result?: unknown;
