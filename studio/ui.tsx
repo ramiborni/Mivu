@@ -3,6 +3,7 @@ import type { ReactNode, SVGProps } from "react";
 /** 16px line icons drawn on a 24-unit grid, stroked in currentColor. */
 const paths = {
   workspace: "M3 6h7l2 2h9v11H3z",
+  filter: "M3 5h18l-7 8v5l-4 2v-7z",
   plus: "M12 5v14M5 12h14",
   arrowUp: "M12 19V5M5 12l7-7 7 7",
   runs: "M4 4h16v13H9l-5 4zM8 9h8M8 13h5",
@@ -37,7 +38,7 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
 export function Mark() {
   return (
     <svg className="mark" width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-      <path fill="var(--accent)" d="M1 26V6h6l9 11 9-11h6v20h-6V15l-9 11-9-11v11z" />
+      <path fill="currentColor" d="M1 26V6h6l9 11 9-11h6v20h-6V15l-9 11-9-11v11z" />
     </svg>
   );
 }
