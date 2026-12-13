@@ -5,14 +5,14 @@
  * manage inboxes, and shows an agent only the conversations of inboxes they belong to (401 otherwise).
  */
 type User = { id: number; name: string; email: string; token: string };
-type Conversation = { id: number; display_id: number; account_id: number; inbox_id: number; status: string; assignee_id: number | null; messages: { content: string; message_type: number; private: boolean; sender_id: number | null }[] };
+type Conversation = { id: number; display_id: number; account_id: number; inbox_id: number; status: string; assignee_id: number | null; contact_id: number; messages: { content: string; message_type: number; private: boolean; sender_id: number | null }[] };
 
 export function startFakeChatwoot(platformToken: string) {
   const accounts: { id: number; name: string }[] = [];
   const users: User[] = [];
   const roles = new Map<string, string>(); // `${account}:${user}` -> role
   const inboxes: { id: number; account_id: number; name: string; members: number[] }[] = [];
-  const contacts: { id: number; account_id: number; name: string; source_id: string }[] = [];
+  const contacts: { id: number; account_id: number; name: string; email: string; source_id: string }[] = [];
   const conversations: Conversation[] = [];
   const requests: string[] = [];
   let tokens = 0;
@@ -90,7 +90,7 @@ export function startFakeChatwoot(platformToken: string) {
       }
       if (request.method === "POST" && rest === "contacts") {
         if (!inboxes.some((inbox) => inbox.id === body.inbox_id && inbox.account_id === accountId)) return json({ message: "inbox" }, 422);
-        const contact = { id: contacts.length + 1, account_id: accountId, name: body.name, source_id: crypto.randomUUID() };
+        const contact = { id: contacts.length + 1, account_id: accountId, name: body.name, email: body.email, source_id: crypto.randomUUID() };
         contacts.push(contact);
         return json({ payload: { contact: { id: contact.id, name: contact.name, email: body.email },
           contact_inbox: { inbox: { id: body.inbox_id }, source_id: contact.source_id } } });
@@ -101,7 +101,7 @@ export function startFakeChatwoot(platformToken: string) {
         if (!contact || !inbox || contact.id !== body.contact_id) return json({ message: "source_id is invalid" }, 422);
         const display = conversations.filter((entry) => entry.account_id === accountId).length + 1;
         const conversation: Conversation = { id: conversations.length + 1, display_id: display, account_id: accountId, inbox_id: inbox.id,
-          status: "open", assignee_id: null, messages: body.message ? [{ content: body.message.content, message_type: 0, private: false, sender_id: null }] : [] };
+          status: "open", assignee_id: null, contact_id: contact.id, messages: body.message ? [{ content: body.message.content, message_type: 0, private: false, sender_id: null }] : [] };
         conversations.push(conversation);
         return json({ id: display, account_id: accountId, inbox_id: inbox.id });
       }
@@ -109,7 +109,7 @@ export function startFakeChatwoot(platformToken: string) {
         const page = Number(url.searchParams.get("page") ?? "1");
         const visible = conversations.filter((entry) => entry.account_id === accountId && sees(entry));
         return json({ data: { meta: { all_count: visible.length },
-          payload: visible.slice((page - 1) * 25, page * 25).map(({ messages, display_id, ...entry }) => ({ ...entry, id: display_id })) } });
+          payload: visible.slice((page - 1) * 25, page * 25).map(({ messages, display_id, contact_id: _contact, ...entry }) => ({ ...entry, id: display_id })) } });
       }
       const one = rest.match(/^conversations\/(\d+)(?:\/(messages|toggle_status|assignments))?$/);
       if (one) {
@@ -117,8 +117,10 @@ export function startFakeChatwoot(platformToken: string) {
         if (!conversation) return json({ error: "not found" }, 404);
         if (!sees(conversation)) return unauthorized();
         if (request.method === "GET" && !one[2]) {
-          const { messages, display_id, ...entry } = conversation;
-          return json({ ...entry, id: display_id, messages });
+          const { messages, display_id, contact_id, ...entry } = conversation;
+          // Like Chatwoot, the details carry the customer as meta.sender.
+          const contact = contacts.find((item) => item.id === contact_id)!;
+          return json({ ...entry, id: display_id, messages, meta: { sender: { id: contact.id, name: contact.name, email: contact.email } } });
         }
         if (request.method === "GET" && one[2] === "messages") return json({ payload: conversation.messages });
         if (request.method === "POST" && one[2] === "messages") {

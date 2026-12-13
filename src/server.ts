@@ -272,17 +272,18 @@ async function handleAction(root: string, request: Request, workspace: string, i
       }
       return json(await reconcilePendingAction(root, workspace, actor, id, outcome, check === undefined ? {} : { check }));
     }
-    const { note, suggestedBody, draft } = body;
-    const allowed = verb === "reject" ? ["note", "suggestedBody", "draft"] : ["note"];
+    const { note, suggestedBody, draft, judge } = body;
+    const allowed = verb === "reject" ? ["note", "suggestedBody", "draft", "judge"] : ["note"];
     if ((note !== undefined && (typeof note !== "string" || note.length > 4_000)) || (draft !== undefined && typeof draft !== "boolean")
+      || (judge !== undefined && typeof judge !== "boolean")
       || Object.keys(body).some((key) => !allowed.includes(key))) {
       throw new ToolError("invalid_request", verb === "reject"
-        ? "Supply an optional note of at most 4000 characters, an optional suggestedBody and an optional boolean draft."
+        ? "Supply an optional note of at most 4000 characters, an optional suggestedBody, an optional boolean draft and an optional boolean judge."
         : "Supply an optional note of at most 4000 characters.");
     }
     const decided = await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected", {
       ...(note === undefined ? {} : { note: note as string }), ...(suggestedBody === undefined ? {} : { suggestedBody }),
-      ...(draft === undefined ? {} : { draft: draft as boolean }) });
+      ...(draft === undefined ? {} : { draft: draft as boolean }), ...(judge === undefined ? {} : { judge: judge as boolean }) });
     // A rejection with the draft flag drafts at once; a drafting failure is reported next to the recorded rejection.
     const correction = draft === true ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
     return json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
