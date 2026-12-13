@@ -3,6 +3,7 @@ package dev.mivu;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -132,6 +133,83 @@ public final class MivuClient {
         body.put("action", action);
         if (input != null) body.put("input", input);
         return send("POST", path, body, true);
+    }
+
+    /** Lists all of the workspace's pending actions. */
+    public List<Map<String, Object>> actions(String workspace) {
+        return actions(workspace, null);
+    }
+
+    /** Lists the workspace's pending actions in one state, or all of them when state is null. */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> actions(String workspace, String state) {
+        String path = workspacePath(workspace, "actions") + (state == null ? "" : "?state=" + encode(state));
+        Object value = send("GET", path, null, true);
+        if (!(value instanceof List)) throw invalid(200);
+        List<Map<String, Object>> actions = new ArrayList<>();
+        for (Object item : (List<Object>) value) {
+            if (!(item instanceof Map)) throw invalid(200);
+            actions.add((Map<String, Object>) item);
+        }
+        return actions;
+    }
+
+    /** Shows one pending action. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> action(String workspace, String id) {
+        return (Map<String, Object>) object(send("GET", actionPath(workspace, id), null, true));
+    }
+
+    /** Approves a pending action, which sends its request. */
+    public Map<String, Object> approveAction(String workspace, String id) {
+        return approveAction(workspace, id, null);
+    }
+
+    /** Approves a pending action with a note, or none when note is null. */
+    public Map<String, Object> approveAction(String workspace, String id, String note) {
+        return decide(workspace, id, "approve", note);
+    }
+
+    /** Rejects a pending action. */
+    public Map<String, Object> rejectAction(String workspace, String id) {
+        return rejectAction(workspace, id, null);
+    }
+
+    /** Rejects a pending action with a note, or none when note is null. */
+    public Map<String, Object> rejectAction(String workspace, String id, String note) {
+        return decide(workspace, id, "reject", note);
+    }
+
+    /** Rules an uncertain action "done" or "not_done". */
+    public Map<String, Object> reconcileAction(String workspace, String id, String outcome) {
+        return reconcileAction(workspace, id, outcome, null);
+    }
+
+    /** Rules an uncertain action "done" or "not_done" after calling the named read operation, unless check is null. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> reconcileAction(String workspace, String id, String outcome, String check) {
+        String path = actionPath(workspace, id) + "/reconcile";
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", outcome);
+        if (check != null) body.put("check", check);
+        return (Map<String, Object>) object(send("POST", path, body, true));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> decide(String workspace, String id, String verb, String note) {
+        String path = actionPath(workspace, id) + "/" + verb;
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (note != null) body.put("note", note);
+        return (Map<String, Object>) object(send("POST", path, body, true));
+    }
+
+    private static String actionPath(String workspace, String id) {
+        if (id == null) throw new IllegalArgumentException("Supply a pending action ID.");
+        return workspacePath(workspace, "actions") + "/" + encode(id);
+    }
+
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private static String workspacePath(String workspace, String resource) {

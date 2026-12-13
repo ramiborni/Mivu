@@ -55,6 +55,20 @@ func main() {
 	_, deniedErr := client.Runs(ctx, env("MIVU_SDK_OTHER_WORKSPACE"))
 	_, invalidErr := client.Automation(ctx, workspace, "approve", "")
 	workflow := must(client.Run(ctx, workspace, mivu.Workflow(env("MIVU_SDK_TOOL"), args)))
+	reviewer := must(mivu.NewClient(env("MIVU_SDK_ORIGIN"), env("MIVU_SDK_REVIEWER_TOKEN")))
+	approveID, rejectID := env("MIVU_SDK_APPROVE_ACTION"), env("MIVU_SDK_REJECT_ACTION")
+	pending := []string{}
+	for _, action := range must(client.Actions(ctx, workspace, "pending")) {
+		pending = append(pending, action.ID)
+	}
+	shown := must(client.Action(ctx, workspace, approveID))
+	approved := must(client.ApproveAction(ctx, workspace, approveID, "Approved by the SDK."))
+	rejected := must(client.RejectAction(ctx, workspace, rejectID, ""))
+	_, conflictErr := client.ApproveAction(ctx, workspace, rejectID, "")
+	actions := map[string]any{
+		"pending": pending, "shown": shown, "approved": approved, "rejected": rejected, "conflict": failure(conflictErr),
+		"reconciled": must(reviewer.ReconcileAction(ctx, workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done", "")),
+	}
 	native := must(client.Run(ctx, workspace, mivu.Native(env("MIVU_SDK_QUESTION"))))
 	ids := []string{}
 	for _, run := range must(client.Runs(ctx, workspace)) {
@@ -70,6 +84,7 @@ func main() {
 		"native":       native,
 		"runs":         ids,
 		"automations":  must(client.Automation(ctx, workspace, "list", "")),
+		"actions":      actions,
 	}
 	must(0, json.NewEncoder(os.Stdout).Encode(report))
 }

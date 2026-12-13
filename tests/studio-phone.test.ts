@@ -3,7 +3,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { proposeAction } from "../src/pending-actions";
 
 const repo = resolve(import.meta.dir, "..");
 const candidates = [process.env.MIVU_BROWSER,
@@ -52,7 +54,9 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
     const root = mkdtempSync(join(tmpdir(), "mivu-phone-"));
     const profile = mkdtempSync(join(tmpdir(), "mivu-phone-browser-"));
     dirs.push(root, profile);
-    const studio = Bun.spawn(["bun", "src/cli.ts", "studio", "--root", root, "--port", "0"], { cwd: repo, stdout: "pipe", stderr: "ignore" });
+    await seedInbox(root);
+    const studio = Bun.spawn(["bun", "src/cli.ts", "studio", "--root", root, "--port", "0"],
+      { cwd: repo, stdout: "pipe", stderr: "ignore", env: { ...process.env, MIVU_PHONE_DEV: inboxToken, MIVU_PHONE_DEV_HOST: "unused" } });
     children.push(studio);
     const reader = studio.stdout.getReader();
     let out = "";
@@ -86,6 +90,35 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
   const connected = JSON.stringify([{ workspace: "acme", token: "not-a-real-token", actor: "carol", role: "reviewer" }]);
 
   for (const [width, height] of [[390, 844], [320, 640]])
+    test(`${width}×${height} pending actions inbox: no sideways scroll, 44px targets, blocked approval explained`, async () => {
+      await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      await send("Page.navigate", { url: base });
+      await until(`document.readyState === "complete" && !!document.querySelector(".menu-button")`, "Studio");
+      const inbox = JSON.stringify([{ workspace: "acme", token: inboxToken, actor: "dev-a", role: "contributor" }]);
+      await ev(`sessionStorage.clear(); sessionStorage.setItem("mivu.studio.connections", ${JSON.stringify(inbox)}); location.reload(); true`);
+      await Bun.sleep(300);
+      await until(`document.readyState === "complete" && !!document.querySelector(".menu-button")`, "Studio after reload");
+      await ev(`document.querySelector(".menu-button").click(); true`);
+      await until(`[...document.querySelectorAll(".nav-item")].some((b) => b.textContent.includes("Pending actions") && b.querySelector(".badge")?.textContent === "2")`, "the inbox badge");
+      await ev(`[...document.querySelectorAll(".nav-item")].find((b) => b.textContent.includes("Pending actions")).click(); true`);
+      await until(`document.querySelectorAll(".action-card").length === 2`, "the inbox");
+      await Bun.sleep(400);
+      const page = await ev(`(() => {
+        const cards = [...document.querySelectorAll(".action-card")];
+        const high = cards.find((c) => c.querySelector(".risk-high"));
+        const medium = cards.find((c) => c.querySelector(".risk-medium"));
+        const approve = (c) => [...c.querySelectorAll("button")].find((b) => b.textContent.includes("Approve"));
+        return { method: high.querySelector(".method").textContent, body: medium.querySelector(".json").textContent.includes('"text": "Stale."'),
+          expiry: !!medium.querySelector(".expiry"), highBlocked: approve(high).disabled, reason: high.querySelector(".blocked-reason")?.textContent,
+          mediumOpen: !approve(medium).disabled };
+      })()`);
+      expect(page).toEqual({ method: "DELETE", body: true, expiry: true, highBlocked: true, mediumOpen: true,
+        reason: "A workspace reviewer other than the requester must approve this action." });
+      const m = await ev(measure);
+      expect({ overflow: m.scrollWidth > m.innerWidth, small: m.small }).toEqual({ overflow: false, small: [] });
+    }, 30_000);
+
+  for (const [width, height] of [[390, 844], [320, 640]])
     for (const state of ["no workspace", "a workspace"] as const)
       test(`${width}×${height} with ${state}: no sideways scroll and 44px targets, drawer closed and open`, async () => {
         await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
@@ -106,3 +139,27 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
         expect({ drawer: "open", overflow: open.scrollWidth > open.innerWidth, small: open.small }).toEqual({ drawer: "open", overflow: false, small: [] });
       }, 30_000);
 });
+
+const inboxToken = "phone-inbox-token";
+
+/** A workspace with two pending actions requested by dev-a: a medium-risk comment and a high-risk delete. */
+async function seedInbox(root: string) {
+  mkdirSync(join(root, ".mivu"), { recursive: true });
+  writeFileSync(join(root, ".mivu", "skill-policy.json"), JSON.stringify({ schemaVersion: 1, workspaces: { acme: [
+    { id: "dev-a", role: "contributor", tokenEnv: "MIVU_PHONE_DEV", hostTokenEnv: "MIVU_PHONE_DEV_HOST" }] } }));
+  const sha = "d".repeat(64);
+  const base = { baseUrlEnv: "MIVU_PHONE_HOST_URL", bearerTokenEnv: "MIVU_PHONE_BINDING" };
+  const body = { type: "object", required: ["text"], additionalProperties: false, properties: { text: { type: "string" } } };
+  const writes = {
+    commentCreate: { method: "POST", path: "/repos/{repo}/issues/{id}/comments", ...base, query: [], body, risk: "medium", reviewerRequired: false },
+    repoDelete: { method: "DELETE", path: "/repos/{repo}", ...base, query: [], risk: "high", reviewerRequired: false },
+  };
+  const approval = (name: keyof typeof writes, risk: "medium" | "high") => ({ source: { path: "openapi.json", sha256: sha }, binding: writes[name],
+    inputs: [], auth: { fingerprint: sha, schemes: ["Token"], mappedBearer: null },
+    write: { suggestedRisk: risk, riskSource: "method", risk, reviewerRequired: false } });
+  writeFileSync(join(root, ".mivu", "bindings.json"), JSON.stringify({ schemaVersion: 1, tools: {}, writes,
+    contractSync: { revision: "r1", approvals: { commentCreate: approval("commentCreate", "medium"), repoDelete: approval("repoDelete", "high") } } }));
+  const actor = { id: "dev-a", role: "contributor" as const, hostTokenEnv: "MIVU_PHONE_DEV_HOST" };
+  await proposeAction(root, "acme", actor, "run-phone-1", "commentCreate", { repo: "mivu", id: "7", body: { text: "Stale." } });
+  await proposeAction(root, "acme", actor, "run-phone-2", "repoDelete", { repo: "mivu" });
+}

@@ -132,6 +132,8 @@ pub struct Capabilities {
     pub version: u32,
     pub modes: Vec<String>,
     pub automation: bool,
+    #[serde(default)]
+    pub actions: bool,
 }
 
 /// Talks to one Mivu server with one workspace bearer token.
@@ -223,6 +225,71 @@ impl Client {
         )
     }
 
+    /// Lists the workspace's pending actions, optionally only those in one state.
+    pub fn actions(&self, workspace: &str, state: Option<&str>) -> Result<Vec<Value>, Error> {
+        let mut path = workspace_path(workspace, "actions")?;
+        if let Some(state) = state {
+            path = format!("{path}?state={}", encode(state));
+        }
+        self.request("GET", &path, None, true)
+    }
+
+    /// Shows one pending action.
+    pub fn action(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        self.request("GET", &action_path(workspace, id)?, None, true)
+    }
+
+    /// Approves a pending action, which sends its request.
+    pub fn approve_action(
+        &self,
+        workspace: &str,
+        id: &str,
+        note: Option<&str>,
+    ) -> Result<Value, Error> {
+        self.decide(workspace, id, "approve", note)
+    }
+
+    /// Rejects a pending action.
+    pub fn reject_action(
+        &self,
+        workspace: &str,
+        id: &str,
+        note: Option<&str>,
+    ) -> Result<Value, Error> {
+        self.decide(workspace, id, "reject", note)
+    }
+
+    /// Rules an uncertain action `done` or `not_done`, optionally after a read check.
+    pub fn reconcile_action(
+        &self,
+        workspace: &str,
+        id: &str,
+        outcome: &str,
+        check: Option<&str>,
+    ) -> Result<Value, Error> {
+        let mut body = json!({ "outcome": outcome });
+        if let Some(check) = check {
+            body["check"] = Value::from(check);
+        }
+        let path = format!("{}/reconcile", action_path(workspace, id)?);
+        self.request("POST", &path, Some(body), true)
+    }
+
+    fn decide(
+        &self,
+        workspace: &str,
+        id: &str,
+        verb: &str,
+        note: Option<&str>,
+    ) -> Result<Value, Error> {
+        let mut body = json!({});
+        if let Some(note) = note {
+            body["note"] = Value::from(note);
+        }
+        let path = format!("{}/{verb}", action_path(workspace, id)?);
+        self.request("POST", &path, Some(body), true)
+    }
+
     fn request<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
@@ -278,6 +345,26 @@ fn invalid(status: u16) -> Error {
         code: "invalid_response".into(),
         message: "Mivu returned invalid JSON.".into(),
     }
+}
+
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn action_path(workspace: &str, id: &str) -> Result<String, Error> {
+    Ok(format!(
+        "{}/{}",
+        workspace_path(workspace, "actions")?,
+        encode(id)
+    ))
 }
 
 fn workspace_path(workspace: &str, resource: &str) -> Result<String, Error> {
