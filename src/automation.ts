@@ -6,11 +6,11 @@ import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-po
 import { wasDenied } from "./expectations";
 import { runWorkspaceAgent } from "./workspace-agent";
 import { approveScheduleDestination, deliverEvent, proposeScheduleDestination, scheduleDestination } from "./destinations";
-import { proposeAction, writeToolDefinitions } from "./pending-actions";
+import { listPendingActions, proposeAction, writeToolDefinitions } from "./pending-actions";
 import type { JobRefusal } from "./operations";
 import { clock } from "./clock";
 
-export type AutomationAction = "propose" | "allow" | "activate" | "list" | "jobs" | "tick" | "approve" | "reject" | "deliver" | "reconcile" | "route";
+export type AutomationAction = "propose" | "allow" | "activate" | "list" | "jobs" | "tick" | "resume" | "approve" | "reject" | "deliver" | "reconcile" | "route";
 export type AutomationOptions = { writes?: string[]; routeTo?: string | null };
 
 /** Checks a proposed allowlist against the approved write operations, returning it sorted without repeats. */
@@ -21,10 +21,23 @@ async function reviewedWrites(root: string, writes: string[] = []) {
   return [...new Set(writes)].sort();
 }
 
+/** At most this many pending actions are created by one automation run; further writes are recorded as over the cap. */
+export const maxActionsPerRun = 5;
+/** A schedule pauses itself when this many of its actions are waiting for a decision. */
+export const maxWaitingActions = 20;
+
+function waitingActions(root: string, workspace: string, automationId: string) {
+  return listPendingActions(root, workspace, clock.now())
+    .filter((action) => action.state === "pending" && action.origin?.automationId === automationId).length;
+}
+const pauseReason = (count: number) => count + " of this schedule's actions are waiting for a decision (limit " + maxWaitingActions + ").";
+
 /**
  * Decides what a write proposed by an automation run becomes. A write on the schedule's reviewed allowlist is stored as
- * a pending action under the 0.2 rules, requested by the owner and linked to the schedule and job; anything else is
- * refused, recorded, and fails the run.
+ * a pending action under the 0.2 rules, requested by the owner and linked to the schedule and job. A write off the
+ * allowlist, a duplicate of an action pending or done in the last 24 hours, a write past the per-run cap, or one made
+ * while the schedule has too many waiting actions is not stored: it is recorded on the job, the model is told it was
+ * skipped, and the run goes on.
  */
 function automationWrites(root: string, workspace: string, owner: SkillActor, allowed: ReadonlySet<string>,
   origin: { automationId: string; jobId: string }) {
@@ -33,14 +46,20 @@ function automationWrites(root: string, workspace: string, owner: SkillActor, al
   return {
     actionIds, refusals, allowedWrites: allowed,
     async propose(runId: string, operation: string, args: Record<string, unknown>) {
-      if (!allowed.has(operation)) {
-        refusals.push({ operation, reason: "write_not_allowed" });
-        throw new ToolError("write_not_allowed", "The schedule's reviewed allowlist does not include this write.");
+      const skip = (reason: string, message: string) => { refusals.push({ operation, reason }); return { skipped: reason, message }; };
+      if (!allowed.has(operation)) return skip("write_not_allowed", "The schedule's reviewed allowlist does not include this write.");
+      if (actionIds.length >= maxActionsPerRun) return skip("over_cap", "This run already proposed " + maxActionsPerRun + " actions, the most one run may.");
+      if (waitingActions(root, workspace, origin.automationId) >= maxWaitingActions) {
+        return skip("schedule_paused", "The schedule has " + maxWaitingActions + " actions waiting for a decision.");
       }
-      // #41: duplicate skipping, the per-run cap and pausing the schedule decide here, before anything is stored.
-      const action = await proposeAction(root, workspace, owner, runId, operation, args, clock.now(), { origin });
-      actionIds.push(action.id);
-      return action.id;
+      try {
+        const action = await proposeAction(root, workspace, owner, runId, operation, args, clock.now(), { origin, skipDuplicates: true });
+        actionIds.push(action.id);
+        return action.id;
+      } catch (error) {
+        if (error instanceof ToolError && error.code === "skipped_duplicate") return skip("skipped_duplicate", error.message);
+        throw error;
+      }
     },
   };
 }
@@ -85,12 +104,21 @@ export async function runDueJob(root: string, workspace: string) {
       if (!(error instanceof ToolError)) throw error;
       return { ...store.finish(job, null, null), error: error.code };
     }
+    // A schedule with too many waiting actions pauses instead of running (#41).
+    const waiting = waitingActions(root, workspace, schedule.id);
+    if (waiting >= maxWaitingActions) {
+      store.pause(schedule.id, pauseReason(waiting));
+      return store.finish(job, null, null, { actionIds: [], refusals: [{ operation: "*", reason: "schedule_paused" }] });
+    }
     // Writes go through the schedule's reviewed allowlist (#40), the same path for tick and the scheduler.
     const writes = automationWrites(root, workspace, owner, new Set(schedule.writesApprovedBy ? schedule.writes : []),
       { automationId: schedule.id, jobId: job.id });
     const run = await runWorkspaceAgent(root, workspace, owner, schedule.question, { automation: writes });
     const notification = run.status === "completed" && !wasDenied(run) ? run.answer : null;
-    return store.finish(job, run.id, notification, writes);
+    const finished = store.finish(job, run.id, notification, writes);
+    const after = waitingActions(root, workspace, schedule.id);
+    if (after >= maxWaitingActions) store.pause(schedule.id, pauseReason(after));
+    return finished;
   } finally {
     store.close();
   }
@@ -126,6 +154,11 @@ export async function automationAction(root: string, workspace: string, actor: S
       if (!input) throw new ToolError("invalid_command", "Supply an automation ID.");
       if (store.automation(input).owner !== actor.id) requireReviewer(actor);
       return store.allow(input, await reviewedWrites(root, options.writes));
+    }
+    if (action === "resume") {
+      if (!input) throw new ToolError("invalid_command", "Supply an automation ID.");
+      if (store.automation(input).owner !== actor.id) requireReviewer(actor);
+      return store.resume(input);
     }
     requireReviewer(actor);
     if (action === "tick") {

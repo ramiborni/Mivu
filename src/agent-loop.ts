@@ -16,8 +16,17 @@ export type WriteOffer = {
    * Validates and stores the proposal, returning the pending action's ID, or null when the run only records the
    * proposal (replay and evaluation). Throws a ToolError for an invalid call.
    */
-  propose: (name: string, args: Record<string, unknown>) => Promise<string | null>;
+  propose: (name: string, args: Record<string, unknown>) => Promise<string | null | WriteSkipped>;
+  /**
+   * Set for automation runs: a proposal is returned to the model as a tool result and the run goes on, so one run may
+   * propose several writes. Otherwise the first proposal ends the run.
+   */
+  continueAfterProposal?: boolean;
 };
+/** A write the caller declined to store; the model is told why and the run goes on. */
+export type WriteSkipped = { skipped: string; message: string };
+/** Upper bound on write proposals in one continuing run, so a model that keeps proposing cannot loop forever. */
+export const maxWriteCalls = 20;
 
 export type LoopOutcome =
   | { status: "completed"; answer: string; steps: Step[] }
@@ -128,17 +137,26 @@ async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]): P
           || typeof call.function.name !== "string" || typeof call.function.arguments !== "string") {
           throw new ToolError("invalid_model_response", "The model returned an invalid tool call.");
         }
-        if (steps.length >= maxToolCalls) {
-          throw new ToolError("tool_call_limit", "The agent exceeded " + maxToolCalls + " tool calls for one request.");
-        }
         const name = call.function.name;
         const values = readArguments(call.function.arguments);
         const args = values ?? {};
-        if (input.writes && values && writes.some((tool) => tool.function.name === name)) {
-          // A write ends the run: nothing after the proposal reaches the host or the model.
-          const actionId = await input.writes.propose(name, values);
-          record({ tool: name, args, status: "proposed", actionId });
-          return { actionId };
+        const isWrite = !!(input.writes && values && writes.some((tool) => tool.function.name === name));
+        const writeSteps = steps.filter((step) => step.status === "proposed" || (step.status === "failed" && step.error === "write_skipped")).length;
+        if (isWrite ? writeSteps >= maxWriteCalls : steps.length - writeSteps >= maxToolCalls) {
+          throw new ToolError("tool_call_limit", "The agent exceeded " + maxToolCalls + " tool calls for one request.");
+        }
+        if (isWrite) {
+          const result = await input.writes!.propose(name, values!);
+          if (result !== null && typeof result === "object") {
+            const step = record({ tool: name, args, status: "failed", error: "write_skipped", message: result.skipped + ": " + result.message });
+            messages.push({ role: "tool", tool_call_id: call.id, content: toolContent(step) });
+            continue;
+          }
+          const step = record({ tool: name, args, status: "proposed", actionId: result });
+          // Outside automation a write ends the run: nothing after the proposal reaches the host or the model.
+          if (!input.writes!.continueAfterProposal) return { actionId: result };
+          messages.push({ role: "tool", tool_call_id: call.id, content: toolContent(step) });
+          continue;
         }
         const definition = input.tools.find((tool) => tool.function.name === name)?.function;
         const parameters = values && stringArguments(values);
