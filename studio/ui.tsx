@@ -111,7 +111,9 @@ export function Prose({ text }: { text: string }) {
 
 export function Json({ value, limit = 6000 }: { value: unknown; limit?: number }) {
   const text = JSON.stringify(value, null, 2) ?? "undefined";
-  return <pre className="json">{text.length > limit ? text.slice(0, limit) + "\n… " + (text.length - limit) + " more characters" : text}</pre>;
+  const visible = text.length > limit ? text.slice(0, limit) + "\n… " + (text.length - limit) + " more characters" : text;
+  return <pre className="json">{visible.split(/("(?:[^"\\]|\\.)*")/g).map((part, index, parts) =>
+    index % 2 ? <span key={index} className={parts[index + 1]?.startsWith(":") ? "key" : "string"}>{part}</span> : part)}</pre>;
 }
 
 export function initials(name: string) {

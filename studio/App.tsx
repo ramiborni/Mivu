@@ -434,6 +434,7 @@ function SkillsView({ overview, onOpen }: { overview: Overview | null; onOpen: (
   const decided = overview.proposals.filter((p) => p.status !== "pending");
   return (
     <div className="page">
+      <ProposalList title="Waiting for review" proposals={pending} onOpen={onOpen} empty="Nothing to review." />
       <section className="block">
         <h2>Active in {overview.workspace}</h2>
         {overview.active.length ? (
@@ -447,7 +448,6 @@ function SkillsView({ overview, onOpen }: { overview: Overview | null; onOpen: (
           </div>
         ) : <p className="muted">No skill is promoted yet. The agent answers with its general behavior.</p>}
       </section>
-      <ProposalList title="Waiting for review" proposals={pending} onOpen={onOpen} empty="Nothing to review." />
       <ProposalList title="Decided" proposals={decided} onOpen={onOpen} empty="No decisions yet." />
     </div>
   );
@@ -464,7 +464,7 @@ function ProposalList({ title, proposals, onOpen, empty }: { title: string; prop
               <button className="table-row" onClick={() => onOpen(p.id)}>
                 <span className="mono">{p.skill}</span>
                 <span className="muted">{p.revision ? "r" + p.revision : p.baseRevision ? "edits r" + p.baseRevision : "new skill"}</span>
-                <span className="grow muted truncate">{p.correction}</span>
+                <span className="grow muted">{p.correction}</span>
                 <span className="muted">{p.proposedBy} · {ago(p.proposedAt)}</span>
                 <Pill value={p.status} />
               </button>
@@ -499,6 +499,7 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
   if (!skill) return <div className="center muted">{error ?? "Loading…"}</div>;
   const replay = skill.replays[0];
   const reviewer = connection.role === "reviewer";
+  const base = activeSkills.find((item) => item.skill === skill.skill && item.revision === skill.baseRevision);
   const isActive = activeSkills.some((a) => a.proposalId === skill.id);
   // The server only promotes on a passed replay of this exact proposal and base, so mirror that here.
   const replayOfDraft = !!replay && replay.proposalId === skill.id && replay.baseRevision === skill.baseRevision
@@ -518,8 +519,8 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
           <div className="row">
             <button className="button ghost" disabled={busy || !reviewer} onClick={() => decide(false)}
               title={reviewer ? undefined : "Only a workspace reviewer can decide"}><Icon name="x" />Reject skill</button>
-            <button className="button primary" disabled={busy || !reviewer || replay?.verdict !== "passed"} onClick={() => decide(true)}
-              title={!reviewer ? "Only a workspace reviewer can decide" : replay?.verdict !== "passed" ? "Approve after a passed replay" : undefined}>
+            <button className="button primary" disabled={busy || !reviewer || !replayPassed} onClick={() => decide(true)}
+              title={!reviewer ? "Only a workspace reviewer can decide" : !replayPassed ? "Approve after a passed replay" : undefined}>
               <Icon name="check" />Approve skill</button>
           </div>
         )}
@@ -540,11 +541,14 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
       {error && <p className="field-error" role="alert">{error}</p>}
       {skill.status === "approved" && !isActive && promoteBlocked && <p className="muted">{promoteBlocked}.</p>}
       {isActive && !reviewer && <p className="muted">This is the active revision. Only a workspace reviewer can roll it back.</p>}
+      {skill.status === "pending" && (!reviewer || !replayPassed) &&
+        <p className="muted">{reviewer ? "Approval requires a passing replay for this draft." : "Only a workspace reviewer can decide."}</p>}
       <blockquote className="correction">{skill.correction}</blockquote>
       <div className="split">
         <section className="block">
-          <h3>Draft</h3>
-          <pre className="draft">{skill.draft}</pre>
+          <h3>{base ? "Changes from r" + base.revision : skill.baseRevision ? "Draft" : "New skill"}</h3>
+          {skill.baseRevision && !base ? <pre className="draft">{skill.draft}</pre>
+            : <DraftDiff before={base?.draft ?? ""} after={skill.draft} />}
         </section>
         <section className="block">
           <h3>Replay</h3>
@@ -560,13 +564,33 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
   );
 }
 
+/** Keep shared edges and show the changed block without a quadratic diff matrix. */
+function DraftDiff({ before, after }: { before: string; after: string }) {
+  const old = before ? before.split("\n") : [];
+  const next = after.split("\n");
+  const limit = Math.min(old.length, next.length);
+  let start = 0, end = 0;
+  while (start < limit && old[start] === next[start]) start++;
+  while (start + end < limit && old.at(-end - 1) === next.at(-end - 1)) end++;
+  const lines = (items: string[], sign: string, tone: string) => items.map((line, i) =>
+    <span key={i} className={tone}><span>{sign}</span>{line}{"\n"}</span>);
+  return (
+    <pre className="draft diff">
+      {lines(next.slice(0, start), " ", "")}
+      {lines(old.slice(start, old.length - end), "−", "removed")}
+      {lines(next.slice(start, next.length - end), "+", "added")}
+      {lines(next.slice(next.length - end), " ", "")}
+    </pre>
+  );
+}
+
 function ReplayReport({ replay }: { replay: Replay }) {
   const s = replay.summary;
   return (
     <div className="replay">
       <div className="replay-head">
         <Pill value={replay.verdict} />
-        <span className="score">without <b>{s.baselinePassed}/{s.caseCount}</b><span aria-hidden="true">→</span>with <b className="up">{s.candidatePassed}/{s.caseCount}</b></span>
+        <span className="score">without <b>{s.baselinePassed}/{s.caseCount}</b><span aria-hidden="true">→</span>with <b className={s.candidatePassed > s.baselinePassed ? "up" : s.candidatePassed < s.baselinePassed ? "down" : ""}>{s.candidatePassed}/{s.caseCount}</b></span>
         <span className="muted small-text">{replay.model} · {since(replay.recordedAt)}</span>
       </div>
       <ul className="cases">
@@ -583,7 +607,7 @@ function ReplayCaseRow({ c }: { c: Replay["cases"][number] }) {
     <li className={"case" + (open ? " open" : "")}>
       <button className="case-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <Mark2 passed={c.baselinePassed} /><Mark2 passed={c.candidatePassed} />
-        <span className="mono truncate">{c.id}</span>
+        <span className="mono">{c.id}</span>
         {change && <Pill value={change === "improved" ? "passed" : "regressed"} label={change} />}
         <Icon name="chevron" size={14} className="step-chevron" />
       </button>
@@ -601,7 +625,7 @@ function ReplayCaseRow({ c }: { c: Replay["cases"][number] }) {
 }
 
 function Mark2({ passed }: { passed: boolean }) {
-  return <span className={"tick tone-" + (passed ? "ok" : "bad")} aria-label={passed ? "passed" : "failed"}><Icon name={passed ? "check" : "x"} size={12} /></span>;
+  return <span role="img" className={"tick tone-" + (passed ? "ok" : "bad")} aria-label={passed ? "passed" : "failed"}><Icon name={passed ? "check" : "x"} size={12} /></span>;
 }
 
 function Arm({ label, arm }: { label: string; arm: Replay["cases"][number]["baseline"] }) {
@@ -618,6 +642,7 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!overview) return <div className="center muted">Loading…</div>;
+  const reviewer = connection.role === "reviewer";
   const questions = new Map(overview.schedules.map((s) => [s.id, s.question]));
   const decide = async (job: Job, approve: boolean) => {
     setBusy(job.id);
@@ -635,7 +660,7 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
           <ul className="table">
             {overview.schedules.map((s) => (
               <li key={s.id} className="table-row static">
-                <Icon name="clock" /><span className="grow truncate">{s.question}</span>
+                <Icon name="clock" /><span className="grow">{s.question}</span>
                 <span className="muted">every {s.everyMinutes} min</span><span className="muted">{s.owner}</span><Pill value={s.status} />
               </li>
             ))}
@@ -650,7 +675,7 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
               <li key={job.id} className="job">
                 <div className="job-head">
                   <Pill value={job.state} />
-                  <span className="truncate grow">{questions.get(job.automationId) ?? job.automationId}</span>
+                  <span className="grow">{questions.get(job.automationId) ?? job.automationId}</span>
                   <span className="muted">{since(job.dueAt)}</span>
                 </div>
                 {job.notification && <div className="job-note"><Prose text={job.notification} /></div>}
@@ -658,8 +683,9 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
                   {job.runId && <button className="button ghost small" onClick={() => onOpenRun(job.runId!)}>Open run</button>}
                   {job.state === "waiting_approval" && (
                     <>
-                      <button className="button ghost small" disabled={busy === job.id} onClick={() => decide(job, false)}>Reject action</button>
-                      <button className="button primary small" disabled={busy === job.id} onClick={() => decide(job, true)}>Approve action</button>
+                      <button className="button ghost small" disabled={!reviewer || busy === job.id} onClick={() => decide(job, false)}>Reject action</button>
+                      <button className="button primary small" disabled={!reviewer || busy === job.id} onClick={() => decide(job, true)}>Approve action</button>
+                      {!reviewer && <span className="muted">Only a workspace reviewer can decide.</span>}
                     </>
                   )}
                 </div>
@@ -676,8 +702,18 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
 function timeLeft(expiresAt: string, now = Date.now()) {
   const ms = Date.parse(expiresAt) - now;
   if (ms <= 0) return "expired";
+  if (ms < 60_000) return "<1m left";
   const minutes = Math.floor(ms / 60_000);
   return (minutes >= 60 ? Math.floor(minutes / 60) + "h " : "") + (minutes % 60) + "m left";
+}
+
+function Expiry({ at }: { at: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(timer);
+  }, []);
+  return <time className="expiry" dateTime={at} title={new Date(at).toLocaleString()}><Icon name="clock" size={14} />{timeLeft(at, now)}</time>;
 }
 
 function RiskBadge({ risk, reviewerRequired }: { risk: PendingAction["risk"]; reviewerRequired?: boolean }) {
@@ -689,7 +725,7 @@ function RequestView({ action }: { action: PendingAction }) {
   return (
     <div className="request">
       <div className="request-line"><span className={"method method-" + action.method.toLowerCase()}>{action.method}</span><code className="request-path">{action.path}</code></div>
-      {action.body !== null && action.body !== undefined ? <Json value={action.body} /> : <p className="muted small-text">No request body.</p>}
+      {action.body !== null && action.body !== undefined ? <Json value={action.body} limit={Infinity} /> : <p className="muted small-text">No request body.</p>}
     </div>
   );
 }
@@ -740,19 +776,19 @@ function ActionCard({ connection, action, onChanged, onOpen, onOpenRun }: { conn
     <li className="action-card">
       <div className="job-head">
         <RiskBadge risk={action.risk} reviewerRequired={action.reviewerRequired} />
-        <span className="mono truncate grow">{action.operation}</span>
+        <strong className="mono grow">{action.operation}</strong>
         <Pill value={action.state} />
       </div>
       <RequestView action={action} />
       <p className="muted small-text action-meta">
         Requested by <strong>{action.requestedBy}</strong> {since(action.createdAt)}
-        {action.state === "pending" && <> · <span className="expiry">{timeLeft(action.expiresAt)}</span></>}
+        {action.state === "pending" && <> · <Expiry at={action.expiresAt} /></>}
         {action.receipt && <> · HTTP {action.receipt.status ?? "no response"}</>}
       </p>
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="row action-row">
-        <button className="button ghost small" onClick={onOpenRun}>Source run</button>
-        <button className="button ghost small" onClick={onOpen}>Details</button>
+        <button className="button ghost small" onClick={onOpenRun} title={action.runId}><Icon name="runs" />Run {action.runId.slice(0, 8)}</button>
+        <button className="button ghost small" onClick={onOpen}>Details<Icon name="chevron" size={13} /></button>
         <span className="grow" />
         <ActionButtons connection={connection} action={action} onChanged={onChanged} onError={setError} />
       </div>
@@ -768,7 +804,7 @@ function ActionsView({ connection, overview, onChanged, onOpen, onOpenRun }: { c
     ["Decided", overview.actions.filter((a) => a.state !== "pending" && a.state !== "uncertain"), "No decisions yet."],
   ];
   return (
-    <div className="page">
+    <div className="page inbox">
       {groups.map(([title, actions, empty]) => (
         <section className="block" key={title} aria-label={title}>
           <h2>{title}{actions.length ? <span className="count inline">{actions.length}</span> : null}</h2>
@@ -796,7 +832,7 @@ function ActionDetail({ connection, id, onChanged, onBack, onOpenRun }: { connec
       <div className="detail-head">
         <div>
           <h2 className="detail-title"><span className="mono">{action.operation}</span><Pill value={action.state} /><RiskBadge risk={action.risk} reviewerRequired={action.reviewerRequired} /></h2>
-          <p className="muted">Requested by {action.requestedBy} {since(action.createdAt)}{action.state === "pending" && <>, {timeLeft(action.expiresAt)}</>}.</p>
+          <p className="muted">Requested by {action.requestedBy} {since(action.createdAt)}{action.state === "pending" && <>, <Expiry at={action.expiresAt} /></>}.</p>
         </div>
         <ActionButtons connection={connection} action={action} onChanged={async () => { await load(); await onChanged(); }} onError={setError} />
       </div>
@@ -805,10 +841,10 @@ function ActionDetail({ connection, id, onChanged, onBack, onOpenRun }: { connec
         <section className="block">
           <h3>Request</h3>
           <RequestView action={action} />
-          <button className="button ghost small" onClick={() => onOpenRun(action.runId)}>Open source run</button>
+          <button className="button ghost small" onClick={() => onOpenRun(action.runId)}>Source run {action.runId.slice(0, 8)}</button>
         </section>
         <section className="block">
-          <h3>Trace</h3>
+          <h3>Action timeline</h3>
           <ol className="timeline">
             {action.trace.map((entry, index) => (
               <li key={index} className={"timeline-item event-" + entry.event}>
