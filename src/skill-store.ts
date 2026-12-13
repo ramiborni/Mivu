@@ -143,6 +143,12 @@ export function openSkillStore(root: string, workspace: string) {
       "SELECT * FROM skill_proposals WHERE workspace = ? ORDER BY rowid DESC",
     ).all(workspace),
     propose: propose.immediate,
+    /** Replaces a pending proposal's draft (a reviewer removing a highlighted value). Earlier replays no longer match it. */
+    reviseDraft(id: string, draft: string) {
+      if (show(id).status !== "pending") throw new ToolError("skill_already_decided", "Only a pending proposal's draft can change.");
+      db.run("UPDATE skill_proposals SET draft = ? WHERE workspace = ? AND id = ? AND status = 'pending'", [draft, workspace, id]);
+      return show(id);
+    },
     decide: decide.immediate,
     close: () => db.close(),
   };

@@ -1,0 +1,209 @@
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { Step } from "./agent-loop";
+import { isRecord, ToolError } from "./http-tool";
+import { openModel } from "./model";
+import { requireReviewer, type SkillActor } from "./skill-policy";
+import { replayCaseSet } from "./skill-replay";
+import type { openSkillStore } from "./skill-store";
+
+/**
+ * Review gates for skill proposals drafted from a correction (the learning loop):
+ *
+ * - Highlighted values: scalar values from the run trace's tool results that appear verbatim in the draft. Approval is
+ *   refused while any is unresolved; "remove" takes the value out of the draft and requires a fresh replay of the fix case.
+ * - Promotion gate: the latest replay of the exact draft must pass the fix case with no held-out regressions.
+ * - Held-out store: after promotion the fix case joins the workspace's persistent held-out set, replayed by later proposals.
+ *
+ * Proposals without a learning record (written by hand) are not affected.
+ */
+
+type Store = ReturnType<typeof openSkillStore>;
+export type FixCase = { id: string; question: string; today?: string; fixtures: unknown[]; expect: unknown };
+export type Highlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
+export type Learning = { proposalId: string; correctionId: string; fixCase: FixCase; highlights: Highlight[] };
+
+function withDb<T>(root: string, fn: (db: Database) => T): T {
+  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    db.run("CREATE TABLE IF NOT EXISTS skill_learning (proposalId TEXT NOT NULL, workspace TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (workspace, proposalId))");
+    db.run("CREATE TABLE IF NOT EXISTS held_out_cases (id TEXT NOT NULL, workspace TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (workspace, id))");
+    return fn(db);
+  } finally { db.close(); }
+}
+
+/**
+ * The rule for which tool-result values are worth highlighting. Skipped as trivially short or common: booleans, null,
+ * numbers with fewer than 4 digits (counts, small IDs), strings shorter than 5 characters, and single plain words under
+ * 8 letters ("open", "closed", "stale"). Everything else (names, emails, dates, long IDs, sentences) is collected.
+ */
+export function isHighlightable(value: unknown): value is string | number {
+  if (typeof value === "number") return Number.isFinite(value) && String(Math.abs(value)).replace(/\D/g, "").length >= 4;
+  if (typeof value !== "string") return false;
+  const text = value.trim();
+  if (text.length < 5) return false;
+  return !(/^[A-Za-z]+$/.test(text) && text.length < 8);
+}
+
+/** Scalar values from completed steps' results, with where each came from. First occurrence wins. */
+export function traceValues(steps: Step[]): { value: string; source: string }[] {
+  const found = new Map<string, string>();
+  const walk = (value: unknown, path: string, origin: string) => {
+    if (Array.isArray(value)) value.forEach((item, index) => walk(item, path + "[" + index + "]", origin));
+    else if (isRecord(value)) for (const [key, item] of Object.entries(value)) walk(item, path + "." + key, origin);
+    else if (isHighlightable(value)) {
+      const text = String(value).trim();
+      if (!found.has(text)) found.set(text, origin + " " + path);
+    }
+  };
+  steps.forEach((step, index) => {
+    if (step.status === "completed") walk(step.result, "result", step.tool + " (step " + (index + 1) + ")");
+  });
+  return [...found].map(([value, source]) => ({ value, source }));
+}
+
+/** Records the fix case and the highlighted values of a proposal drafted from a correction. */
+export function recordLearning(root: string, workspace: string, input: { proposalId: string; correctionId: string; draft: string; steps: Step[]; fixCase: FixCase }) {
+  const highlights: Highlight[] = traceValues(input.steps).filter(({ value }) => input.draft.includes(value))
+    .map(({ value, source }, index) => ({ id: "h" + (index + 1), value, source, decision: null, decidedBy: null }));
+  const record: Learning = { proposalId: input.proposalId, correctionId: input.correctionId, fixCase: input.fixCase, highlights };
+  withDb(root, (db) => db.run("INSERT OR REPLACE INTO skill_learning (proposalId, workspace, record) VALUES (?, ?, ?)",
+    [input.proposalId, workspace, JSON.stringify(record)]));
+  return record;
+}
+
+export function learningOf(root: string, workspace: string, proposalId: string): Learning | null {
+  const row = withDb(root, (db) => db.query<{ record: string }, [string, string]>(
+    "SELECT record FROM skill_learning WHERE workspace = ? AND proposalId = ?").get(workspace, proposalId));
+  return row ? JSON.parse(row.record) as Learning : null;
+}
+
+function save(root: string, workspace: string, record: Learning) {
+  withDb(root, (db) => db.run("UPDATE skill_learning SET record = ? WHERE workspace = ? AND proposalId = ?",
+    [JSON.stringify(record), workspace, record.proposalId]));
+}
+
+/** A reviewer keeps or removes a highlighted value. Remove takes every occurrence out of the pending draft. */
+export function resolveHighlight(root: string, workspace: string, store: Store, actor: SkillActor, proposalId: string,
+  highlightId: string, decision: string) {
+  requireReviewer(actor);
+  if (decision !== "keep" && decision !== "remove") throw new ToolError("invalid_request", "Resolve a highlight with keep or remove.");
+  const proposal = store.show(proposalId);
+  const record = learningOf(root, workspace, proposalId);
+  const highlight = record?.highlights.find((item) => item.id === highlightId);
+  if (!record || !highlight) throw new ToolError("highlight_not_found", "No highlighted value with this ID is on the proposal.");
+  if (proposal.status !== "pending") throw new ToolError("skill_already_decided", "Highlights can be resolved only on a pending proposal.");
+  if (highlight.decision === decision) return record;
+  if (highlight.decision === "remove") throw new ToolError("highlight_already_resolved", "The value was already removed from the draft.");
+  if (decision === "remove") {
+    const draft = proposal.draft.split(highlight.value).join("").replace(/[ \t]{2,}/g, " ").trim();
+    if (!draft) throw new ToolError("invalid_skill_draft", "Removing the value would leave an empty draft.");
+    store.reviseDraft(proposalId, draft);
+  }
+  highlight.decision = decision;
+  highlight.decidedBy = actor.id;
+  save(root, workspace, record);
+  return record;
+}
+
+function sha(text: string) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+type Report = ReturnType<Store["replays"]>[number];
+function latestExactReplay(store: Store, proposalId: string): Report | undefined {
+  const proposal = store.show(proposalId);
+  return store.replays(proposalId).find((report) => report.draftSha256 === sha(proposal.draft));
+}
+
+/** Refuses approval while a highlight is unresolved, or after a removal until a fresh replay passes the fix case. */
+export function checkApproval(root: string, workspace: string, store: Store, proposalId: string) {
+  const record = learningOf(root, workspace, proposalId);
+  if (!record) return;
+  const open = record.highlights.filter((item) => !item.decision);
+  if (open.length) {
+    throw new ToolError("highlights_unresolved", "Resolve each highlighted value with keep or remove before approval: "
+      + open.map((item) => item.id + " " + JSON.stringify(item.value)).join(", ") + ".");
+  }
+  if (record.highlights.some((item) => item.decision === "remove")) {
+    const fix = latestExactReplay(store, proposalId)?.cases.find((row) => row.id === record.fixCase.id);
+    if (!fix?.candidatePassed) {
+      throw new ToolError("skill_replay_required", "A value was removed: replay the edited draft (mivu skill replay <id>) and pass the fix case before approval.");
+    }
+  }
+}
+
+/** The workspace's held-out cases: the operator's file (`.mivu/held-out/<ws>.json` by default) plus retained fix cases. */
+export async function heldOutCases(root: string, workspace: string, file?: string): Promise<{ schemaVersion: 2; cases: unknown[] } | null> {
+  const path = file ?? join(root, ".mivu", "held-out", workspace + ".json");
+  let cases: unknown[] = [];
+  if (file || existsSync(path)) {
+    const data = await Bun.file(path).json().catch(() => {
+      throw new ToolError("invalid_replay_cases", "Unable to read the held-out cases JSON file.");
+    });
+    if (!isRecord(data) || !Array.isArray(data.cases)) throw new ToolError("invalid_replay_cases", "Provide a version 2 held-out case file.");
+    cases = data.cases;
+  }
+  const ids = new Set(cases.map((item) => isRecord(item) ? item.id : null));
+  const stored = withDb(root, (db) => db.query<{ record: string }, [string]>("SELECT record FROM held_out_cases WHERE workspace = ? ORDER BY rowid")
+    .all(workspace)).map(({ record }) => JSON.parse(record) as FixCase).filter((item) => !ids.has(item.id));
+  const all = [...cases, ...stored].slice(-29); // A replay holds at most 30 cases; the fix case takes one.
+  return all.length ? { schemaVersion: 2, cases: all } : null;
+}
+
+/** Replays a correction-born proposal's exact draft on its fix case and the held-out set, and stores the report. */
+export async function replayLearned(root: string, workspace: string, store: Store, proposalId: string) {
+  const record = learningOf(root, workspace, proposalId);
+  if (!record) throw new ToolError("invalid_command", "Supply --cases: this proposal was not drafted from a correction.");
+  const proposal = store.show(proposalId);
+  const held = await heldOutCases(root, workspace);
+  const report = await replayCaseSet(root, workspace, proposal, { schemaVersion: 2, cases: [record.fixCase, ...(held?.cases ?? [])] }, openModel());
+  store.saveReplay(report as never);
+  return report;
+}
+
+/**
+ * Refuses promotion of a correction-born proposal unless the latest replay of its exact draft covered the fix case and
+ * every current held-out case, passed the fix case, and regressed none. The failing cases are named.
+ */
+export async function checkPromotion(root: string, workspace: string, store: Store, proposalId: string) {
+  const record = learningOf(root, workspace, proposalId);
+  if (!record) return;
+  const replay = latestExactReplay(store, proposalId);
+  const held = (await heldOutCases(root, workspace))?.cases.map((item) => (item as { id: string }).id) ?? [];
+  const ids = new Set(replay?.cases.map((row) => row.id) ?? []);
+  const missing = [record.fixCase.id, ...held].filter((id) => !ids.has(id));
+  if (!replay || missing.length) {
+    throw new ToolError("skill_replay_required", "Replay the exact draft on its fix case and held-out cases (mivu skill replay <id>) before promotion"
+      + (replay ? "; not replayed: " + missing.join(", ") : "") + ".");
+  }
+  const failing = replay.cases.filter((row) => row.id === record.fixCase.id ? !row.candidatePassed : held.includes(row.id) && row.baselinePassed && !row.candidatePassed)
+    .map((row) => row.id === record.fixCase.id ? "fix case " + row.id + " fails" : "held-out case " + row.id + " regresses");
+  if (failing.length) throw new ToolError("skill_promotion_refused", "Promotion refused: " + failing.join(", ") + ".");
+}
+
+/** After promotion the fix case joins the held-out set, under an ID unique to the proposal. */
+export function retainFixCase(root: string, workspace: string, proposalId: string) {
+  const record = learningOf(root, workspace, proposalId);
+  if (!record) return;
+  const id = "fix-" + proposalId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
+  withDb(root, (db) => db.run("INSERT OR IGNORE INTO held_out_cases (id, workspace, record) VALUES (?, ?, ?)",
+    [id, workspace, JSON.stringify({ ...record.fixCase, id })]));
+}
+
+/** Approve with the highlight gate. */
+export function approveOrReject(root: string, workspace: string, store: Store, proposalId: string, decision: "approved" | "rejected", actor: string, note: string | null) {
+  if (decision === "approved") checkApproval(root, workspace, store, proposalId);
+  return store.decide(proposalId, decision, actor, note);
+}
+
+/** Promote with the gate (rollback is never gated); the fix case is retained after a promotion. */
+export async function deployGated(root: string, workspace: string, store: Store, proposalId: string, actor: string, rollback: boolean) {
+  if (!rollback) await checkPromotion(root, workspace, store, proposalId);
+  const result = store.deploy(proposalId, actor, rollback);
+  if (!rollback) retainFixCase(root, workspace, proposalId);
+  return result;
+}

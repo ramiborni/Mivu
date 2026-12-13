@@ -1,3 +1,5 @@
+import { openSkillStore } from "./skill-store";
+import { resolveHighlight } from "./skill-learning";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { automationAction, type AutomationAction } from "./automation";
@@ -20,6 +22,7 @@ const automationActions = new Set([...automationInputs, "list", "jobs", "tick"])
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 const actionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/actions(?:\/([A-Za-z0-9_-]{1,64})(?:\/(approve|reject|reconcile))?)?$/;
 const correctionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(?:corrections(?:\/([A-Za-z0-9_-]{1,64})(?:\/(suggest|draft|drafts))?)?|(skills\/health)|runs\/([A-Za-z0-9_-]{1,64})\/correct)$/;
+const highlightRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/skills\/([A-Za-z0-9_-]{1,64})\/highlights\/([A-Za-z0-9_-]{1,64})$/;
 const actionStates = new Set<PendingActionState>(["pending", "approved", "rejected", "expired", "executing", "done", "failed", "uncertain"]);
 
 type ToolDefinition = Awaited<ReturnType<typeof openHttpToolSession>>["definitions"][number];
@@ -167,10 +170,12 @@ export function startRuntimeServer(root: string, port = 0,
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return json({ status: "ok", version });
       if (request.method === "GET" && path === "/v1/capabilities") {
-        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true, skillDrafting: true });
+        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true, skillDrafting: true, skillHighlights: true });
       }
       const actionMatch = path.match(actionRoute);
       if (actionMatch) return handleAction(root, request, actionMatch[1], actionMatch[2], actionMatch[3]);
+      const highlightMatch = path.match(highlightRoute);
+      if (highlightMatch) return handleHighlight(root, request, highlightMatch[1], highlightMatch[2], highlightMatch[3]);
       const correctionMatch = path.match(correctionRoute);
       if (correctionMatch) return handleCorrection(root, request, correctionMatch[1], correctionMatch[2], correctionMatch[4], correctionMatch[5], correctionMatch[3]);
       const destinationMatch = path.match(destinationRoute);
@@ -228,7 +233,7 @@ export function startRuntimeServer(root: string, port = 0,
   return server;
 }
 
-const conflicts = ["destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
+const conflicts = ["highlight_already_resolved", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
 function failed(error: unknown) {
@@ -281,6 +286,25 @@ async function handleAction(root: string, request: Request, workspace: string, i
     // A rejection with the draft flag drafts at once; a drafting failure is reported next to the recorded rejection.
     const correction = draft === true ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
     return json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+/** Resolves a highlighted value on a skill proposal: the same function as `mivu skill highlight`, reviewers only. */
+async function handleHighlight(root: string, request: Request, workspace: string, proposalId: string, highlightId: string) {
+  if (request.method !== "POST") return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const actor = await authorizeSkillActor(root, workspace, token);
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body) || typeof body.decision !== "string" || Object.keys(body).some((key) => key !== "decision")) {
+      throw new ToolError("invalid_request", "Supply a decision: keep or remove.");
+    }
+    const store = openSkillStore(root, workspace);
+    try { return json(resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision)); }
+    finally { store.close(); }
   } catch (error) {
     return failed(error);
   }

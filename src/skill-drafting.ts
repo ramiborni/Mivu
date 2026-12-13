@@ -1,6 +1,5 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { LoopOutcome, Step } from "./agent-loop";
 import { clock } from "./clock";
@@ -11,6 +10,7 @@ import { openModel, type Model, type ModelUsage } from "./model";
 import type { SkillActor } from "./skill-policy";
 import { replayCaseSet } from "./skill-replay";
 import { openSkillStore } from "./skill-store";
+import { heldOutCases, recordLearning } from "./skill-learning";
 
 /**
  * Skill drafting from a correction: one round. The correction becomes a fix case (the corrected run's question, its
@@ -149,11 +149,7 @@ async function loadContext(root: string, workspace: string, correction: Correcti
     finally { store.close(); }
   }
   const question = correction.question!;
-  const file = heldOutFile ?? join(root, ".mivu", "held-out", workspace + ".json");
-  const loadHeldOut = async () => (heldOutFile || existsSync(file)) ? await Bun.file(file).json().catch(() => {
-    throw new ToolError("invalid_replay_cases", "Unable to read the held-out cases JSON file.");
-  }) : null;
-  return loadHeldOut().then((heldOut) => ({
+  return heldOutCases(root, workspace, heldOutFile).then((heldOut) => ({
     root, workspace, correction, base, heldOut,
     skill: correction.skill?.skill ?? "correction-" + correction.id.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12),
     trace: { question, steps, answer: trace.status === "completed" && typeof trace.answer === "string" ? trace.answer : null, today },
@@ -323,6 +319,7 @@ export async function draftFromCorrection(root: string, workspace: string, actor
       proposalId = store.propose(context.skill, round.draft,
         ("Drafted from correction " + correction.id + ": " + (correction.correction ?? "rejected " + correction.operation)).slice(0, 4_000), actor.id).id;
     } finally { store.close(); }
+    recordLearning(root, workspace, { proposalId, correctionId, draft: round.draft, steps: context.trace.steps, fixCase: context.fixCase });
   }
   const record: DraftRecord = {
     id: randomUUID(), workspace, correctionId, status: round.passed ? "proposed" : "no_pass", proposalId,

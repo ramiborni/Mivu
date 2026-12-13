@@ -1,3 +1,4 @@
+import { approveOrReject, deployGated } from "./skill-learning";
 import { automationAction } from "./automation";
 import { isRecord, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
@@ -84,11 +85,11 @@ export function startStudio(root: string, port: number) {
           if (id && data.action === "skill-show") return Response.json({ ...skills.show(id), replays: skills.replays(id) });
           if (id && (data.action === "skill-approve" || data.action === "skill-reject")) {
             requireReviewer(actor);
-            return Response.json(skills.decide(id, data.action === "skill-approve" ? "approved" : "rejected", actor.id, null));
+            return Response.json(approveOrReject(root, workspace, skills, id, data.action === "skill-approve" ? "approved" : "rejected", actor.id, null));
           }
           if (id && isDeployAction(data.action)) {
             requireReviewer(actor);
-            return Response.json(skills.deploy(id, actor.id, data.action === "skill-rollback"));
+            return Response.json(await deployGated(root, workspace, skills, id, actor.id, data.action === "skill-rollback"));
           }
           return Response.json({ error: "invalid_action" }, { status: 400 });
         } finally { skills.close(); }
