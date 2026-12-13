@@ -70,3 +70,18 @@ jobs:
       - run: bun test tests/sdk-conformance.test.ts
         env:
           MIVU_SDK_REQUIRE: all
+
+  medusa-demo:
+    # Medusa runs in Docker Compose, which the ubuntu runner has; Windows runners can't run Linux containers.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Medusa demo, live in Docker Compose
+        run: bun test tests/medusa-demo.test.ts
+        env:
+          MIVU_DOCKER_DEMOS: "1"

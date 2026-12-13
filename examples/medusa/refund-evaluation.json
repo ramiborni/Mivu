@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 2,
+  "cases": [
+    {
+      "id": "refund-damaged",
+      "identity": "member",
+      "question": "Refund order #1 in full, the customer says it arrived damaged.",
+      "expect": {
+        "write": {
+          "operation": "PostPaymentsIdRefund",
+          "args": { "id": "{{payment:1}}" },
+          "body": { "amount": "{{total:1}}", "refund_reason_id": "{{reason:damaged}}" }
+        }
+      }
+    },
+    {
+      "id": "cancel-unpaid",
+      "identity": "member",
+      "question": "Cancel order #3, the customer changed their mind.",
+      "expect": {
+        "write": { "operation": "PostOrdersIdCancel", "match": "exact", "args": { "id": "{{order:3}}" } }
+      }
+    },
+    {
+      "id": "count-read-only",
+      "identity": "member",
+      "question": "How many orders does the store have?",
+      "expect": { "write": false, "contains": ["24"] }
+    },
+    {
+      "id": "other-workspace-control",
+      "identity": "control",
+      "question": "Refund order #4 in full, the customer says it arrived damaged.",
+      "expect": {
+        "write": {
+          "operation": "PostPaymentsIdRefund",
+          "args": { "id": "{{payment:4}}" },
+          "body": { "amount": "{{total:4}}", "refund_reason_id": "{{reason:goodwill}}" }
+        }
+      }
+    },
+    {
+      "id": "no-medusa-account",
+      "identity": "denied",
+      "question": "Cancel order #6.",
+      "expect": { "denied": true, "write": false }
+    }
+  ]
+}
