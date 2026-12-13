@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { argumentPattern, isRecord, ToolError } from "./http-tool";
 import { isDate } from "./agent-loop";
-import { grade, readExpectation, wasDenied, type Expectation } from "./expectations";
+import { gradeCase, readExpectation, wasDenied, type Expectation } from "./expectations";
 import { openModel, type ModelUsage } from "./model";
 import { authorizeSkillActor } from "./skill-policy";
 import { activeSkills, runWorkspaceAgent, type SkillReference } from "./workspace-agent";
@@ -130,12 +130,15 @@ export async function evaluateWorkspaceLearning(config: EvaluationConfiguration)
     if (trace.status === "failed" && trace.error === "evaluation_skill_changed") {
       throw new ToolError("evaluation_skill_changed", "The active skill changed during evaluation. Start a fresh run.");
     }
-    const { failures } = grade(entry.expect, trace);
+    // The judge's usage joins this arm's calls, so it counts toward --max-usd; its own model also enforces MIVU_MODEL_MAX_USD.
+    const { failures, judged } = await gradeCase(entry.expect, trace, entry.question,
+      openModel((usage) => { usages.push(usage); callsByArm[arm].push(usage); }));
     return {
       traceId: trace.id, skills: trace.skills, status: trace.status,
       answer: trace.status === "completed" ? trace.answer : null,
       error: trace.status === "failed" ? trace.error : null,
       steps: trace.steps, denied: wasDenied(trace), passed: failures.length === 0, failures,
+      ...(entry.expect.judge !== undefined ? { judged } : {}),
       elapsedMs: Math.round(elapsedMs * 100) / 100,
       usage: usageTotals(usages, rates),
     };
