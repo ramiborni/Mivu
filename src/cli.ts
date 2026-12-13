@@ -25,7 +25,7 @@ const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root
   + " [--suggested-body <json>] [--draft] (reject only; --draft needs --note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
 const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
-const automationUsage = "Usage: mivu automation <propose|allow|activate|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]"
+const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]"
   + " | mivu automation route <id> (--destination <name>|--no-destination) --root <project> --workspace <workspace>";
 
 async function init(args: string[]) {
@@ -193,7 +193,7 @@ async function main(argv: string[]) {
     const writes = values.writes?.split(",").map((name) => name.trim()).filter(Boolean);
     const root = values.root;
     if (!root || !scoped || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(scoped)
-      || !["propose", "activate", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile", "route", "allow"].includes(action)
+      || !["propose", "activate", "resume", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile", "route", "allow"].includes(action)
       || (action === "route" ? (values.destination === undefined) === !values["no-destination"]
         : values.destination !== undefined || values["no-destination"] !== undefined)
       || positionals.length !== (["list", "jobs", "tick"].includes(action) ? 0 : 1)

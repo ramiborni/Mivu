@@ -133,7 +133,7 @@ test("runtime uses the caller's configured host credential for scoped determinis
 test("external adapter receives allowed definitions and cannot choose another workspace", async () => {
   await withRuntime(async ({ post, url, requests, externalRequests }) => {
     const capabilities = await fetch(new URL("/v1/capabilities", url));
-    expect(await capabilities.json()).toEqual({ version: 1, modes: ["workflow", "native", "external"], automation: true, actions: true, corrections: true, automationWrites: true, destinations: true });
+    expect(await capabilities.json()).toEqual({ version: 1, modes: ["workflow", "native", "external"], automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true });
     const permitted = await post("demo-a", { mode: "external", question: "Read the order" });
     expect(await permitted.json()).toMatchObject({ status: "completed", mode: "external", tool: "getOrderStatus" });
     const outOfScope = await post("demo-a", { mode: "external", question: "Choose another workspace" });

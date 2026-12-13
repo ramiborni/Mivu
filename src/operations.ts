@@ -6,7 +6,10 @@ import { clock } from "./clock";
 
 type Automation = {
   id: string; workspace: string; owner: string; question: string; everyMinutes: number;
-  timezone: "UTC"; status: "draft" | "active"; nextDueAt: number | null;
+  timezone: "UTC";
+  /** `paused`: the schedule stopped itself (see `pausedReason`) and is not run until its owner or a reviewer resumes it. */
+  status: "draft" | "active" | "paused"; nextDueAt: number | null;
+  pausedReason: string | null; pausedAt: string | null;
   /** The reviewed write allowlist: operations this schedule's runs may propose. Empty means read-only. */
   writes: string[];
   /** The reviewer whose activation approved `writes`; cleared whenever the allowlist changes. */
@@ -29,6 +32,28 @@ const toAutomation = (row: AutomationRow): Automation => ({ ...row, writes: row.
 const toJob = (row: JobRow): Job => ({ ...row, actionIds: row.actionIds ? JSON.parse(row.actionIds) : [],
   refusals: row.refusals ? JSON.parse(row.refusals) : [] });
 
+/**
+ * The one check for whether a schedule may run. Only active schedules run: drafts never do, and a paused
+ * schedule (#41) must fail this check too. The claim query below mirrors it in SQL (`status = 'active'`).
+ */
+export function isRunnable(schedule: { status: string }) {
+  return schedule.status === "active";
+}
+
+/** Workspaces holding at least one runnable schedule or a running job, for the runtime scheduler's sweep. */
+export function scheduledWorkspaces(root: string): string[] {
+  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('automations', 'automation_jobs')").all();
+    if (tables.length < 2) return [];
+    return db.query<{ workspace: string }, []>("SELECT workspace FROM automations WHERE status = 'active' " +
+      "UNION SELECT workspace FROM automation_jobs WHERE state = 'running'").all().map(({ workspace }) => workspace);
+  } finally {
+    db.close();
+  }
+}
+
 export function openOperations(root: string, workspace: string) {
   const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
   db.run("PRAGMA busy_timeout = 5000");
@@ -50,7 +75,7 @@ export function openOperations(root: string, workspace: string) {
     const have = db.query<{ name: string }, []>("PRAGMA table_info(" + table + ")").all().map(({ name }) => name);
     for (const name of wanted) if (!have.includes(name)) db.run("ALTER TABLE " + table + " ADD COLUMN " + name + " TEXT");
   };
-  addColumns("automations", ["writes", "writesApprovedBy", "writesApprovedAt"]);
+  addColumns("automations", ["writes", "writesApprovedBy", "writesApprovedAt", "pausedReason", "pausedAt"]);
   addColumns("automation_jobs", ["actionIds", "refusals"]);
 
   function automation(id: string) {
@@ -77,6 +102,7 @@ export function openOperations(root: string, workspace: string) {
         [leaseId, leaseUntil, workspace, stranded.id]);
       return job(stranded.id);
     }
+    // Runnable schedules only: keep this in step with isRunnable (paused schedules must not match).
     const due = db.query<AutomationRow, [string, number]>(
       "SELECT * FROM automations WHERE workspace = ? AND status = 'active' AND nextDueAt <= ? ORDER BY nextDueAt LIMIT 1",
     ).get(workspace, now);
@@ -131,6 +157,19 @@ export function openOperations(root: string, workspace: string) {
       automation(id);
       db.run("UPDATE automations SET writes = ?, status = 'draft', nextDueAt = NULL, writesApprovedBy = NULL, writesApprovedAt = NULL " +
         "WHERE workspace = ? AND id = ?", [JSON.stringify(writes), workspace, id]);
+      return automation(id);
+    },
+    /** Stops an active schedule from running, recording why. */
+    pause(id: string, reason: string) {
+      db.run("UPDATE automations SET status = 'paused', nextDueAt = NULL, pausedReason = ?, pausedAt = ? WHERE workspace = ? AND id = ? AND status = 'active'",
+        [reason, new Date(clock.now()).toISOString(), workspace, id]);
+      return automation(id);
+    },
+    /** Returns a paused schedule to active, due now. The allowlist approval stands. */
+    resume(id: string) {
+      if (automation(id).status !== "paused") throw new ToolError("automation_not_paused", "The schedule is not paused.");
+      db.run("UPDATE automations SET status = 'active', nextDueAt = ?, pausedReason = NULL, pausedAt = NULL WHERE workspace = ? AND id = ?",
+        [clock.now(), workspace, id]);
       return automation(id);
     },
     schedules: () => db.query<AutomationRow, [string]>("SELECT * FROM automations WHERE workspace = ? ORDER BY rowid DESC").all(workspace).map(toAutomation),

@@ -6,13 +6,14 @@ import { openOperations } from "./operations";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
 import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingActionState } from "./pending-actions";
 import { authorizeSkillActor, type SkillActor } from "./skill-policy";
+import { startScheduler } from "./scheduler";
 import { runWorkspaceAgent } from "./workspace-agent";
 import { destinationAction } from "./destinations";
 
 const version = 1;
 const runModes = ["workflow", "native", "external"] as const;
 const workspaceRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(runs|automation)$/;
-const automationInputs = new Set(["propose", "allow", "activate", "approve", "reject", "deliver", "reconcile", "route"]);
+const automationInputs = new Set(["propose", "allow", "activate", "approve", "reject", "deliver", "reconcile", "route", "resume"]);
 const destinationRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/destinations(?:\/([a-z0-9][a-z0-9_-]{0,63})(\/rotate)?)?$/;
 const automationActions = new Set([...automationInputs, "list", "jobs", "tick"]);
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
@@ -150,8 +151,13 @@ async function runTool(root: string, workspace: string, actor: SkillActor,
   return trace;
 }
 
-export function startRuntimeServer(root: string, port = 0, options: { externalAgent?: ExternalAgent } = {}) {
-  return Bun.serve({
+/**
+ * Starts the runtime. Unless `schedulerIntervalMs` is 0 it also runs due schedules on its own every interval
+ * (default 15 s); `stop()` stops the scheduler, waiting for a job in progress, before stopping the server.
+ */
+export function startRuntimeServer(root: string, port = 0,
+  options: { externalAgent?: ExternalAgent; schedulerIntervalMs?: number } = {}) {
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
     maxRequestBodySize: 32_768,
@@ -160,7 +166,7 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return json({ status: "ok", version });
       if (request.method === "GET" && path === "/v1/capabilities") {
-        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true });
+        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true });
       }
       const actionMatch = path.match(actionRoute);
       if (actionMatch) return handleAction(root, request, actionMatch[1], actionMatch[2], actionMatch[3]);
@@ -211,9 +217,17 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       }
     },
   });
+  if (options.schedulerIntervalMs === 0) return server;
+  const scheduler = startScheduler(root, options.schedulerIntervalMs);
+  const stopServer = server.stop.bind(server);
+  server.stop = async (closeActiveConnections?: boolean) => {
+    await scheduler.stop();
+    return stopServer(closeActiveConnections);
+  };
+  return server;
 }
 
-const conflicts = ["destination_exists", "job_not_waiting", "job_not_reconcilable", "job_lease_lost",
+const conflicts = ["destination_exists", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
 function failed(error: unknown) {

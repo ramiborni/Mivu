@@ -340,12 +340,12 @@ test("after the fifth attempt the job is uncertain, retries come from a durable 
           receiver.failNext(503, 5);
           expect(await automationAction(root, "team-a", lead, "deliver", job.id)).toMatchObject({ state: "approved", delivery: { attempts: 1 } });
           // Not due yet: nothing is sent, by the retry pass or by tick.
-          expect(await retryDueDeliveries(root, "team-a", lead)).toEqual([]);
+          expect(await retryDueDeliveries(root, "team-a")).toEqual([]);
           expect(await automationAction(root, "team-a", lead, "tick")).toMatchObject({ status: "idle" });
           expect(receiver.received).toHaveLength(1);
           for (const wait of deliveryBackoffMs) {
             time.advance(wait);
-            const [retried] = await retryDueDeliveries(root, "team-a", lead);
+            const [retried] = await retryDueDeliveries(root, "team-a");
             expect(retried.id).toBe(job.id);
           }
           expect(receiver.received).toHaveLength(5);
@@ -353,7 +353,7 @@ test("after the fifth attempt the job is uncertain, retries come from a durable 
           const jobs = await automationAction(root, "team-a", lead, "jobs") as { id: string; state: string }[];
           expect(jobs.find((item) => item.id === job.id)!.state).toBe("uncertain");
           time.advance(3_600_000);
-          expect(await retryDueDeliveries(root, "team-a", lead)).toEqual([]);
+          expect(await retryDueDeliveries(root, "team-a")).toEqual([]);
           expect(receiver.received).toHaveLength(5);
         });
       } finally { restore(); }
