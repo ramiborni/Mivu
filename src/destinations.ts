@@ -226,3 +226,12 @@ export function scheduleDestination(root: string, workspace: string, automationI
   try { return scheduleRoute(db, workspace, automationId); }
   finally { db.close(); }
 }
+
+/** Names of the workspace's destinations subscribed to `event`. */
+export function subscribedDestinations(root: string, workspace: string, event: WebhookEvent) {
+  const db = open(root);
+  try {
+    return db.query<{ name: string; events: string }, [string]>("SELECT name, events FROM webhook_destinations WHERE workspace = ? ORDER BY name")
+      .all(workspace).filter((row) => (JSON.parse(row.events) as string[]).includes(event)).map((row) => row.name);
+  } finally { db.close(); }
+}

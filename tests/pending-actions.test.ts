@@ -7,6 +7,9 @@ import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
 import { decidePendingAction, listPendingActions, proposeAction, showPendingAction } from "../src/pending-actions";
 import { manualClock, useClock } from "../src/clock";
+import { destinationAction } from "../src/destinations";
+import { settleActionNotices } from "../src/pending-actions";
+import { startWebhookReceiver } from "./webhook-receiver";
 import { openOperations } from "../src/operations";
 import { readRegistry, withRegistryLock, type ContractApproval } from "../src/binding-registry";
 
@@ -288,4 +291,31 @@ test("the CLI's action show and list print a note for a duplicate", async () => 
     expect(listed.stderr.trim().split("\n")).toEqual(["Note: action " + second.actionId + " is the same request as " + first.actionId + " (pending, proposed just now)."]);
     expect((await cli("show", first.actionId)).stderr).toBe("");
   });
+}, 30_000);
+
+test("a stored pending action sends action.waiting to subscribed destinations, without the body; previews send nothing", async () => {
+  const receiver = startWebhookReceiver();
+  try {
+    await withProject(proposeIssue, async (root) => {
+      const lead = { id: "lead-a", role: "reviewer" as const };
+      const waiting: any = destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
+      destinationAction(root, "team-a", lead, "add", { name: "approved-only", url: receiver.url, events: ["notification.approved"], allowPrivate: true });
+      receiver.setSecrets([waiting.secret]);
+      await proposeAction(root, "team-a", contributor, "replay", "issueCreate", { repo: "mivu", body: { title: "Secret title" } }, Date.now(), { persist: false });
+      await expect(proposeAction(root, "team-a", contributor, "run-0", "issueCreate", { repo: "mivu", body: { nope: 1 } })).rejects.toMatchObject({ code: "invalid_action_body" });
+      const action = await proposeAction(root, "team-a", contributor, "run-1", "issueCreate", { repo: "mivu", body: { title: "Secret title" } },
+        Date.now(), { origin: { automationId: "auto-1", jobId: "job-1" } });
+      await settleActionNotices();
+      expect(receiver.deliveries).toHaveLength(1);
+      expect(receiver.received).toHaveLength(1);
+      expect(receiver.deliveries[0].payload).toMatchObject({ event: "action.waiting", action: { id: action.id, operation: "issueCreate",
+        risk: action.risk, requestedBy: "dev-a", origin: { automationId: "auto-1", jobId: "job-1" } } });
+      expect(receiver.deliveries[0].body).not.toContain("Secret title");
+      receiver.failNext(500);
+      const second = await proposeAction(root, "team-a", contributor, "run-2", "issueCreate", { repo: "mivu", body: { title: "Other" } });
+      expect(second.state).toBe("pending");
+      await settleActionNotices();
+      expect(receiver.received.at(-1)!.payload.action.id).toBe(second.id);
+    });
+  } finally { receiver.stop(); }
 }, 30_000);
