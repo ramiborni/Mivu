@@ -1,12 +1,23 @@
-# Mivu
+<h1 align="center">
+  <img src="docs/media/mivu.svg" alt="Mivu" width="100%">
+</h1>
 
-Mivu gives an existing application its own agents. Point it at your app's OpenAPI document, approve the operations it may use, and each workspace gets an agent that acts with the requesting user's own permissions and learns how that workspace works, one reviewed change at a time.
+<p align="center">
+  <strong>Give your app an agent that works with each user’s permissions.</strong><br>
+  Connect your OpenAPI document, choose the tools, and review every write before it runs.
+</p>
 
-> **Status: early.** 0.2 is in progress on the `v0.2-writes` branch: agents can propose writes, and a person approves each one. Interfaces marked experimental may change. There is no tagged release yet. See the [roadmap](docs/ROADMAP.md).
+<p align="center">
+  <a href="examples/gitea/README.md"><strong>Try the Gitea demo</strong></a> &nbsp; · &nbsp;
+  <a href="#mivu-studio">Explore Studio</a> &nbsp; · &nbsp;
+  <a href="#connect-your-own-app">Connect your app</a> &nbsp; · &nbsp;
+  <a href="sdk/README.md">SDKs</a> &nbsp; · &nbsp;
+  <a href="docs/ROADMAP.md">Roadmap</a>
+</p>
 
-![Mivu Studio on the Gitea demo: acme asks whether acme/legacy-portal is still in use, the agent calls repoGet and says it is archived; a reviewer reads the repo-status skill beside its passed replay, approves and promotes it; the same question is now answered "Retired" with a pointer to #platform-team; globex, which has no skills, still says archived.](docs/media/studio-demo.gif)
+![Mivu Studio shows the agent listing Gitea issues and proposing a stale label for issue 1. The request is waiting for approval.](docs/media/studio-run.png)
 
-<sub>Recorded on the [Gitea quickstart](examples/gitea/README.md) with Claude Code; model waits are sped up. [How to regenerate it](docs/media/README.md).</sub>
+> **Early development** · Mivu 0.2 is in progress on `v0.2-writes`. Experimental interfaces may change. There is no tagged release yet.
 
 ## What it does
 
@@ -18,15 +29,81 @@ Mivu gives an existing application its own agents. Point it at your app's OpenAP
 
 ## Try it with Gitea
 
-The [Gitea quickstart](examples/gitea/README.md) runs entirely on your machine. A local [Gitea](https://about.gitea.com) is seeded with two private organizations. You register two tools from Gitea's published API, then teach one organization's agent that archived repositories are called *retired* while the other organization keeps its own wording, and Gitea keeps refusing outsiders.
+Start with [Bun](https://bun.sh) 1.4 or later. From the repository root, run these commands and leave the demo running in this terminal.
 
 ```sh
-bun examples/gitea/demo.ts                  # downloads Gitea, seeds it, registers tools
-. .demo/gitea/env.ps1  # or: source .demo/gitea/env.sh
+bun install
+bun examples/gitea/demo.ts
+```
+
+The demo starts Gitea locally, creates two private organizations and registers three read tools and three write operations. In a second terminal, [load the demo credentials](examples/gitea/README.md#2-load-the-demo-credentials) and [choose a model](examples/gitea/README.md#3-choose-a-model). Then start Studio.
+
+```sh
+bun run --silent mivu studio --root .demo/gitea/project --port 4310
+```
+
+Open [Studio on port 4310](http://127.0.0.1:4310), connect to `acme` with the demo credential for Alice, and ask **“Is acme/legacy-portal still in use?”** You can also ask from the terminal.
+
+```sh
 bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/legacy-portal still in use?"
 ```
 
-You need [Bun](https://bun.sh) 1.4+ and a model: any Chat Completions-compatible provider with tool calls, hosted or local, or a signed-in Claude Code or Codex CLI (`MIVU_MODEL_PROVIDER=claude-code` or `codex`). The quickstart includes [recorded live runs](examples/gitea/README.md#recorded-runs) through both CLIs. With `claude-sonnet-5-5`, the 7-case evaluation went from 5 of 7 without the skill to 7 of 7 with it, with no regressions, for $0.27 (one repetition, not a benchmark).
+Follow the [full quickstart](examples/gitea/README.md) to teach acme its terminology and [review a write](examples/gitea/README.md#7-approve-a-write). The [recorded runs](examples/gitea/README.md#recorded-runs) include one Claude Code evaluation that improved from 5 of 7 cases to 7 of 7 with the skill, with no regressions, for $0.27. This was a single run.
+
+## Mivu Studio
+
+Studio is the local review interface. In the example above, the agent found overdue issues in `acme/infra` and proposed adding the `stale` label to issue #1. Open the pending action to see exactly what Gitea would receive.
+
+<details>
+<summary><strong>Open a workspace</strong> · Connect, search runs and pick up a draft</summary>
+
+![Connect to a workspace with a member credential.](docs/media/studio-connect.png)
+
+Search recent runs or filter for requests that need review. The composer keeps your draft while you check a skill or an action in the same workspace.
+
+![The acme workspace shows the latest run, pending writes, skill review and scheduled jobs.](docs/media/studio-workspace.png)
+
+</details>
+
+<details>
+<summary><strong>Review a write</strong> · Request body, risk and approval</summary>
+
+Check the requester, source run and expiry time. Studio flags repeated requests and explains why an approval is blocked. Open **Details** to follow the action from proposal to receipt.
+
+![The pending actions inbox shows a proposed POST, its JSON body, the time left to approve and the approval controls.](docs/media/studio-inbox.png)
+
+</details>
+
+<details>
+<summary><strong>Teach a workspace</strong> · Skill changes and before-and-after replays</summary>
+
+The acme team calls archived repositories *retired*. Compare the proposed wording with the answers on each held-out case before promoting it. Other workspaces keep their own terminology.
+
+![The repo-status draft and replay report show which cases improved and the answers with and without the draft.](docs/media/studio-replay.png)
+
+</details>
+
+<details>
+<summary><strong>Review a scheduled job</strong> · Schedules, results and delivery</summary>
+
+Open the source run to check how the agent found overdue issues. A reviewer decides whether to deliver the result.
+
+![A scheduled Gitea check lists two overdue issues and waits for a reviewer to approve delivery.](docs/media/studio-jobs.png)
+
+</details>
+
+<details>
+<summary><strong>Use Studio on a phone</strong> · Find a run, inspect a proposal and review the request</summary>
+
+<p align="center">
+  <img src="docs/media/studio-mobile-nav.png" width="31%" alt="Run history and workspace navigation">
+  <img src="docs/media/studio-mobile-run.png" width="31%" alt="Proposed label in the conversation">
+  <img src="docs/media/studio-mobile-action.png" width="31%" alt="Request details and action timeline">
+</p>
+
+</details>
+
+The screenshots use a local Gitea workspace and a scripted model. [Watch a recorded skill review with Claude Code](docs/media/studio-demo.gif) in the earlier Studio interface, or [record your own](docs/media/README.md).
 
 ## Writes with approval
 

@@ -2,7 +2,7 @@
 
 ## studio-demo.gif
 
-The recording at the top of the main README. On the live [Gitea demo](../../examples/gitea/README.md) it shows, in Studio: acme's question answered with the default wording while the `repoGet` call streams in, the `repo-status` proposal beside its replay, approval and promotion, the same question answered with acme's learned wording, and globex unaffected. Model waits are sped up; everything else plays in real time.
+The [Studio tour](../../README.md#mivu-studio) links to this recording of the earlier interface. On the live [Gitea demo](../../examples/gitea/README.md) it shows, in Studio: acme's question answered with the default wording while the `repoGet` call streams in, the `repo-status` proposal beside its replay, approval and promotion, the same question answered with acme's learned wording, and globex unaffected. Model waits are sped up; everything else plays in real time.
 
 ### Regenerate it
 
