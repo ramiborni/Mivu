@@ -5,6 +5,7 @@ import { digest, readRegistry, type ContractApproval, type RiskLevel } from "./b
 import { validateBody } from "./body-schema";
 import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, pathProperty, readPathTypes, sendHostRequest, ToolError } from "./http-tool";
 import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
+import { recordRejectionCorrection } from "./corrections";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
 
@@ -332,8 +333,11 @@ function denied(message: string): never {
  * action against the current contract and workspace policy and refuses it (`pending_action_stale`) if anything changed.
  */
 export async function decidePendingAction(root: string, workspace: string, actor: SkillActor, id: string,
-  decision: "approved" | "rejected", options: { now?: number; note?: string } = {}): Promise<PendingAction> {
+  decision: "approved" | "rejected", options: RejectionOptions & { now?: number; note?: string } = {}): Promise<PendingAction> {
   const now = options.now ?? Date.now();
+  const correcting = options.suggestedBody !== undefined || options.draft !== undefined;
+  if (correcting && decision !== "rejected") throw new ToolError("invalid_correction", "Only a rejection takes a suggested body or the draft flag.");
+  if (options.draft && !options.note?.trim()) throw new ToolError("invalid_correction", "Drafting a skill from a rejection needs a reason.");
   const action = showPendingAction(root, workspace, id, now);
   if (action.state === "expired") throw new ToolError("pending_action_expired", "The pending action expired before it was decided.");
   if (action.state !== "pending") throw new ToolError("pending_action_not_pending", "The pending action has already been decided.");
@@ -349,15 +353,32 @@ export async function decidePendingAction(root: string, workspace: string, actor
     const url = hostUrl(approved.binding.baseUrlEnv, action.path);
     return execute(root, workspace, actor, action, { url, token, idempotent: approved.binding.idempotencyKey === true, now, note: options.note });
   }
+  if (options.suggestedBody !== undefined) {
+    const approved = approvalFor((await readRegistry(root)).manifest, action.operation);
+    if (!approved?.binding.body) throw new ToolError("invalid_correction", "This operation takes no JSON body, so it takes no suggested body.");
+    const problems = validateBody(approved.binding.body, options.suggestedBody);
+    if (problems.length) throw new ToolError("invalid_correction", "The suggested body does not match the operation's body schema: " + problems.join("; "));
+  }
+  const reason = options.note?.trim() || null;
   const db = open(root);
+  let rejected: PendingAction;
   try {
     const change = db.run("UPDATE pending_actions SET state = ?, decidedBy = ?, decidedAt = ?, note = ? " +
       "WHERE workspace = ? AND id = ? AND state = 'pending' AND expiresAt > ?",
     [decision, actor.id, new Date(now).toISOString(), options.note ?? null, workspace, id, new Date(now).toISOString()]);
     if (!change.changes) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
-    return find(db, workspace, id);
+    rejected = find(db, workspace, id);
   } finally { db.close(); }
+  // A rejection with a reason or a corrected body is kept as a correction (a candidate case); a bare rejection is not.
+  if (reason !== null || options.suggestedBody !== undefined) {
+    recordRejectionCorrection(root, workspace, { author: actor.id, runId: action.runId, actionId: action.id, operation: action.operation,
+      reason, suggestedBody: options.suggestedBody, draft: options.draft === true });
+  }
+  return rejected;
 }
+
+/** What a reviewer may add when rejecting: a corrected body (checked against the operation's body schema) and whether to draft a skill. */
+export type RejectionOptions = { suggestedBody?: unknown; draft?: boolean };
 
 /**
  * Records the approval as the ledger entry (state executing) in one conditional update, then sends the request once.
