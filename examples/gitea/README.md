@@ -50,6 +50,7 @@ Mivu works with any Chat Completions-compatible endpoint that supports tool call
 export MIVU_MODEL_BASE_URL=https://openrouter.ai/api/v1
 export MIVU_MODEL=<model id>
 export MIVU_MODEL_API_KEY=<your key>
+export MIVU_MODEL_MAX_USD=0.50   # optional spending cap per run
 
 # Ollama (local)
 export MIVU_MODEL_BASE_URL=http://127.0.0.1:11434/v1
@@ -62,6 +63,8 @@ export MIVU_MODEL=claude-sonnet-5-5   # optional; omit to use Claude Code's defa
 # Codex (uses your Codex sign-in)
 export MIVU_MODEL_PROVIDER=codex
 ```
+
+`MIVU_MODEL_MAX_USD` caps what one run may spend. Mivu asks OpenRouter to report each request's cost, adds it up, and refuses the next model request once the total reaches the cap (`model_budget_exceeded`); the request that crosses the cap still completes, so a run can end slightly above it. Each `mivu run`, and each run inside a replay or evaluation, has its own budget. If the provider does not report cost, the run stops with `model_cost_unreported` rather than spending without a limit. The cap works only with Chat Completions providers; Ollama runs locally and needs none. For a whole evaluation, use its `--max-usd` flag.
 
 With `claude-code` or `codex`, Mivu runs the CLI headless once per agent turn, in an empty temporary folder, with the CLI's own tools turned off. Mivu still makes every tool call itself with the acting user's token, and the CLI process does not receive `MIVU_*`, `GITEA_*`, or other token and password variables. Set `MIVU_CLAUDE_EXECUTABLE` or `MIVU_CODEX_EXECUTABLE` if the CLI is not on your `PATH`. Each turn starts a new CLI process, so expect a few seconds per turn.
 
@@ -186,12 +189,14 @@ The evaluation runs every case with and without the promoted skill against the l
 
 ### Recorded runs
 
-Two live runs of this evaluation, one repetition per case, both recorded on 2026-12-12:
+Two live runs of this evaluation, one repetition per case, both recorded on 2026-12-12. The OpenRouter and Ollama paths are covered by scripted tests; their live runs have not been recorded yet:
 
 | Provider | Model | Without the skill | With the skill | Requests (without / with) | Reported cost | Result file |
 |---|---|---|---|---|---|---|
 | `claude-code` | `claude-sonnet-5-5` | 3 of 5 | 5 of 5 | 11 / 11 | $0.17 | [claude-code-sonnet-5-5.json](results/claude-code-sonnet-5-5.json) |
 | `codex` | Codex CLI default (codex-cli 0.177.3) | 3 of 5 | 5 of 5 | 11 / 10 | not reported | [codex-default.json](results/codex-default.json) |
+| `chat-completions` (OpenRouter) | awaiting a run | awaiting a run | awaiting a run | awaiting a run | awaiting a run | none yet |
+| `chat-completions` (Ollama) | awaiting a run | awaiting a run | awaiting a run | awaiting a run | not applicable | none yet |
 
 In both runs, both archived-repository cases improved, nothing regressed, globex was unaffected, and Gitea refused eve. Each run's replay of the draft passed (2 of 4 held-out cases without it, 4 of 4 with it).
 
