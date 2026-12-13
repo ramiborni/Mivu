@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { agentMessages, runAgentLoop, type LoopOutcome, type Step } from "./agent-loop";
+import { agentMessages, runAgentLoop, type LoopOutcome, type Step, type WriteSkipped } from "./agent-loop";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openModel, type ModelUsage } from "./model";
 import { openOperations } from "./operations";
@@ -20,11 +20,12 @@ export type WorkspaceRunOptions = {
   today?: string;
   /**
    * Set for an automation run: the schedule decides what each proposed write becomes (see `automation.ts`), returning
-   * the pending action's ID or throwing a ToolError that fails the run. An empty allowlist offers no write tools at all.
+   * the pending action's ID, or a skip the model is told about while the run goes on. An empty allowlist offers no
+   * write tools at all.
    */
   automation?: {
     allowedWrites: ReadonlySet<string>;
-    propose: (runId: string, operation: string, args: Record<string, unknown>) => Promise<string>;
+    propose: (runId: string, operation: string, args: Record<string, unknown>) => Promise<string | WriteSkipped>;
   };
   review?: {
     skillEnabled: boolean;
@@ -65,7 +66,7 @@ export async function runWorkspaceAgent(
     const writeTools = automation && !automation.allowedWrites.size ? [] : (await writeToolDefinitions(root))
       .filter(({ function: definition }) => !options.allowedTools || options.allowedTools.has(definition.name));
     const writes = writeTools.length ? {
-      definitions: writeTools,
+      definitions: writeTools, continueAfterProposal: !!automation,
       // An evaluation run records the proposal in its trace only: nothing is stored to approve, so nothing is sent.
       propose: async (name: string, args: Record<string, unknown>) => {
         if (automation) return automation.propose(id, name, args);

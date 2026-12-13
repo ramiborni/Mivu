@@ -243,9 +243,10 @@ export async function writeToolDefinitions(root: string) {
  * Validates a write tool call and stores it as a pending action. Nothing is sent to the host.
  * Throws `invalid_action_body` (with the failures as detail) when the arguments do not match the approved operation.
  * With `persist: false` (replay and evaluation) the validated action is returned without being stored.
+ * With `skipDuplicates` (automation runs) a duplicate is not stored: `skipped_duplicate` is thrown instead of flagging it.
  */
 export async function proposeAction(root: string, workspace: string, requester: SkillActor, runId: string,
-  operation: string, args: Record<string, unknown>, now = clock.now(), options: { persist?: boolean; origin?: ActionOrigin } = {}): Promise<PendingAction> {
+  operation: string, args: Record<string, unknown>, now = clock.now(), options: { persist?: boolean; origin?: ActionOrigin; skipDuplicates?: boolean } = {}): Promise<PendingAction> {
   const { manifest } = await readRegistry(root);
   const approved = approvalFor(manifest, operation);
   if (!approved) throw new ToolError("tool_not_found", "The requested write is not registered.");
@@ -283,6 +284,9 @@ export async function proposeAction(root: string, workspace: string, requester: 
   const db = open(root);
   try {
     action.duplicateOf = findDuplicates(db, action, now);
+    if (options.skipDuplicates && action.duplicateOf.length) {
+      throw new ToolError("skipped_duplicate", "The same request is already pending or was done in the last 24 hours: " + action.duplicateOf.join(", ") + ".");
+    }
     const row = toRow(action);
     db.run("INSERT INTO pending_actions (" + columnNames.join(", ") + ") VALUES (" + columnNames.map(() => "?").join(", ") + ")", row);
     const stored = find(db, workspace, action.id);
