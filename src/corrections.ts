@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { isRecord, ToolError } from "./http-tool";
 import type { SkillActor } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
+import { clock } from "./clock";
 
 export const correctionLimit = 2_000;
 
@@ -48,7 +49,7 @@ function skillsOf(run: RunTrace | null): CorrectedSkill[] {
 
 function insert(db: Database, run: RunTrace | null, fields: Omit<Correction, "id" | "createdAt" | "question" | "skill" | "skills">) {
   const skills = skillsOf(run);
-  const record: Correction = { id: randomUUID(), ...fields, createdAt: new Date().toISOString(),
+  const record: Correction = { id: randomUUID(), ...fields, createdAt: new Date(clock.now()).toISOString(),
     question: typeof run?.question === "string" ? run.question : null, skill: skills[0] ?? null, skills };
   db.run("INSERT INTO corrections (id, workspace, record) VALUES (?, ?, ?)", [record.id, record.workspace, JSON.stringify(record)]);
   return record;

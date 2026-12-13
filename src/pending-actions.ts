@@ -6,6 +6,7 @@ import { validateBody } from "./body-schema";
 import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, pathProperty, readPathTypes, sendHostRequest, ToolError } from "./http-tool";
 import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
 import { recordRejectionCorrection } from "./corrections";
+import { clock } from "./clock";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
 
@@ -150,7 +151,7 @@ function ago(at: string, now: number) {
 }
 
 /** A one-line note naming the actions this one repeats, or null when it is not a duplicate. */
-export function describeDuplicates(action: PendingAction, now = Date.now()): string | null {
+export function describeDuplicates(action: PendingAction, now = clock.now()): string | null {
   if (!action.duplicates.length) return null;
   const each = action.duplicates.map((item) => item.id + " (" + (item.state === "done" ? "done " + ago(item.at, now)
     : item.state === "pending" ? "pending, proposed " + ago(item.at, now) : item.state) + ")");
@@ -169,7 +170,7 @@ function find(db: Database, workspace: string, id: string) {
   return withDuplicates(db, parse(row));
 }
 
-export function listPendingActions(root: string, workspace: string, now = Date.now()) {
+export function listPendingActions(root: string, workspace: string, now = clock.now()) {
   const db = open(root);
   try {
     expire(db, workspace, now);
@@ -178,7 +179,7 @@ export function listPendingActions(root: string, workspace: string, now = Date.n
   } finally { db.close(); }
 }
 
-export function showPendingAction(root: string, workspace: string, id: string, now = Date.now()) {
+export function showPendingAction(root: string, workspace: string, id: string, now = clock.now()) {
   const db = open(root);
   try {
     expire(db, workspace, now);
@@ -238,7 +239,7 @@ export async function writeToolDefinitions(root: string) {
  * With `persist: false` (replay and evaluation) the validated action is returned without being stored.
  */
 export async function proposeAction(root: string, workspace: string, requester: SkillActor, runId: string,
-  operation: string, args: Record<string, unknown>, now = Date.now(), options: { persist?: boolean } = {}): Promise<PendingAction> {
+  operation: string, args: Record<string, unknown>, now = clock.now(), options: { persist?: boolean } = {}): Promise<PendingAction> {
   const { manifest } = await readRegistry(root);
   const approved = approvalFor(manifest, operation);
   if (!approved) throw new ToolError("tool_not_found", "The requested write is not registered.");
@@ -334,7 +335,7 @@ function denied(message: string): never {
  */
 export async function decidePendingAction(root: string, workspace: string, actor: SkillActor, id: string,
   decision: "approved" | "rejected", options: RejectionOptions & { now?: number; note?: string } = {}): Promise<PendingAction> {
-  const now = options.now ?? Date.now();
+  const now = options.now ?? clock.now();
   const correcting = options.suggestedBody !== undefined || options.draft !== undefined;
   if (correcting && decision !== "rejected") throw new ToolError("invalid_correction", "Only a rejection takes a suggested body or the draft flag.");
   if (options.draft && !options.note?.trim()) throw new ToolError("invalid_correction", "Drafting a skill from a rejection needs a reason.");
@@ -401,7 +402,7 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
   try {
     const { body, response } = await sendHostRequest({ method: action.method, url: input.url, token: input.token,
       ...(action.body !== null ? { body: action.body } : {}), ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}) });
-    receipt = { status: response.status, response: body, error: null, approvedBy: actor.id, at: new Date().toISOString(), idempotencyKey };
+    receipt = { status: response.status, response: body, error: null, approvedBy: actor.id, at: new Date(clock.now()).toISOString(), idempotencyKey };
     state = "done";
   } catch (error) {
     // Only a host answer of 4xx or 5xx proves the write did not happen. A timeout, abort, reset, DNS failure, redirect,
@@ -409,7 +410,7 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
     const failure = error instanceof ToolError ? error : new ToolError("host_unreachable", "The host did not return a response.");
     const refused = failure.code !== "host_unreachable" && failure.status !== undefined && failure.status >= 400;
     receipt = { status: failure.code === "host_unreachable" ? null : failure.status ?? null, response: failure.detail ?? failure.message,
-      error: failure.code, approvedBy: actor.id, at: new Date().toISOString(), idempotencyKey };
+      error: failure.code, approvedBy: actor.id, at: new Date(clock.now()).toISOString(), idempotencyKey };
     state = refused ? "failed" : "uncertain";
   }
   db = open(root);
@@ -443,7 +444,7 @@ export async function reconcilePendingAction(root: string, workspace: string, ac
       check = { operation: options.check, response: failure.detail ?? failure.message, error: failure.code };
     }
   }
-  const reconciliation: ActionReconciliation = { outcome, by: actor.id, at: new Date(options.now ?? Date.now()).toISOString(), check };
+  const reconciliation: ActionReconciliation = { outcome, by: actor.id, at: new Date(options.now ?? clock.now()).toISOString(), check };
   const db = open(root);
   try {
     const change = db.run("UPDATE pending_actions SET state = ?, reconciliation = ? WHERE workspace = ? AND id = ? AND state = 'uncertain'",
