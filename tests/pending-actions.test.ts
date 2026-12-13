@@ -6,6 +6,8 @@ import { runJson, withEnv, project } from "./runtime-harness";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
 import { decidePendingAction, listPendingActions, proposeAction, showPendingAction } from "../src/pending-actions";
+import { manualClock, useClock } from "../src/clock";
+import { openOperations } from "../src/operations";
 import { readRegistry, withRegistryLock, type ContractApproval } from "../src/binding-registry";
 
 const sha = "a".repeat(64);
@@ -149,6 +151,42 @@ test("reviewer-required applies at any risk level", async () => {
     await expect(decidePendingAction(root, "team-a", reviewer, run.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_stale" });
   });
 }, 30_000);
+
+test("advancing the injected clock past an action's expiry expires it without sleeping", async () => {
+  const clock = manualClock(Date.parse("2026-12-01T09:00:00Z"));
+  const restore = useClock(clock);
+  try {
+    await withProject(proposeIssue, async (root) => {
+      const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
+      expect(showPendingAction(root, "team-a", run.actionId)).toMatchObject({ state: "pending", createdAt: "2026-12-01T09:00:00.000Z" });
+      clock.advance(24 * 3600_000 + 1);
+      expect(listPendingActions(root, "team-a")[0].state).toBe("expired");
+      await expect(decidePendingAction(root, "team-a", contributor, run.actionId, "approved"))
+        .rejects.toMatchObject({ code: "pending_action_expired" });
+    });
+  } finally { restore(); }
+}, 30_000);
+
+test("automation due times and job leases follow the injected clock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mivu-clock-"));
+  const clock = manualClock(Date.parse("2026-12-01T09:00:00Z"));
+  const restore = useClock(clock);
+  await mkdir(join(root, ".mivu"));
+  const ops = openOperations(root, "team-a");
+  try {
+    const schedule = ops.activate(ops.propose("dev-a", "Anything stale?", 60).id);
+    expect(schedule.nextDueAt).toBe(clock.now());
+    const first = ops.claim()!;
+    expect(first.leaseUntil).toBe(clock.now() + 120_000);
+    expect(ops.claim()).toBeNull();
+    clock.advance(120_000);
+    const reclaimed = ops.claim()!;
+    expect(reclaimed.id).toBe(first.id);
+    ops.finish(reclaimed, null, null);
+    clock.advance(3600_000);
+    expect(ops.claim()!.dueAt).toBe(Date.parse("2026-12-01T10:00:00Z"));
+  } finally { ops.close(); restore(); await rm(root, { recursive: true, force: true }); }
+});
 
 test("a pending action expires after 24 hours", async () => {
   await withProject(proposeIssue, async (root) => {

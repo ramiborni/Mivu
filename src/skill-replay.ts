@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { agentMessages, isDate, runAgentLoop, type AppliedSkill, type LoopOutcome } from "./agent-loop";
-import { grade, readExpectation, type Expectation } from "./expectations";
+import { gradeCase, readExpectation, type Expectation, type Judged } from "./expectations";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
 import { openModel } from "./model";
 import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import { activeSkills } from "./workspace-agent";
+import { clock } from "./clock";
 
 /** A recorded host response the replay returns instead of calling the host. */
 type Fixture = { tool: string; args?: Record<string, string>; result?: unknown; status?: number };
 type ReplayCase = { id: string; question: string; today?: string; fixtures: Fixture[]; expect: Expectation };
-type Observation = LoopOutcome & { failures: string[] };
+type Observation = LoopOutcome & { failures: string[]; judged?: Judged | null };
 type Revision = { id: string; skill: string; baseRevision: number; revision: number | null; draft: string };
 
 function invalid(message: string) {
@@ -54,7 +55,7 @@ async function loadCases(file: string, tools: ReadonlySet<string>) {
       throw invalid("Each case needs a unique ID, a question, an optional YYYY-MM-DD date, and up to twenty fixtures.");
     }
     const expectation = readExpectation(entry.expect);
-    if (!expectation) throw invalid("Each case needs at least one expectation: calls, denied, contains, notContains, or write.");
+    if (!expectation) throw invalid("Each case needs at least one expectation: calls, denied, contains, notContains, write, or judge.");
     ids.add(entry.id);
     cases.push({
       id: entry.id, question: entry.question.trim(), ...(entry.today ? { today: entry.today as string } : {}),
@@ -95,7 +96,7 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
   const writes = writeTools.length ? {
     definitions: writeTools,
     propose: async (name: string, args: Record<string, unknown>) => {
-      await proposeAction(root, workspace, { id: "replay", role: "contributor" }, "replay", name, args, Date.now(), { persist: false });
+      await proposeAction(root, workspace, { id: "replay", role: "contributor" }, "replay", name, args, clock.now(), { persist: false });
       return null;
     },
   } : undefined;
@@ -105,7 +106,9 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
       model, tools: definitions, writes, dispatch: fixtureDispatch(entry.fixtures), workspace,
       messages: agentMessages(entry.question, { workspace, skills, today: entry.today }),
     });
-    return { ...outcome, failures: grade(entry.expect, outcome).failures };
+    // Judge calls use the same model, so they count toward this replay's spending cap.
+    const { failures, judged } = await gradeCase(entry.expect, outcome, entry.question, model);
+    return { ...outcome, failures, ...(entry.expect.judge !== undefined ? { judged } : {}) };
   }
 
   const results = [];
