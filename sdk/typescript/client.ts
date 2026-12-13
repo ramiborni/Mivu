@@ -30,7 +30,28 @@ export type RunTrace = {
   httpStatus?: number;
 };
 
-export type Capabilities = { version: number; modes: RunRequest["mode"][]; automation: boolean };
+export type Capabilities = { version: number; modes: RunRequest["mode"][]; automation: boolean; actions?: boolean };
+
+export type PendingActionState = "pending" | "approved" | "rejected" | "expired" | "executing" | "done" | "failed" | "uncertain";
+
+/** A write the agent proposed. The server owns its shape; see sdk/README.md. */
+export type PendingAction = {
+  id: string;
+  workspace: string;
+  runId: string;
+  operation: string;
+  method: "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+  body: unknown;
+  risk: "low" | "medium" | "high";
+  requestedBy: string;
+  state: PendingActionState;
+  decidedBy: string | null;
+  note: string | null;
+  receipt: { status: number | null; response: unknown; error: string | null; approvedBy: string } | null;
+  reconciliation: { outcome: "done" | "not_done"; by: string } | null;
+  [key: string]: unknown;
+};
 
 export type AutomationRequest =
   | { action: "list" | "jobs" | "tick" }
@@ -76,7 +97,32 @@ export class MivuClient {
     return this.request(this.workspacePath(workspace, "automation"), request);
   }
 
-  private workspacePath(workspace: string, resource: "runs" | "automation") {
+  actions(workspace: string, state?: PendingActionState): Promise<PendingAction[]> {
+    const query = state === undefined ? "" : "?state=" + encodeURIComponent(state);
+    return this.request(this.workspacePath(workspace, "actions") + query);
+  }
+
+  action(workspace: string, id: string): Promise<PendingAction> {
+    return this.request(this.actionPath(workspace, id));
+  }
+
+  approveAction(workspace: string, id: string, note?: string): Promise<PendingAction> {
+    return this.request(this.actionPath(workspace, id) + "/approve", note === undefined ? {} : { note });
+  }
+
+  rejectAction(workspace: string, id: string, note?: string): Promise<PendingAction> {
+    return this.request(this.actionPath(workspace, id) + "/reject", note === undefined ? {} : { note });
+  }
+
+  reconcileAction(workspace: string, id: string, outcome: "done" | "not_done", check?: string): Promise<PendingAction> {
+    return this.request(this.actionPath(workspace, id) + "/reconcile", check === undefined ? { outcome } : { outcome, check });
+  }
+
+  private actionPath(workspace: string, id: string) {
+    return this.workspacePath(workspace, "actions") + "/" + encodeURIComponent(id);
+  }
+
+  private workspacePath(workspace: string, resource: "runs" | "automation" | "actions") {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(workspace)) throw new TypeError("Invalid Mivu workspace ID.");
     return "/v1/workspaces/" + workspace + "/" + resource;
   }

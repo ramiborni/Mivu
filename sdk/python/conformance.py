@@ -34,6 +34,17 @@ def failure(action) -> dict:
 workspace = env("MIVU_SDK_WORKSPACE")
 client = MivuClient(env("MIVU_SDK_ORIGIN"), env("MIVU_SDK_TOKEN"))
 workflow = client.run(workspace, {"mode": "workflow", "tool": env("MIVU_SDK_TOOL"), "args": json.loads(env("MIVU_SDK_ARGS"))})
+reviewer = MivuClient(env("MIVU_SDK_ORIGIN"), env("MIVU_SDK_REVIEWER_TOKEN"))
+approve_id = env("MIVU_SDK_APPROVE_ACTION")
+reject_id = env("MIVU_SDK_REJECT_ACTION")
+actions = {
+    "pending": [action["id"] for action in client.actions(workspace, "pending")],
+    "shown": client.action(workspace, approve_id),
+    "approved": client.approve_action(workspace, approve_id, "Approved by the SDK."),
+    "rejected": client.reject_action(workspace, reject_id),
+    "conflict": failure(lambda: client.approve_action(workspace, reject_id)),
+    "reconciled": reviewer.reconcile_action(workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done"),
+}
 native = client.run(workspace, {"mode": "native", "question": env("MIVU_SDK_QUESTION")})
 print(json.dumps({
     "health": client.health(),
@@ -49,4 +60,5 @@ print(json.dumps({
     "native": native,
     "runs": [run["id"] for run in client.runs(workspace)],
     "automations": client.automation(workspace, "list"),
+    "actions": actions,
 }))

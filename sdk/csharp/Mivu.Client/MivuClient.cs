@@ -87,6 +87,7 @@ public sealed record Capabilities
     [JsonPropertyName("version")] public int Version { get; init; }
     [JsonPropertyName("modes")] public List<string> Modes { get; init; } = new();
     [JsonPropertyName("automation")] public bool Automation { get; init; }
+    [JsonPropertyName("actions")] public bool Actions { get; init; }
 }
 
 /// <summary>Talks to one Mivu server with one workspace bearer token.</summary>
@@ -158,6 +159,46 @@ public sealed class MivuClient : IDisposable
         if (input is not null) body["input"] = input;
         return SendAsync<JsonElement>(HttpMethod.Post, path, body, true, cancellationToken);
     }
+
+    /// <summary>Lists the workspace's pending actions, optionally only those in one state.</summary>
+    public Task<JsonElement> ActionsAsync(string workspace, string? state = null, CancellationToken cancellationToken = default)
+    {
+        var path = WorkspacePath(workspace, "actions") + (state is null ? "" : "?state=" + Uri.EscapeDataString(state));
+        return SendAsync<JsonElement>(HttpMethod.Get, path, null, true, cancellationToken);
+    }
+
+    /// <summary>Shows one pending action.</summary>
+    public Task<JsonElement> ActionAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, ActionPath(workspace, id), null, true, cancellationToken);
+
+    /// <summary>Approves a pending action, which sends its request.</summary>
+    public Task<JsonElement> ApproveActionAsync(string workspace, string id, string? note = null,
+        CancellationToken cancellationToken = default) => DecideAsync(workspace, id, "approve", note, cancellationToken);
+
+    /// <summary>Rejects a pending action.</summary>
+    public Task<JsonElement> RejectActionAsync(string workspace, string id, string? note = null,
+        CancellationToken cancellationToken = default) => DecideAsync(workspace, id, "reject", note, cancellationToken);
+
+    /// <summary>Rules an uncertain action "done" or "not_done", optionally after a read check.</summary>
+    public Task<JsonElement> ReconcileActionAsync(string workspace, string id, string outcome, string? check = null,
+        CancellationToken cancellationToken = default)
+    {
+        var path = ActionPath(workspace, id) + "/reconcile";
+        var body = new Dictionary<string, string> { ["outcome"] = outcome };
+        if (check is not null) body["check"] = check;
+        return SendAsync<JsonElement>(HttpMethod.Post, path, body, true, cancellationToken);
+    }
+
+    private Task<JsonElement> DecideAsync(string workspace, string id, string verb, string? note, CancellationToken cancellationToken)
+    {
+        var path = ActionPath(workspace, id) + "/" + verb;
+        var body = new Dictionary<string, string>();
+        if (note is not null) body["note"] = note;
+        return SendAsync<JsonElement>(HttpMethod.Post, path, body, true, cancellationToken);
+    }
+
+    private static string ActionPath(string workspace, string id) =>
+        WorkspacePath(workspace, "actions") + "/" + Uri.EscapeDataString(id ?? throw new ArgumentNullException(nameof(id)));
 
     private static string WorkspacePath(string workspace, string resource)
     {
