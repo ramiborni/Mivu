@@ -15,7 +15,10 @@ import {
 const methods = ["get", "head", "options", "trace", "post", "put", "patch", "delete"] as const;
 const operationIdPattern = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 const swaggerBasePathPattern = /^(?:\/[A-Za-z0-9_-]+)+$/;
-const swaggerPathParameterFields = new Set(["name", "in", "description", "required", "type", "pattern"]);
+const swaggerPathParameterFields = new Set(["name", "in", "description", "required", "type", "format", "pattern"]);
+/** An integer path parameter (an issue number, say) is offered as a path segment like a string one. */
+const pathTypes = new Set(["string", "integer"]);
+const integerFormats = new Set([undefined, "int32", "int64"]);
 const queryTypes = new Set<QueryType>(["string", "integer", "number", "boolean"]);
 const swaggerQueryFields = new Set(["name", "in", "description", "required", "type", "format", "default", "enum",
   "minimum", "maximum", "maxLength", "minLength"]);
@@ -126,14 +129,16 @@ function readInputs(
     const parameter = parameters.get("path:" + name);
     if (parameter?.required !== true) return null;
     if (swagger) {
-      if (parameter.type !== "string" || (parameter.pattern !== undefined && parameter.pattern !== argumentPattern.source)
+      if (!pathTypes.has(parameter.type as string) || (parameter.type === "string" && parameter.format !== undefined)
+        || (parameter.type === "integer" && !integerFormats.has(parameter.format as string | undefined)) || (parameter.pattern !== undefined && parameter.pattern !== argumentPattern.source)
         || Object.keys(parameter).some((key) => !swaggerPathParameterFields.has(key) && !key.startsWith("x-"))) return null;
       continue;
     }
     const schema = parameter?.schema;
-    if (!isRecord(schema) || schema.type !== "string"
+    if (!isRecord(schema) || !pathTypes.has(schema.type as string)
+      || (schema.type === "integer" ? !integerFormats.has(schema.format as string | undefined) : schema.format !== undefined)
       || (schema.pattern !== undefined && schema.pattern !== argumentPattern.source)
-      || Object.keys(schema).some((key) => !["type", "pattern", "title", "description"].includes(key))
+      || Object.keys(schema).some((key) => !["type", "format", "pattern", "title", "description"].includes(key))
       || (parameter.style !== undefined && parameter.style !== "simple")
       || (parameter.explode !== undefined && parameter.explode !== false)) return null;
   }
@@ -263,7 +268,7 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
       if (!operationId) reason = "Missing or invalid operationId.";
       else if (!write && method !== "get") reason = "Only GET, POST, PUT, PATCH and DELETE operations can be registered.";
       else if (!inputSchema || (!write && Object.hasOwn(operation, "requestBody"))) reason = swagger
-        ? "Unsupported or unresolved inputs. Use string path parameters and simple query parameters."
+        ? "Unsupported or unresolved inputs. Use string or integer path parameters and simple query parameters."
         : "Unsupported or unresolved input metadata.";
       else if (body && "reason" in body) reason = body.reason;
       else if (write && !risk) reason = riskHintReason;
