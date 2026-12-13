@@ -2,10 +2,12 @@ import type { ReactNode, SVGProps } from "react";
 
 /** 16px line icons drawn on a 24-unit grid, stroked in currentColor. */
 const paths = {
+  workspace: "M3 6h7l2 2h9v11H3z",
+  filter: "M3 5h18l-7 8v5l-4 2v-7z",
   plus: "M12 5v14M5 12h14",
   arrowUp: "M12 19V5M5 12l7-7 7 7",
-  runs: "M4 6h16M4 12h10M4 18h7",
-  skills: "M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z",
+  runs: "M4 4h16v13H9l-5 4zM8 9h8M8 13h5",
+  skills: "M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4",
   clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
   tool: "M14.7 6.3a4 4 0 0 0-5.2 5.2L4 17v3h3l5.5-5.5a4 4 0 0 0 5.2-5.2l-2.4 2.4-2.2-.6-.6-2.2z",
   check: "M5 12.5l4.5 4.5L19 7.5",
@@ -34,12 +36,7 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
 }
 
 export function Mark() {
-  return (
-    <svg className="mark" width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="var(--accent)" />
-      <path d="M8 22V10l8 7 8-7v12" fill="none" stroke="var(--accent-ink)" strokeWidth="3" strokeLinejoin="round" />
-    </svg>
-  );
+  return <span className="mark" aria-hidden="true" />;
 }
 
 export function Kbd({ children }: { children: ReactNode }) {
@@ -49,7 +46,7 @@ export function Kbd({ children }: { children: ReactNode }) {
 const tones: Record<string, "ok" | "bad" | "warn" | "muted" | "info"> = {
   completed: "ok", passed: "ok", done: "ok", executing: "info", expired: "muted", approved: "ok", delivered: "ok", active: "ok",
   failed: "bad", rejected: "bad", regressed: "bad", denied: "bad",
-  pending: "warn", waiting_approval: "warn", uncertain: "warn", running: "info", draft: "muted",
+  pending_action: "warn", pending: "warn", waiting_approval: "warn", uncertain: "warn", running: "info", draft: "muted",
 };
 
 export function Pill({ value, label }: { value: string; label?: string }) {
@@ -79,7 +76,11 @@ export function since(value: string | number | undefined) {
 export function duration(start?: string, end?: string) {
   if (!start || !end) return "";
   const ms = new Date(end).getTime() - new Date(start).getTime();
-  return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
+  return formatMs(ms);
+}
+
+export function formatMs(ms: number) {
+  return ms < 100 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
 }
 
 /** Renders model text: paragraphs, "- " lists, **bold** and `code`. Never injects HTML. */
@@ -111,17 +112,11 @@ export function Prose({ text }: { text: string }) {
 
 export function Json({ value, limit = 6000 }: { value: unknown; limit?: number }) {
   const text = JSON.stringify(value, null, 2) ?? "undefined";
-  return <pre className="json">{text.length > limit ? text.slice(0, limit) + "\n… " + (text.length - limit) + " more characters" : text}</pre>;
+  const visible = text.length > limit ? text.slice(0, limit) + "\n… " + (text.length - limit) + " more characters" : text;
+  return <pre className="json">{visible.split(/("(?:[^"\\]|\\.)*")/g).map((part, index, parts) =>
+    index % 2 ? <span key={index} className={parts[index + 1]?.startsWith(":") ? "key" : "string"}>{part}</span> : part)}</pre>;
 }
 
 export function initials(name: string) {
   return name.slice(0, 1).toUpperCase();
-}
-
-/** A stable hue for a workspace avatar, kept away from violet. */
-export function hue(name: string) {
-  const palette = [168, 200, 32, 12, 142, 48, 188];
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return palette[hash % palette.length];
 }
