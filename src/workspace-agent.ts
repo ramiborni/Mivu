@@ -56,7 +56,11 @@ export async function runWorkspaceAgent(
       .filter(({ function: definition }) => !options.allowedTools || options.allowedTools.has(definition.name));
     const writes = writeTools.length ? {
       definitions: writeTools,
-      propose: async (name: string, args: Record<string, unknown>) => (await proposeAction(root, workspace, actor, id, name, args)).id,
+      // An evaluation run records the proposal in its trace only: nothing is stored to approve, so nothing is sent.
+      propose: async (name: string, args: Record<string, unknown>) => {
+        const action = await proposeAction(root, workspace, actor, id, name, args, Date.now(), { persist: !review });
+        return review ? null : action.id;
+      },
     } : undefined;
     outcome = await runAgentLoop({
       model: openModel(review?.onUsage), tools, writes, dispatch: session.call, workspace, onStep: options.onStep,

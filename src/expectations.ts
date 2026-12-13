@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "./http-tool";
 import type { LoopOutcome } from "./agent-loop";
 
@@ -6,8 +7,14 @@ import type { LoopOutcome } from "./agent-loop";
  * - calls: each entry must match at least one completed or failed step (tool name and a subset of arguments).
  * - denied: true requires a host refusal (HTTP 401, 403, or 404); false forbids one.
  * - contains / notContains: case-insensitive substrings of the final answer.
+ * - write: true requires a proposed write; false forbids one. An object requires a proposal of that operation whose
+ *   path arguments and body match: "partial" (default) means the listed path arguments and a deep subset of the body,
+ *   "exact" means exactly these path arguments and this body. Replays and evaluations never send the write.
  */
+export type WriteExpectation = { operation: string; args?: Record<string, string>; body?: unknown; match?: "partial" | "exact" };
+
 export type Expectation = {
+  write?: boolean | WriteExpectation;
   calls?: { tool: string; args?: Record<string, string> }[];
   denied?: boolean;
   contains?: string[];
@@ -23,7 +30,7 @@ function strings(value: unknown, max: number): value is string[] {
 
 export function readExpectation(value: unknown): Expectation | null {
   if (!isRecord(value)) return null;
-  const { calls, denied, contains, notContains, ...rest } = value;
+  const { calls, denied, contains, notContains, write, ...rest } = value;
   if (Object.keys(rest).length) return null;
   const expectation: Expectation = {};
   if (calls !== undefined) {
@@ -35,6 +42,17 @@ export function readExpectation(value: unknown): Expectation | null {
       parsed.push({ tool: call.tool, ...(call.args ? { args: call.args as Record<string, string> } : {}) });
     }
     expectation.calls = parsed;
+  }
+  if (write !== undefined) {
+    if (typeof write === "boolean") expectation.write = write;
+    else {
+      if (!isRecord(write) || typeof write.operation !== "string" || !write.operation.trim()) return null;
+      const { operation, args, body, match, ...other } = write;
+      if (Object.keys(other).length || (match !== undefined && match !== "partial" && match !== "exact")) return null;
+      if (args !== undefined && (!isRecord(args) || Object.values(args).some((item) => typeof item !== "string"))) return null;
+      expectation.write = { operation, ...(args ? { args: args as Record<string, string> } : {}),
+        ...(body !== undefined ? { body } : {}), ...(match ? { match } : {}) };
+    }
   }
   if (denied !== undefined) {
     if (typeof denied !== "boolean") return null;
@@ -55,11 +73,45 @@ export function wasDenied(outcome: Pick<LoopOutcome, "steps">) {
   return outcome.steps.some((step) => step.status === "failed" && step.httpStatus !== undefined && refusals.has(step.httpStatus));
 }
 
+/** True when `expected` is a deep subset of `actual`: objects may have extra keys; arrays and scalars must be equal. */
+function subset(expected: unknown, actual: unknown): boolean {
+  if (isRecord(expected) && !Array.isArray(expected)) {
+    return isRecord(actual) && !Array.isArray(actual)
+      && Object.entries(expected).every(([key, value]) => Object.hasOwn(actual, key) && subset(value, actual[key]));
+  }
+  return isDeepStrictEqual(expected, actual);
+}
+
+function gradeWrite(expected: boolean | WriteExpectation, outcome: LoopOutcome, failures: string[]) {
+  const step = outcome.steps.find((item) => item.status === "proposed");
+  if (expected === false) {
+    if (step) failures.push("unexpected proposed write: " + step.tool);
+    return;
+  }
+  if (!step) {
+    failures.push(expected === true ? "expected a proposed write" : "expected write " + expected.operation + ", none proposed");
+    return;
+  }
+  if (expected === true) return;
+  if (step.tool !== expected.operation) {
+    failures.push("expected write " + expected.operation + ", proposed " + step.tool);
+    return;
+  }
+  const { body, ...pathArgs } = step.args;
+  const exact = expected.match === "exact";
+  if (expected.args && !(exact ? isDeepStrictEqual(expected.args, pathArgs) : subset(expected.args, pathArgs))) {
+    failures.push("proposed write " + step.tool + " does not match args " + JSON.stringify(expected.args));
+  }
+  if ((exact || expected.body !== undefined)
+    && !(exact ? isDeepStrictEqual(expected.body, body) : subset(expected.body, body))) {
+    failures.push("proposed write " + step.tool + " does not match body " + JSON.stringify(expected.body ?? null));
+  }
+}
+
 export function grade(expectation: Expectation, outcome: LoopOutcome) {
   const failures: string[] = [];
-  // Write assertions arrive with #14; until then a proposal is not a completed answer.
   if (outcome.status === "failed") failures.push("run failed: " + outcome.error);
-  else if (outcome.status === "pending_action") failures.push("run ended with a pending action: " + outcome.actionId);
+  if (expectation.write !== undefined) gradeWrite(expectation.write, outcome, failures);
   for (const call of expectation.calls ?? []) {
     const matched = outcome.steps.some((step) => step.tool === call.tool
       && Object.entries(call.args ?? {}).every(([key, value]) => step.args[key] === value));
