@@ -1,0 +1,41 @@
+# Medusa v2 for the Mivu demo. Started by examples/medusa/demo.ts; Linux (and the ubuntu CI job) only.
+# Every credential here is a throwaway value for a loopback-only demo.
+name: mivu-medusa-demo
+
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    environment:
+      POSTGRES_USER: medusa
+      POSTGRES_PASSWORD: medusa-demo
+      POSTGRES_DB: medusa
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medusa -d medusa"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  medusa:
+    build: ./backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://medusa:medusa-demo@postgres:5432/medusa?sslmode=disable
+      JWT_SECRET: mivu-demo-jwt-secret
+      COOKIE_SECRET: mivu-demo-cookie-secret
+      DEMO_ALICE_EMAIL: alice@example.com
+      DEMO_ALICE_PASSWORD: alice-demo-pass
+      DEMO_CAROL_EMAIL: carol@example.com
+      DEMO_CAROL_PASSWORD: carol-demo-pass
+      DEMO_BOB_EMAIL: bob@example.com
+      DEMO_BOB_PASSWORD: bob-demo-pass
+    ports:
+      - "127.0.0.1:${MIVU_MEDUSA_PORT:-9000}:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:9000/health || exit 1"]
+      interval: 3s
+      timeout: 5s
+      start_period: 60s
+      retries: 100
