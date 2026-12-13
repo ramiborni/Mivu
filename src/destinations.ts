@@ -177,6 +177,29 @@ export function retryingDeliveries(root: string, workspace: string, event: Webho
   }
 }
 
+/** Retrying deliveries of one event whose stored retry time has come, with their destination. */
+export function dueDeliveries(root: string, workspace: string, event: WebhookEvent) {
+  const db = open(root);
+  try {
+    return db.query<{ destination: string; subject: string }, [string, string, number]>(
+      "SELECT destination, subject FROM webhook_deliveries WHERE workspace = ? AND event = ? AND state = 'retrying' AND nextAttemptAt <= ? ORDER BY nextAttemptAt")
+      .all(workspace, event, clock.now());
+  } finally {
+    db.close();
+  }
+}
+
+/** Ends a retrying delivery without sending, when what it announced no longer applies. */
+export function dropDelivery(root: string, workspace: string, destination: string, event: WebhookEvent, subject: string, reason: string) {
+  const db = open(root);
+  try {
+    db.run("UPDATE webhook_deliveries SET state = 'failed', lastError = ?, nextAttemptAt = NULL WHERE workspace = ? AND destination = ? AND event = ? AND subject = ? AND state = 'retrying'",
+      [reason, workspace, destination, event, subject]);
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Sends one signed event to a destination, once. The delivery ID is fixed per destination, event and
  * subject, so every later attempt (a retry or a reconcile) reuses it and receivers can discard repeats.

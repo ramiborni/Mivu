@@ -6,7 +6,7 @@ import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-po
 import { wasDenied } from "./expectations";
 import { runWorkspaceAgent } from "./workspace-agent";
 import { approveScheduleDestination, deliverEvent, proposeScheduleDestination, retryingDeliveries, scheduleDestination } from "./destinations";
-import { listPendingActions, proposeAction, writeToolDefinitions } from "./pending-actions";
+import { listPendingActions, proposeAction, retryWaitingNotices, writeToolDefinitions } from "./pending-actions";
 import type { JobRefusal } from "./operations";
 import { clock } from "./clock";
 
@@ -246,5 +246,7 @@ export async function retryDueDeliveries(root: string, workspace: string) {
       results.push({ id, error: error.code });
     }
   }
+  // action.waiting deliveries have no job; they retry on the same schedule (#44, #45).
+  results.push(...await retryWaitingNotices(root, workspace));
   return results;
 }

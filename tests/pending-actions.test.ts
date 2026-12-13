@@ -293,6 +293,38 @@ test("the CLI's action show and list print a note for a duplicate", async () => 
   });
 }, 30_000);
 
+test("a failed action.waiting is resent with the same delivery ID once its retry is due, and dropped once the action is decided", async () => {
+  const receiver = startWebhookReceiver();
+  const time = manualClock(Date.now());
+  const restore = useClock(time);
+  try {
+    await withProject(proposeIssue, async (root) => {
+      const { retryDueDeliveries } = await import("../src/automation");
+      const lead = { id: "lead-a", role: "reviewer" as const };
+      const waiting: any = destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
+      receiver.setSecrets([waiting.secret]);
+      receiver.failNext(503);
+      const action = await proposeAction(root, "team-a", contributor, "run-1", "issueCreate", { repo: "mivu", body: { title: "T" } }, time.now());
+      await settleActionNotices();
+      expect(receiver.received.map((item) => item.status)).toEqual([503]);
+      expect(await retryDueDeliveries(root, "team-a")).toEqual([]);
+      time.advance(60_000);
+      const [retried]: any[] = await retryDueDeliveries(root, "team-a");
+      expect(retried).toMatchObject({ actionId: action.id, state: "delivered", attempts: 2 });
+      expect(receiver.deliveries).toHaveLength(1);
+      expect(receiver.received.map((item) => item.deliveryId)).toEqual([retried.deliveryId, retried.deliveryId]);
+      // A later failure for a decided action is dropped, not resent.
+      receiver.failNext(503);
+      const other = await proposeAction(root, "team-a", contributor, "run-2", "issueCreate", { repo: "mivu", body: { title: "U" } }, time.now());
+      await settleActionNotices();
+      await decidePendingAction(root, "team-a", lead, other.id, "rejected");
+      time.advance(60_000);
+      expect(await retryDueDeliveries(root, "team-a")).toEqual([{ actionId: other.id, destination: "ops", state: "dropped" }]);
+      expect(receiver.received).toHaveLength(3);
+    });
+  } finally { restore(); receiver.stop(); }
+}, 30_000);
+
 test("a stored pending action sends action.waiting to subscribed destinations, without the body; previews send nothing", async () => {
   const receiver = startWebhookReceiver();
   try {
