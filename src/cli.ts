@@ -11,14 +11,15 @@ import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
+import { draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
 const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high> --by <reviewer>] [--reviewer-required [--by <reviewer>]] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>"
-  + " | mivu run correct <runId> --correction <text> --root <project> --workspace <workspace>";
-const correctionUsage = "Usage: mivu correction <list|show> [<id>] --root <project> --workspace <workspace>";
+  + " | mivu run correct <runId> --correction <text> [--draft] --root <project> --workspace <workspace>";
+const correctionUsage = "Usage: mivu correction <list|show|suggest|draft|drafts> [<id>] [--accept v1,v2] [--held-out <cases.json>] --root <project> --workspace <workspace>";
 const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
   + " [--suggested-body <json>] [--draft] (reject only; --draft needs --note)"
@@ -243,12 +244,22 @@ async function main(argv: string[]) {
   if (argv[0] === "correction") {
     const action = argv[1];
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true,
-      options: { root: { type: "string" }, workspace: { type: "string" } } });
-    if (!values.root || !values.workspace || !workspacePattern.test(values.workspace) || !["list", "show"].includes(action)
-      || positionals.length !== (action === "list" ? 0 : 1)) throw new ToolError("invalid_command", correctionUsage);
-    await authorizeSkillActor(values.root, values.workspace);
-    console.log(JSON.stringify(action === "list" ? listCorrections(values.root, values.workspace)
-      : showCorrection(values.root, values.workspace, positionals[0])));
+      options: { root: { type: "string" }, workspace: { type: "string" }, accept: { type: "string" }, "held-out": { type: "string" } } });
+    if (!values.root || !values.workspace || !workspacePattern.test(values.workspace)
+      || !["list", "show", "suggest", "draft", "drafts"].includes(action)
+      || positionals.length !== (action === "list" ? 0 : 1)
+      || (action !== "draft" && (values.accept !== undefined || values["held-out"] !== undefined))) {
+      throw new ToolError("invalid_command", correctionUsage);
+    }
+    const actor = await authorizeSkillActor(values.root, values.workspace);
+    const [root, workspace, id] = [values.root, values.workspace, positionals[0]];
+    console.log(JSON.stringify(action === "list" ? listCorrections(root, workspace)
+      : action === "show" ? showCorrection(root, workspace, id)
+      : action === "suggest" ? await suggestVariations(root, workspace, actor, id)
+      : action === "drafts" ? listDrafts(root, workspace, { correctionId: id })
+      : await draftFromCorrection(root, workspace, actor, id, {
+        ...(values.accept ? { accept: values.accept.split(",").map((item) => item.trim()).filter(Boolean) } : {}),
+        ...(values["held-out"] ? { heldOut: values["held-out"] } : {}) })));
     return;
   }
   if (argv[0] === "skill" && argv[1] === "health") {
@@ -260,11 +271,14 @@ async function main(argv: string[]) {
   }
   if (argv[0] === "run" && argv[1] === "correct") {
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
-      root: { type: "string" }, workspace: { type: "string" }, correction: { type: "string" } } });
+      root: { type: "string" }, workspace: { type: "string" }, correction: { type: "string" }, draft: { type: "boolean" } } });
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace) || positionals.length !== 1
       || values.correction === undefined) throw new ToolError("invalid_command", runUsage);
     const actor = await authorizeSkillActor(values.root, values.workspace);
-    console.log(JSON.stringify(correctRun(values.root, values.workspace, actor, positionals[0], values.correction)));
+    const correction = correctRun(values.root, values.workspace, actor, positionals[0], values.correction);
+    // --draft drafts at once (variations are suggested and dropped); `mivu correction draft --accept` drafts again with them.
+    console.log(JSON.stringify(values.draft
+      ? { ...correction, draft: await draftFromCorrection(values.root, values.workspace, actor, correction.id) } : correction));
     return;
   }
   if (argv[0] === "skill") {

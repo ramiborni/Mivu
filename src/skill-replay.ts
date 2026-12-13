@@ -1,15 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { agentMessages, isDate, runAgentLoop, type AppliedSkill, type LoopOutcome } from "./agent-loop";
+import { agentMessages, isDate, runAgentLoop, type AppliedSkill, type LoopOutcome, type ToolDefinition } from "./agent-loop";
 import { gradeCase, readExpectation, type Expectation, type Judged } from "./expectations";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
-import { openModel } from "./model";
+import { openModel, type Model } from "./model";
 import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import { activeSkills } from "./workspace-agent";
 import { clock } from "./clock";
 
 /** A recorded host response the replay returns instead of calling the host. */
 type Fixture = { tool: string; args?: Record<string, string>; result?: unknown; status?: number };
-type ReplayCase = { id: string; question: string; today?: string; fixtures: Fixture[]; expect: Expectation };
+export type ReplayCase = { id: string; question: string; today?: string; fixtures: Fixture[]; expect: Expectation };
 type Observation = LoopOutcome & { failures: string[]; judged?: Judged | null };
 type Revision = { id: string; skill: string; baseRevision: number; revision: number | null; draft: string };
 
@@ -42,6 +42,11 @@ async function loadCases(file: string, tools: ReadonlySet<string>) {
   } catch {
     throw invalid("Unable to read the replay cases JSON file.");
   }
+  return { cases: parseCases(data, tools), digest: createHash("sha256").update(text).digest("hex") };
+}
+
+/** Validates a version 2 replay case set (the JSON a replay file holds). */
+export function parseCases(data: unknown, tools: ReadonlySet<string>): ReplayCase[] {
   if (!isRecord(data) || data.schemaVersion !== 2 || !Array.isArray(data.cases)
     || data.cases.length === 0 || data.cases.length > 30) {
     throw invalid("Provide one to thirty cases in a version 2 replay file.");
@@ -62,7 +67,7 @@ async function loadCases(file: string, tools: ReadonlySet<string>) {
       fixtures: entry.fixtures.map((fixture) => readFixture(fixture, tools)), expect: expectation,
     });
   }
-  return { cases, digest: createHash("sha256").update(text).digest("hex") };
+  return cases;
 }
 
 function fixtureDispatch(fixtures: Fixture[]) {
@@ -84,6 +89,22 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
   // Only the public tool definitions are used. Replay has no HTTP dispatch path.
   const { definitions } = await openHttpToolSession(root);
   const { cases, digest } = await loadCases(file, new Set(definitions.map(({ function: definition }) => definition.name)));
+  return replayParsed(root, workspace, proposal, definitions, cases, digest, openModel());
+}
+
+/**
+ * Replays an in-memory version 2 case set (see `parseCases`) through `model`, so a caller such as skill drafting can
+ * count the replay's spending (and its cap) together with its own model calls.
+ */
+export async function replayCaseSet(root: string, workspace: string, proposal: Revision, data: unknown, model: Model) {
+  const { definitions } = await openHttpToolSession(root);
+  const cases = parseCases(data, new Set(definitions.map(({ function: definition }) => definition.name)));
+  const digest = createHash("sha256").update(JSON.stringify(data)).digest("hex");
+  return replayParsed(root, workspace, proposal, definitions, cases, digest, model);
+}
+
+async function replayParsed(root: string, workspace: string, proposal: Revision, definitions: ToolDefinition[],
+  cases: ReplayCase[], digest: string, model: Model) {
   const active = activeSkills(root, workspace);
   const baselineSkills: AppliedSkill[] = active;
   const candidateSkills: AppliedSkill[] = [
@@ -100,7 +121,6 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
       return null;
     },
   } : undefined;
-  const model = openModel();
   async function observe(entry: ReplayCase, skills: AppliedSkill[]): Promise<Observation> {
     const outcome = await runAgentLoop({
       model, tools: definitions, writes, dispatch: fixtureDispatch(entry.fixtures), workspace,

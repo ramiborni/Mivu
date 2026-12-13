@@ -3,6 +3,7 @@ import { ToolError } from "./http-tool";
 import { authorizeSkillActor, requireReviewer } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
 import { replaySkill } from "./skill-replay";
+import { listDrafts } from "./skill-drafting";
 
 export const skillUsage = "Usage: mivu skill <propose|list|show|replay|approve|reject|promote|rollback|active|health> --root <project> --workspace <workspace>";
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -64,7 +65,8 @@ export async function skillCommand(argv: string[]) {
     if (action === "show") {
       const proposal = store.show(positionals[0]);
       const replays = store.replays(proposal.id);
-      return replays.length ? { ...proposal, replays } : proposal;
+      const drafting = listDrafts(values.root, values.workspace, { proposalId: proposal.id })[0];
+      return { ...proposal, ...(replays.length ? { replays } : {}), ...(drafting ? { drafting } : {}) };
     }
     if (action === "replay" && values.cases) {
       const proposal = store.show(positionals[0]);
