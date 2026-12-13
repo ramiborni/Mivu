@@ -7,6 +7,7 @@ import { openOperations } from "./operations";
 import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import type { SkillActor } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
+import { clock } from "./clock";
 
 export type SkillReference = { skill: string; proposalId: string; revision: number };
 
@@ -58,7 +59,7 @@ export async function runWorkspaceAgent(
       definitions: writeTools,
       // An evaluation run records the proposal in its trace only: nothing is stored to approve, so nothing is sent.
       propose: async (name: string, args: Record<string, unknown>) => {
-        const action = await proposeAction(root, workspace, actor, id, name, args, Date.now(), { persist: !review });
+        const action = await proposeAction(root, workspace, actor, id, name, args, clock.now(), { persist: !review });
         return review ? null : action.id;
       },
     } : undefined;

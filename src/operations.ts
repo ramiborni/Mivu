@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ToolError } from "./http-tool";
+import { clock } from "./clock";
 
 type Automation = {
   id: string; workspace: string; owner: string; question: string; everyMinutes: number;
@@ -44,7 +45,7 @@ export function openOperations(root: string, workspace: string) {
   }
 
   const claim = db.transaction(() => {
-    const now = Date.now();
+    const now = clock.now();
     const leaseId = randomUUID();
     const leaseUntil = now + 120_000;
     const stranded = db.query<Job, [string, number]>(
@@ -73,7 +74,7 @@ export function openOperations(root: string, workspace: string) {
     if (current.state === state || (state === "approved" && ["uncertain", "delivered"].includes(current.state))) return current;
     if (current.state !== "waiting_approval") throw new ToolError("job_not_waiting", "The job has no pending action to review.");
     db.run("UPDATE automation_jobs SET state = ?, decidedBy = ?, decidedAt = ? WHERE workspace = ? AND id = ?",
-      [state, actor, new Date().toISOString(), workspace, id]);
+      [state, actor, new Date(clock.now()).toISOString(), workspace, id]);
     return job(id);
   });
 
@@ -99,7 +100,7 @@ export function openOperations(root: string, workspace: string) {
     activate(id: string) {
       automation(id);
       db.run("UPDATE automations SET status = 'active', nextDueAt = ? WHERE workspace = ? AND id = ? AND status = 'draft'",
-        [Date.now(), workspace, id]);
+        [clock.now(), workspace, id]);
       return automation(id);
     },
     schedules: () => db.query<Automation, [string]>("SELECT * FROM automations WHERE workspace = ? ORDER BY rowid DESC").all(workspace),
