@@ -10,6 +10,7 @@ import { authorizeSkillActor, missingCredentialVariables } from "./skill-policy"
 import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
+import { destinationAction, type DestinationAction } from "./destinations";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
@@ -23,7 +24,9 @@ const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
   + " [--suggested-body <json>] [--draft] (reject only; --draft needs --note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
-const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]";
+const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
+const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]"
+  + " | mivu automation route <id> (--destination <name>|--no-destination) --root <project> --workspace <workspace>";
 
 async function init(args: string[]) {
   const { values } = parseArgs({
@@ -184,13 +187,15 @@ async function main(argv: string[]) {
     const action = argv[1] as AutomationAction;
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
       root: { type: "string" }, workspace: { type: "string" }, "simulate-uncertain": { type: "boolean" },
-      watch: { type: "boolean" }, writes: { type: "string" },
+      watch: { type: "boolean" }, writes: { type: "string" }, destination: { type: "string" }, "no-destination": { type: "boolean" },
     } });
     const scoped = values.workspace;
     const writes = values.writes?.split(",").map((name) => name.trim()).filter(Boolean);
     const root = values.root;
     if (!root || !scoped || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(scoped)
-      || !["propose", "allow", "activate", "resume", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile"].includes(action)
+      || !["propose", "activate", "resume", "list", "jobs", "tick", "approve", "reject", "deliver", "reconcile", "route", "allow"].includes(action)
+      || (action === "route" ? (values.destination === undefined) === !values["no-destination"]
+        : values.destination !== undefined || values["no-destination"] !== undefined)
       || positionals.length !== (["list", "jobs", "tick"].includes(action) ? 0 : 1)
       || (values["simulate-uncertain"] && action !== "deliver") || (values.watch && action !== "tick")
       || (writes !== undefined && action !== "propose" && action !== "allow") || (action === "allow" && writes === undefined)) {
@@ -198,10 +203,30 @@ async function main(argv: string[]) {
     }
     do {
       const actor = await authorizeSkillActor(root, scoped);
-      const result = await automationAction(root, scoped, actor, action, positionals[0], values["simulate-uncertain"], { writes });
+      const result = await automationAction(root, scoped, actor, action, positionals[0], values["simulate-uncertain"],
+        { writes, routeTo: action === "route" ? values.destination ?? null : undefined });
       if (!values.watch || !("status" in result && result.status === "idle")) console.log(JSON.stringify(result));
       if (values.watch) await Bun.sleep(1000);
     } while (values.watch);
+    return;
+  }
+  if (argv[0] === "destination") {
+    const action = argv[1] as DestinationAction;
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
+      root: { type: "string" }, workspace: { type: "string" }, url: { type: "string" },
+      event: { type: "string", multiple: true }, "allow-private": { type: "boolean" },
+    } });
+    const { root, workspace } = values;
+    const adding = action === "add";
+    if (!root || !workspace || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(workspace)
+      || !["add", "list", "remove", "rotate"].includes(action)
+      || positionals.length !== (action === "list" ? 0 : 1)
+      || (adding ? !values.url : values.url !== undefined || values.event !== undefined || values["allow-private"] !== undefined)) {
+      throw new ToolError("invalid_command", destinationUsage);
+    }
+    const actor = await authorizeSkillActor(root, workspace);
+    console.log(JSON.stringify(destinationAction(root, workspace, actor, action,
+      { name: positionals[0], url: values.url, events: values.event, allowPrivate: values["allow-private"] })));
     return;
   }
   if (argv[0] === "action") {
@@ -332,7 +357,7 @@ try {
 } catch (error) {
   const command = Bun.argv[2];
   const usage = command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
-    : command === "automation" ? automationUsage : command === "correction" ? correctionUsage : command === "action" ? actionUsage : toolUsage;
+    : command === "automation" ? automationUsage : command === "correction" ? correctionUsage : command === "action" ? actionUsage : command === "destination" ? destinationUsage : toolUsage;
   const failure = error instanceof ToolError ? error : new ToolError("command_failed", usage);
   console.error(JSON.stringify({ error: failure.code, message: failure.message, status: failure.status }));
   process.exitCode = 1;

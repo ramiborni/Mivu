@@ -1,0 +1,49 @@
+import { runDueJob } from "./automation";
+import { clock } from "./clock";
+import { scheduledWorkspaces } from "./operations";
+
+export const defaultSchedulerIntervalMs = 15_000;
+
+/**
+ * Runs due schedules inside the runtime. Every `intervalMs` it sweeps each workspace with runnable schedules and
+ * runs due jobs until none is left. Jobs are claimed through the same leases as `mivu automation tick`, so several
+ * runtimes (or a runtime and a tick) never run the same job. Time decisions read the installed clock at claim time.
+ */
+export function startScheduler(root: string, intervalMs = defaultSchedulerIntervalMs) {
+  let stopped = false;
+  let sweeping: Promise<void> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  async function sweep() {
+    for (const workspace of scheduledWorkspaces(root)) {
+      while (!stopped) {
+        try {
+          const result = await runDueJob(root, workspace);
+          if ("status" in result && result.status === "idle") break;
+        } catch (error) {
+          console.error(JSON.stringify({ error: "scheduler_job_failed", workspace, at: new Date(clock.now()).toISOString(),
+            message: error instanceof Error ? error.message : String(error) }));
+          break;
+        }
+      }
+      if (stopped) return;
+    }
+  }
+
+  function schedule() {
+    if (stopped) return;
+    timer = setTimeout(() => {
+      sweeping = sweep().finally(() => { sweeping = null; schedule(); });
+    }, intervalMs);
+  }
+  schedule();
+
+  return {
+    /** Stops the loop; resolves once any job in progress has finished. */
+    async stop() {
+      stopped = true;
+      clearTimeout(timer);
+      await sweeping;
+    },
+  };
+}
