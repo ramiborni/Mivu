@@ -62,6 +62,17 @@ function readQuery(parameter: Record<string, unknown>, swagger: boolean): (Query
   };
 }
 
+function isIdempotencyHeader(parameter: Record<string, unknown>) {
+  return parameter.in === "header" && typeof parameter.name === "string" && parameter.name.toLowerCase() === "idempotency-key";
+}
+
+/** A write declares Idempotency-Key support with a header parameter of that name, or with `x-mivu-idempotency: true`. */
+function declaresIdempotencyKey(item: Record<string, unknown>, operation: Record<string, unknown>, document: Record<string, unknown>, swagger: boolean) {
+  if (operation["x-mivu-idempotency"] === true) return true;
+  return [item.parameters, operation.parameters].some((list) => Array.isArray(list)
+    && list.some((entry) => { const parameter = resolveParameter(entry, document, swagger); return isRecord(parameter) && isIdempotencyHeader(parameter); }));
+}
+
 function readInputs(
   path: string,
   item: Record<string, unknown>,
@@ -106,6 +117,8 @@ function readInputs(
     }
     // A write's body and form parameters are read by readBody.
     if (write && (parameter.in === "body" || parameter.in === "formData")) continue;
+    // A write's Idempotency-Key header is filled in by Mivu (see declaresIdempotencyKey).
+    if (write && isIdempotencyHeader(parameter)) continue;
     // Optional inputs Mivu cannot express are left out of the tool. A required one makes the operation ineligible.
     if (parameter.required === true || parameter.in === "body" || parameter.in === "formData") return null;
   }
@@ -281,6 +294,7 @@ function discover(document: unknown, mappings: ReadonlyMap<string, string> = new
           ...(risk ? { risk } : {}),
           ...(operation["x-mivu-reviewer-required"] === true ? { reviewerRequired: true } : {}),
           body: body && "body" in body ? body.body : null,
+          ...(declaresIdempotencyKey(item, operation, document, swagger) ? { idempotencyKey: true as const } : {}),
         } : {}),
       });
     }

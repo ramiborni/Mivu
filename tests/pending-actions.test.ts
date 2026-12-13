@@ -111,7 +111,7 @@ test("the requester may approve a medium-risk action, but not a high-risk one", 
   await withProject(proposeIssue, async (root) => {
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
     const approved = await decidePendingAction(root, "team-a", contributor, run.actionId, "approved");
-    expect(approved).toMatchObject({ state: "approved", decidedBy: "dev-a" });
+    expect(approved).toMatchObject({ state: "done", decidedBy: "dev-a" });
     expect(Number.isNaN(Date.parse(approved.decidedAt!))).toBe(false);
   });
   await withProject(proposeDelete, async (root) => {
@@ -125,7 +125,7 @@ test("the requester may approve a medium-risk action, but not a high-risk one", 
 test("a reviewer who is not the requester approves a high-risk action; a reviewer cannot approve their own", async () => {
   await withProject(proposeDelete, async (root) => {
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Delete the repo");
-    expect(await decidePendingAction(root, "team-a", reviewer, run.actionId, "approved")).toMatchObject({ state: "approved", decidedBy: "lead-a" });
+    expect(await decidePendingAction(root, "team-a", reviewer, run.actionId, "approved")).toMatchObject({ state: "done", decidedBy: "lead-a" });
     const own: any = await runWorkspaceAgent(root, "team-a", reviewer, "Delete the repo");
     await expect(decidePendingAction(root, "team-a", reviewer, own.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_review_denied" });
   });
@@ -144,7 +144,7 @@ test("reviewer-required applies at any risk level", async () => {
     const second: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
     expect(showPendingAction(root, "team-a", second.actionId).reviewerRequired).toBe(true);
     await expect(decidePendingAction(root, "team-a", contributor, second.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_review_denied" });
-    expect((await decidePendingAction(root, "team-a", reviewer, second.actionId, "approved")).state).toBe("approved");
+    expect((await decidePendingAction(root, "team-a", reviewer, second.actionId, "approved")).state).toBe("done");
     // The first action was pinned before the change, so its approval re-check refuses it.
     await expect(decidePendingAction(root, "team-a", reviewer, run.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_stale" });
   });
@@ -205,7 +205,7 @@ test("the CLI lists, shows, approves and rejects pending actions", async () => {
       "--root", root, "--workspace", "team-a"], { ...Bun.env, MIVU_SKILLS_TOKEN: token }, project);
     expect((await cli(members.contributor, "list")).map((item: any) => item.id)).toEqual([second.actionId, first.actionId]);
     expect(await cli(members.contributor, "show", first.actionId)).toMatchObject({ operation: "issueCreate", state: "pending" });
-    expect(await cli(members.contributor, "approve", first.actionId)).toMatchObject({ state: "approved", decidedBy: "dev-a" });
+    expect(await cli(members.contributor, "approve", first.actionId)).toMatchObject({ state: "done", decidedBy: "dev-a" });
     expect(await cli(members.reviewer, "reject", second.actionId, "--note", "Not now.")).toMatchObject({ state: "rejected", decidedBy: "lead-a", note: "Not now." });
     expect(await cli(members.other, "list").catch((error: Error) => error.message)).toContain("skill_access_denied");
   });

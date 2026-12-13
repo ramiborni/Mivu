@@ -18,6 +18,8 @@ export type Binding = {
   risk?: RiskLevel;
   /** Writes only: every action needs a workspace reviewer who is not the requester. */
   reviewerRequired?: boolean;
+  /** Writes only: the host accepts an Idempotency-Key header, so Mivu sends the action ID as one. */
+  idempotencyKey?: true;
 };
 
 /** What the reviewer explicitly chose when approving a write. Contract sync carries it forward. */

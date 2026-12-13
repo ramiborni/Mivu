@@ -54,6 +54,8 @@ export type Candidate = {
   reviewerRequired?: boolean;
   /** Writes only: the JSON request body schema, or null when the operation takes no body. */
   body?: JsonSchema | null;
+  /** Writes only: the operation accepts an Idempotency-Key header. */
+  idempotencyKey?: true;
 };
 
 /** A source file read from inside the project root, with the adapter that understands it. */
@@ -197,7 +199,8 @@ export function approvedBinding(candidate: Candidate, environment: Environment):
     suggestedRisk: candidate.risk.level, riskSource: candidate.risk.source, risk: candidate.risk.level, reviewerRequired,
   };
   return {
-    binding: { ...binding, ...(candidate.body ? { body: candidate.body } : {}), risk: write.risk, reviewerRequired },
+    binding: { ...binding, ...(candidate.body ? { body: candidate.body } : {}),
+      ...(candidate.idempotencyKey ? { idempotencyKey: true as const } : {}), risk: write.risk, reviewerRequired },
     inputs,
     write,
   };

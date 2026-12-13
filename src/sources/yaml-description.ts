@@ -12,6 +12,7 @@
  *       risk: high                    # writes only, optional: low, medium or high; defaults by method
  *       reviewerRequired: true        # writes only, optional
  *       body: { type: object, ... }   # writes only, optional: the JSON request body schema
+ *       idempotencyKey: true          # writes only, optional: the host accepts an Idempotency-Key header
  *
  * Every operation authenticates with the requester's bearer token, as OpenAPI operations do.
  */
@@ -26,7 +27,7 @@ import {
 const operationIdPattern = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const queryTypes = new Set<QueryType>(["string", "integer", "number", "boolean"]);
-const operationFields = new Set(["operationId", "method", "path", "description", "query", "risk", "reviewerRequired", "body"]);
+const operationFields = new Set(["operationId", "method", "path", "description", "query", "risk", "reviewerRequired", "body", "idempotencyKey"]);
 const queryFields = new Set(["name", "type", "required", "enum", "description"]);
 const auth = { schemes: ["bearer"], fingerprint: digest(JSON.stringify({ source: "yaml-description", scheme: "bearer" })) };
 
@@ -76,8 +77,12 @@ function discover(document: unknown): Candidate[] {
     const write = writeMethods.includes(verb);
     const risk = write ? suggestRisk(verb, operation.risk) : null;
     const body = write && operation.body !== undefined ? bodySchema(operation.body, () => undefined) : null;
-    if (!write && (operation.risk !== undefined || operation.reviewerRequired !== undefined || operation.body !== undefined)) {
+    if (!write && (operation.risk !== undefined || operation.reviewerRequired !== undefined || operation.body !== undefined
+      || operation.idempotencyKey !== undefined)) {
       invalidDescription(`Only write operations take risk, reviewerRequired or body in ${where}.`);
+    }
+    if (operation.idempotencyKey !== undefined && typeof operation.idempotencyKey !== "boolean") {
+      invalidDescription(`"idempotencyKey" must be true or false in ${where}.`);
     }
     if (operation.reviewerRequired !== undefined && typeof operation.reviewerRequired !== "boolean") {
       invalidDescription(`"reviewerRequired" must be true or false in ${where}.`);
@@ -110,6 +115,7 @@ function discover(document: unknown): Candidate[] {
       ...(write ? {
         ...(risk ? { risk } : {}),
         ...(operation.reviewerRequired === true ? { reviewerRequired: true } : {}),
+        ...(operation.idempotencyKey === true ? { idempotencyKey: true as const } : {}),
         body,
       } : {}),
     };

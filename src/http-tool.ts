@@ -131,6 +131,13 @@ export async function callHttpTool(root: string, name: string, args: ReadonlyMap
   return dispatchHttpTool(readBinding(await readBindings(root), name), args);
 }
 
+/** Calls a registered read tool with a given credential, e.g. the requester's, to check an uncertain write. */
+export async function callHttpToolAs(root: string, name: string, args: ReadonlyMap<string, string>, tokenEnv?: string): Promise<unknown> {
+  const binding = readBinding(await readBindings(root), name);
+  if (!tokenEnv) throw new ToolError("missing_configuration", "The requester has no host credential configured.");
+  return dispatchHttpTool(binding, args, tokenEnv);
+}
+
 async function dispatchHttpTool(binding: ReturnType<typeof readBinding>, args: ReadonlyMap<string, string>, tokenEnv = binding.bearerTokenEnv): Promise<unknown> {
 
   const parameters = pathParameters(binding.path);
@@ -156,25 +163,11 @@ async function dispatchHttpTool(binding: ReturnType<typeof readBinding>, args: R
   const path = binding.path.replace(/\{([^}]+)\}/g, (_, name: string) => encodeURIComponent(args.get(name)!))
     + (search.size ? "?" + search.toString() : "");
 
-  const baseUrl = Bun.env[binding.baseUrlEnv];
   const token = Bun.env[tokenEnv];
-  if (!baseUrl || !token) {
+  if (!Bun.env[binding.baseUrlEnv] || !token) {
     throw new ToolError("missing_configuration", "Set the host URL and credential environment variables in the binding.");
   }
-
-  let host: URL;
-  try {
-    host = new URL(baseUrl);
-  } catch {
-    throw new ToolError("invalid_host", "The host base URL must be a valid HTTP origin.");
-  }
-  const localHttp = host.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(host.hostname);
-  if ((!localHttp && host.protocol !== "https:") || host.username || host.password || host.pathname !== "/"
-      || host.search || host.hash) {
-    throw new ToolError("invalid_host", "Use an HTTPS origin or a loopback HTTP origin.");
-  }
-
-  const url = new URL(path, host);
+  const url = hostUrl(binding.baseUrlEnv, path);
   if (binding.pageParam && !args.has(binding.pageParam)) {
     return collectPages(url, token, (page) => {
       const next = new URL(url);
@@ -190,6 +183,24 @@ export const maxPagesPerCall = 5;
 /** Longest Retry-After a read waits for, and most retries per request. */
 const maxRetryWaitMs = 10_000;
 const maxRetries = 2;
+
+/** Resolves a host path against the base URL in `baseUrlEnv`, which must be an HTTPS or loopback HTTP origin. */
+export function hostUrl(baseUrlEnv: string, path: string): URL {
+  const baseUrl = Bun.env[baseUrlEnv];
+  if (!baseUrl) throw new ToolError("missing_configuration", "Set the host URL environment variable in the binding.");
+  let host: URL;
+  try {
+    host = new URL(baseUrl);
+  } catch {
+    throw new ToolError("invalid_host", "The host base URL must be a valid HTTP origin.");
+  }
+  const localHttp = host.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(host.hostname);
+  if ((!localHttp && host.protocol !== "https:") || host.username || host.password || host.pathname !== "/"
+      || host.search || host.hash) {
+    throw new ToolError("invalid_host", "Use an HTTPS origin or a loopback HTTP origin.");
+  }
+  return new URL(path, host);
+}
 
 async function collectPages(first: URL, token: string, pageUrl?: (page: number) => URL): Promise<unknown> {
   let url: URL | undefined = first;
