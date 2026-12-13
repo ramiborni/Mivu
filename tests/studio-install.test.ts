@@ -46,3 +46,19 @@ test("mivu studio warns when no workspace member's credential variable is set in
     rmSync(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("mivu studio says the port is in use and suggests --port when it cannot listen", async () => {
+  const root = mkdtempSync(join(tmpdir(), "mivu-studio-busy-"));
+  const busy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
+  try {
+    const run = Bun.spawn(["bun", "src/cli.ts", "studio", "--root", root, "--port", String(busy.port)],
+      { cwd: repo, stdout: "pipe", stderr: "pipe" });
+    const [exited, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
+    expect(exited).toBe(1);
+    expect(JSON.parse(stderr.trim().split("\n").at(-1)!)).toMatchObject({ error: "port_in_use",
+      message: `Port ${busy.port} is already in use. Start Studio on another port with --port <port>.` });
+  } finally {
+    busy.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);

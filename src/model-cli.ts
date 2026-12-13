@@ -35,11 +35,15 @@ const decisionSchema = {
 };
 
 const protocol = [
-  "You are the language model behind Mivu's agent loop. You cannot run tools yourself; Mivu runs them and shows you the results.",
+  "You are the language model behind Mivu's agent loop. This session has no callable tools. Do not try to call any tool yourself.",
+  "The tools listed below are Mivu's tools, not yours. Mivu runs them and shows you the results. The only way to use them is your JSON decision.",
   'To call tools, reply with action "call", list each call with the tool name and its arguments as a JSON object encoded in a string, and leave answer empty.',
   'To finish, reply with action "answer", an empty calls list, and the final answer for the user in plain text.',
-  "Only call the tools listed below, with the arguments their schemas allow.",
+  "Only request the tools listed below, with the arguments their schemas allow.",
 ].join("\n");
+
+const reminder = "Reminder: you tried to call a tool directly, but this session has no callable tools. "
+  + 'To use one of Mivu\'s tools, reply with action "call" and list the call; Mivu runs it and shows you the result.';
 
 // Host and Mivu credentials are never needed by the CLI; keep them out of its environment.
 const withheld = /^(MIVU_|GITEA_)|TOKEN|SECRET|PASSWORD/i;
@@ -73,7 +77,7 @@ function render(messages: unknown[], tools: unknown[]) {
     }
   }
   return {
-    system: system + "\n\n" + protocol + "\n\nAvailable tools:\n" + JSON.stringify(tools.map((tool) => isRecord(tool) ? tool.function : tool)),
+    system: system + "\n\n" + protocol + "\n\nMivu's tools (not callable here; request them with action \"call\"):\n" + JSON.stringify(tools.map((tool) => isRecord(tool) ? tool.function : tool)),
     prompt: transcript.join("\n\n") + "\n\nDecide the next step.",
   };
 }
@@ -154,9 +158,14 @@ async function claudeCode(model: string | undefined, system: string, prompt: str
   if (!isRecord(result) || result.is_error === true) {
     throw new ToolError("model_error", claudeFailure(stdout) ?? "Claude Code reported an error.");
   }
+  // A plain turn is 2 (the structured-output call, then the end). More turns, or a denial, means the model
+  // tried a tool of its own, which `--tools ""` refuses, instead of returning an action "call" decision.
+  const triedOwnTool = (typeof result.num_turns === "number" && result.num_turns > 2)
+    || (Array.isArray(result.permission_denials) && result.permission_denials.length > 0);
   const usage = isRecord(result.usage) ? result.usage : {};
   const count = (key: string) => typeof usage[key] === "number" ? usage[key] as number : 0;
   return {
+    triedOwnTool,
     decision: result.structured_output,
     usage: {
       inputTokens: count("input_tokens") + count("cache_creation_input_tokens") + count("cache_read_input_tokens"),
@@ -206,9 +215,24 @@ export function openCliModel(provider: CliProvider, model: string | undefined, o
       const cwd = await mkdtemp(join(tmpdir(), "mivu-model-"));
       let usage: ModelUsage | null = null;
       try {
-        const result = provider === "claude-code"
-          ? await claudeCode(model, system, prompt, cwd)
-          : await codex(model, system, prompt, cwd);
+        let result: { decision: unknown; usage: ModelUsage | null; triedOwnTool?: boolean };
+        if (provider === "claude-code") {
+          result = await claudeCode(model, system, prompt, cwd);
+          if (result.triedOwnTool) {
+            // Retry once; the reminder points the model back to the decision protocol.
+            const first = result.usage!;
+            result = await claudeCode(model, system, prompt + "\n\n" + reminder, cwd);
+            const second = result.usage!;
+            const costUsd = first.costUsd !== undefined || second.costUsd !== undefined
+              ? (first.costUsd ?? 0) + (second.costUsd ?? 0) : undefined;
+            result.usage = {
+              inputTokens: first.inputTokens + second.inputTokens, outputTokens: first.outputTokens + second.outputTokens,
+              ...(costUsd !== undefined ? { costUsd } : {}),
+            };
+          }
+        } else {
+          result = await codex(model, system, prompt, cwd);
+        }
         usage = result.usage;
         return readDecision(result.decision, ++sequence) as Record<string, unknown>;
       } finally {
