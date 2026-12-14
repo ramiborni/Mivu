@@ -1,0 +1,249 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-14",
+  "model": "claude-code:claude-sonnet-5-5",
+  "procedure": "One live run of the whole Gitea quickstart, steps 1 to 10, on a fresh demo from v0.3 (c01b9cc), following examples/gitea/README.md in PowerShell. Gitea 1.27.3 came from an existing download (GITEA_BIN). Approvals and promotions used the CLI rather than Studio. The webhook receiver was started before the automation was proposed. Model calls went through the Claude Code CLI. Costs are as Claude Code reported them. Times are wall-clock on Windows.",
+  "timings": {
+    "step1StartGiteaSeconds": 47,
+    "step4Seconds": 17,
+    "step5ReplaySeconds": 205,
+    "step6Seconds": 41,
+    "step7Seconds": 57,
+    "step8EvaluationSeconds": 176,
+    "step9AskSeconds": 13,
+    "step9CorrectSeconds": 93,
+    "step9ReplaySeconds": 88,
+    "step9AskAgainSeconds": 12,
+    "step10FirstTickSeconds": 27,
+    "step10AutomationRunSeconds": 22,
+    "step10ApprovalsAndDeliveringTickSeconds": 4
+  },
+  "evaluation": {
+    "file": "claude-code-sonnet-5-5-v03-full-eval.json",
+    "withoutSkill": "5 of 7",
+    "withSkill": "7 of 7",
+    "improved": [
+      "archived-single",
+      "archived-listing"
+    ],
+    "regressed": [],
+    "controlWorkspaceIsolated": true,
+    "requests": {
+      "without": 14,
+      "with": 14
+    },
+    "reportedUsd": 0.2792
+  },
+  "replayOfRepoStatus": {
+    "cases": 7,
+    "withoutDraft": 5,
+    "withDraft": 7,
+    "verdict": "passed"
+  },
+  "writes": {
+    "proposed": [
+      "issueAddLabel acme/infra#1",
+      "issueAddLabel acme/infra#2"
+    ],
+    "approvedBy": "alice",
+    "receiptStatus": [
+      200,
+      200
+    ],
+    "repoDelete": {
+      "aliceApprove": "pending_action_review_denied",
+      "carol": "rejected"
+    }
+  },
+  "correction": {
+    "question": "Which issues in acme/web are stale?",
+    "before": {
+      "answer": "I found no stale issues in acme/web. I counted an open issue as stale if it hadn't been updated in the last 90 days, meaning since before 2026-09-14. The query for open issues that fit that definition came back empty.\n\nI didn't try other cutoffs, such as 30 or 60 days. Tell me if you use a different definition of stale and I'll check again.",
+      "skills": [],
+      "toolCalls": [
+        {
+          "tool": "issueListIssues",
+          "args": {
+            "owner": "acme",
+            "repo": "web",
+            "state": "open",
+            "before": "2026-09-14T00:00:00Z",
+            "limit": 50
+          },
+          "status": "completed"
+        }
+      ]
+    },
+    "text": "Stale means 30 days with no activity, not 14. Only #1 and #2 are stale; #3 was active 20 days ago.",
+    "draft": {
+      "status": "proposed",
+      "proposalId": "d5f17810-a818-4a07-9905-ccbe09abb20b",
+      "skill": "correction-d5e5c2a9fa49",
+      "revises": null,
+      "variationsSuggested": [
+        "Which issues in acme/web have had no activity for 30 days or more?",
+        "List the stale issues in acme/web, where stale means 30 days without any activity."
+      ],
+      "variationsAccepted": 0,
+      "seconds": 93,
+      "rounds": [
+        {
+          "round": 1,
+          "passed": true,
+          "violations": [],
+          "size": {
+            "before": 0,
+            "after": 2010,
+            "change": 2010,
+            "growth": null
+          },
+          "fix": {
+            "baselinePassed": true,
+            "candidatePassed": true,
+            "failures": [],
+            "judged": "The answer uses a 30-day threshold (cutoff 2026-11-14) and lists only #1 and #2 as stale, matching the rubric; #3 is not listed.",
+            "toolCalls": [
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "before": "2026-11-14T00:00:00Z",
+                  "limit": 100
+                },
+                "status": "completed"
+              }
+            ]
+          },
+          "heldOut": [
+            {
+              "id": "archived-single",
+              "baselinePassed": true,
+              "candidatePassed": true,
+              "regressed": false,
+              "failures": {
+                "before": [],
+                "after": []
+              }
+            }
+          ],
+          "cumulativeCost": {
+            "inputTokens": 56042,
+            "outputTokens": 5808,
+            "usd": 0.16376399999999997
+          }
+        }
+      ],
+      "totalCost": {
+        "usd": 0.16376399999999997
+      }
+    },
+    "fixCaseNote": "In the drafting round the fix case was recorded as passing before the draft as well as after it. In the later mivu skill replay of the same proposal the fix case failed without the draft and passed with it (improved). The live run before the correction had failed (90-day cutoff, no issue named).",
+    "highlights": [],
+    "reviewReplay": {
+      "by": "carol",
+      "seconds": 88,
+      "verdict": "passed",
+      "summary": {
+        "caseCount": 2,
+        "baselinePassed": 1,
+        "candidatePassed": 2,
+        "improved": [
+          "fix"
+        ],
+        "regressed": [],
+        "errors": [],
+        "candidateFailures": [],
+        "inconclusive": []
+      }
+    },
+    "approvedBy": "carol",
+    "promotedRevision": 1,
+    "after": {
+      "skills": [
+        {
+          "skill": "correction-d5e5c2a9fa49",
+          "revision": 1
+        }
+      ],
+      "answerNamed": [
+        "#1",
+        "#2"
+      ]
+    },
+    "heldOutRegressions": 0
+  },
+  "automation": {
+    "question": "Add the stale label to each stale issue in acme/web",
+    "everyMinutes": 1440,
+    "writes": [
+      "issueAddLabel"
+    ],
+    "jobs": [
+      {
+        "how": "mivu automation tick",
+        "state": "waiting_approval",
+        "proposed": 2,
+        "refusals": []
+      },
+      {
+        "how": "mivu automation run",
+        "state": "waiting_approval",
+        "proposed": 0,
+        "refusals": [
+          {
+            "operation": "issueAddLabel",
+            "reason": "skipped_duplicate"
+          },
+          {
+            "operation": "issueAddLabel",
+            "reason": "skipped_duplicate"
+          }
+        ]
+      }
+    ],
+    "counts": {
+      "runs": 2,
+      "proposed": 2,
+      "skippedDuplicates": 2,
+      "overCap": 0,
+      "refused": 0
+    },
+    "approvedActions": [
+      {
+        "issue": 2,
+        "receiptStatus": 200,
+        "approvedBy": "carol"
+      },
+      {
+        "issue": 1,
+        "receiptStatus": 200,
+        "approvedBy": "carol"
+      }
+    ],
+    "notificationApprovedBy": "carol",
+    "notificationState": "delivered"
+  },
+  "deliveries": [
+    {
+      "event": "action.waiting",
+      "subject": "issue #2 label action",
+      "state": "delivered",
+      "receiverVerified": true
+    },
+    {
+      "event": "action.waiting",
+      "subject": "issue #1 label action",
+      "state": "delivered",
+      "receiverVerified": true
+    },
+    {
+      "event": "notification.approved",
+      "subject": "first job",
+      "state": "delivered",
+      "receiverVerified": true
+    }
+  ],
+  "deliveriesNote": "The receiver was running before the automation was proposed. It printed all three deliveries as verified (signature and age checked)."
+}
