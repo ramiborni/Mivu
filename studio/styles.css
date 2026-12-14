@@ -433,7 +433,18 @@ button.table-row:hover { background: var(--raise); }
   display: block; flex: none; width: 23px; height: 23px;
   background: var(--accent);
   mask: url("./mivu.svg") center / contain no-repeat;
+  transform-origin: 50% 90%;
 }
+/* The marten easter egg (studio/marten.ts): its empty spot, the sprite that follows the mouse, and its trail. */
+.mark.mark-empty { mask: none; background: none; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--edge); cursor: pointer; transition: box-shadow .2s; }
+.mark.mark-empty:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.marten-sprite {
+  position: fixed; left: 0; top: 0; z-index: 1000; width: 34px; height: 34px; pointer-events: none;
+  background: var(--accent); mask: url("./mivu.svg") center / contain no-repeat;
+  will-change: transform, opacity;
+}
+body.marten, body.marten * { cursor: none; }
+body.marten :is(input, textarea, [contenteditable]:not([contenteditable="false"])) { cursor: text; }
 .brand, .welcome-brand, .browser-title, .intro h2, .empty h2, .connect h2 {
   font-family: var(--heading);
   font-weight: 500;
