@@ -1,6 +1,6 @@
 # Gitea quickstart
 
-Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, teach one organization's agent its own wording without changing the other's, then let the agent propose writes that a person approves. Everything runs on your machine. Gitea itself enforces who can see what.
+Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, teach one organization's agent its own wording without changing the other's, then let the agent propose writes that a person approves, learn from a correction, and run a daily automation whose writes wait in the inbox. Everything runs on your machine. Gitea itself enforces who can see what.
 
 You need [Bun](https://bun.sh) 1.4 or later and a model that supports tool calls (see [Choose a model](#choose-a-model)).
 
@@ -23,6 +23,7 @@ The first run downloads Gitea 1.27.3 (about 100 MB) into `.demo/bin` and checks 
 - creates two private organizations, each a Mivu workspace: **acme** (alice contributes, carol reviews) and **globex** (bob reviews), plus **eve**, who belongs to neither;
 - creates private repositories: `acme/billing-api` (2 open issues), `acme/infra`, `acme/legacy-portal` (archived), `globex/storefront`, and `globex/old-site` (archived);
 - seeds three open issues in `acme/infra`: #1 and #2 are past their due date (stale), #3 is due next month, and a `stale` label;
+- seeds four open issues in `acme/web`, last active 60, 45, 20 and 3 days ago (set in Gitea's database, since its API cannot backdate activity), and a `stale` label;
 - reads Gitea's published Swagger document with `mivu init`, confirms its Authorization header scheme, and registers three reads (`repoGet`, `orgListRepos`, `issueListIssues`) and three writes: `issueAddLabel` and `issueCreateComment` at medium risk, and `repoDelete` at high risk (the default for DELETE);
 - checks through Mivu that members can read their organization's repositories and that bob and eve get HTTP 404 for acme's.
 
@@ -261,6 +262,95 @@ In every run, both archived-repository cases improved, nothing regressed, globex
 The Codex CLI reports tokens but not cost, so leave out `--max-usd` with `codex` or pass the two rate flags. Each Codex turn also carries the CLI's own context (about 13,000 input tokens), so a question takes about 20 seconds instead of about 11 with Claude Code.
 
 A single repetition shows the loop working end to end. It is not a benchmark.
+
+## 9. Correct a run and let Mivu draft the skill
+
+`acme/web` has four open issues, last active 60, 45, 20 and 3 days ago. Ask which are stale, as alice:
+
+```sh
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Which issues in acme/web are stale?"
+```
+
+A model with no rule of its own often uses two weeks and names #1, #2 and #3. acme's rule is 30 days. Correct the run, using the `id` from its trace:
+
+```sh
+bun run --silent mivu run correct <runId> --root .demo/gitea/project --workspace acme \
+  --correction "Stale means 30 days with no activity, not 14. Only #1 and #2 are stale; #3 was active 20 days ago."
+```
+
+Mivu records the correction and drafts at once. The corrected question becomes a fix case, judged against your correction. The run used `repo-status`, so the draft revises that skill (it may grow at most 20%). Mivu replays each draft on the fix case, feeds the failing traces back to the model, and revises, for up to 3 rounds. It also replays the workspace's held-out cases (`.mivu/held-out/acme.json`, copied from [held-out.json](held-out.json)), which the drafting model never sees. The output lists every round with its cost and before/after results. A passing draft becomes an ordinary proposal (`draft.proposalId`); otherwise the record says no draft passed. `mivu correction list` and `mivu correction drafts <correctionId>` show them again later.
+
+As carol, review it:
+
+```sh
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL
+bun run --silent mivu skill show --root .demo/gitea/project --workspace acme <proposalId>
+```
+
+`highlights` lists any value from the run's tool results that the draft copies word for word, such as an issue title. Approval is refused until each one is resolved. Keep it, or take it out of the draft:
+
+```sh
+bun run --silent mivu skill highlight --root .demo/gitea/project --workspace acme <proposalId> --highlight h1 --decision remove
+```
+
+Then replay the exact draft on its fix case and the held-out cases, approve, and promote. Promotion requires the fix case to pass with no held-out regressions; afterwards the fix case joins the held-out set.
+
+```sh
+bun run --silent mivu skill replay --root .demo/gitea/project --workspace acme <proposalId>
+bun run --silent mivu skill approve --root .demo/gitea/project --workspace acme <proposalId>
+bun run --silent mivu skill promote --root .demo/gitea/project --workspace acme <proposalId>
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
+```
+
+In PowerShell, set `$env:MIVU_SKILLS_TOKEN` as in step 5. Ask the question again: the trace lists `repo-status` revision 2 and the answer should name only #1 and #2. Questions about archived repositories still get *retired*.
+
+## 10. A daily automation that proposes labels, with signed webhooks
+
+carol adds a webhook destination. Plain HTTP is accepted only for a loopback receiver with `--allow-private`:
+
+```sh
+MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL bun run --silent mivu destination add hooks --root .demo/gitea/project --workspace acme \
+  --url http://127.0.0.1:8787/hook --event action.waiting --event notification.approved --allow-private
+```
+
+The output shows the signing `secret` once. In a fourth terminal, start the [receiver](receiver.ts) with it. It checks `Mivu-Signature` (HMAC-SHA256 of `t.body`), refuses deliveries older than 5 minutes, discards repeated `Mivu-Delivery-Id`s, and prints one JSON line per request:
+
+```sh
+MIVU_WEBHOOK_SECRET=<secret> bun examples/gitea/receiver.ts --port 8787
+```
+
+PowerShell: `$env:MIVU_WEBHOOK_SECRET = '<secret>'`, then the same `bun` command.
+
+alice proposes a daily schedule allowed to add labels, and routes it to `hooks`. carol activates it, which approves both the allowlist and the destination:
+
+```sh
+bun run --silent mivu automation propose --root .demo/gitea/project --workspace acme \
+  "Add the stale label to each stale issue in acme/web every 1440 minutes" --writes issueAddLabel
+bun run --silent mivu automation route <automationId> --destination hooks --root .demo/gitea/project --workspace acme
+MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL bun run --silent mivu automation activate <automationId> --root .demo/gitea/project --workspace acme
+```
+
+Run the due job now (the runtime server does this on its own clock; `tick` is for cron and demos):
+
+```sh
+MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL bun run --silent mivu automation tick --root .demo/gitea/project --workspace acme
+```
+
+The job runs as alice, with her Gitea token. Each `issueAddLabel` it proposes becomes a pending action linked to the schedule and job (`"state":"actions_proposed"`, `actionIds`), and the receiver prints an `action.waiting` event for each: the action's ID, operation and risk, never its body. A write outside the allowlist would be refused and recorded on the job.
+
+A daily schedule next runs tomorrow. To see the next run now, re-arm it: `mivu automation allow <automationId> --writes issueAddLabel` (as alice) returns it to draft, and carol activates it again. Then tick again. With yesterday's actions still waiting, the run proposes the same labels and Mivu skips them: the job lists them under `refusals` with `skipped_duplicate`, and no new action or event appears.
+
+carol approves the waiting labels in Studio's **Pending actions** or with `mivu action approve <actionId>`, and Gitea shows the `stale` label on #1 and #2. The second job proposed no action, so it waits with its notification. carol approves it and the next tick delivers it:
+
+```sh
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL
+bun run --silent mivu automation jobs --root .demo/gitea/project --workspace acme
+bun run --silent mivu automation approve <jobId> --root .demo/gitea/project --workspace acme
+bun run --silent mivu automation tick --root .demo/gitea/project --workspace acme
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
+```
+
+The receiver prints a verified `notification.approved` event with the notification text and approver. Delivery repeats the job's read calls first, so a revoked Gitea permission still blocks it.
 
 ## Clean up
 
