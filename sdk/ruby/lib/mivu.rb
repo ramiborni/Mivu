@@ -94,10 +94,12 @@ module Mivu
     end
 
     # Rejects a pending action. A note or suggested_body records a correction; draft: true also drafts a skill from it.
-    def reject_action(workspace, id, note = nil, suggested_body: nil, draft: false)
+    # judge: true (a note and no suggested_body) makes the note the rubric for the write's content.
+    def reject_action(workspace, id, note = nil, suggested_body: nil, draft: false, judge: false)
       body = note.nil? ? {} : { "note" => note }
       body["suggestedBody"] = suggested_body unless suggested_body.nil?
       body["draft"] = true if draft
+      body["judge"] = true if judge
       request(Net::HTTP::Post, "#{action_path(workspace, id)}/reject", body, true)
     end
 
@@ -111,6 +113,11 @@ module Mivu
     # Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it.
     def allow_automation(workspace, id, writes)
       request(Net::HTTP::Post, workspace_path(workspace, "automation"), { "action" => "allow", "input" => id, "writes" => writes }, true)
+    end
+
+    # Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused with automation_not_active.
+    def run_automation(workspace, id)
+      request(Net::HTTP::Post, workspace_path(workspace, "automation"), { "action" => "run", "input" => id }, true)
     end
 
     # Proposes a schedule's destination; nil means the local fixture. It applies when a reviewer activates.

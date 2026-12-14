@@ -290,6 +290,30 @@ test("automations show the write allowlist, next run and pause reason; the owner
   });
 }, 30_000);
 
+test("Run now: the owner or a reviewer runs an active schedule at once, other members see why not, and a paused one is refused (#59)", async () => {
+  await withStudio("commentCreate", () => Response.json({}), async (api, _propose, _sent, root) => {
+    const store = openOperations(root, "team-a");
+    let id: string;
+    try {
+      id = store.propose("dev-a", "Label stale issues", 60, []).id;
+      store.activate(id, "lead-a");
+    } finally { store.close(); }
+    const schedule = async (who: keyof typeof tokens) => (await api(who, { action: "overview" })).data.schedules[0];
+    expect((await schedule("requester")).blocked.run).toBeNull();
+    expect((await schedule("reviewer")).blocked.run).toBeNull();
+    expect((await schedule("contributor")).blocked.run).toBe("Only the schedule's owner or a workspace reviewer may run it now.");
+    expect(await api("contributor", { action: "automation-run", id })).toMatchObject({ status: 403, data: { error: "skill_review_denied" } });
+    const before = (await schedule("requester")).nextRunAt;
+    expect(await api("requester", { action: "automation-run", id })).toMatchObject({ status: 200, data: { automationId: id } });
+    expect(await api("reviewer", { action: "automation-run", id })).toMatchObject({ status: 200, data: { automationId: id } });
+    expect((await schedule("requester")).nextRunAt).toBe(before);
+    const paused = openOperations(root, "team-a");
+    try { paused.pause(id, "Paused for the test."); } finally { paused.close(); }
+    expect((await schedule("requester")).blocked.run).toBe("Only an active schedule can run; this one is a draft or paused.");
+    expect(await api("requester", { action: "automation-run", id })).toMatchObject({ status: 409, data: { error: "automation_not_active" } });
+  }, () => ({ answer: "Nothing is stale." }));
+}, 30_000);
+
 test("destinations are reviewer-only: the secret is shown once on add and rotate, never in the list, and removal deletes it", async () => {
   await withStudio("commentCreate", () => Response.json({}), async (api) => {
     const member = (await api("requester", { action: "overview" })).data;

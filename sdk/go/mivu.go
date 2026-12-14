@@ -91,6 +91,7 @@ type Capabilities struct {
 	AutomationWrites bool `json:"automationWrites"`
 	AutomationLimits bool `json:"automationLimits"`
 	Destinations     bool `json:"destinations"`
+	AutomationRunNow bool `json:"automationRunNow"`
 }
 
 // Correction is a correction recorded from "correct this" on a run, or from a rejection with a reason or corrected body.
@@ -122,10 +123,11 @@ type Destination struct {
 	Secret       string   `json:"secret,omitempty"`
 }
 
-// RejectOptions adds a corrected body and the draft flag to a rejection.
+// RejectOptions adds a corrected body, the draft flag and the judge flag to a rejection.
 type RejectOptions struct {
 	SuggestedBody any  // nil sends none
 	Draft         bool // drafts a skill from the correction at once
+	Judge         bool // the note becomes the rubric for the write's content; needs a note and no suggested body
 }
 
 // PendingAction is a write the agent proposed, with its decision, receipt and reconciliation once they exist.
@@ -307,6 +309,9 @@ func (c *Client) RejectActionWith(ctx context.Context, workspace, id, note strin
 	if options.Draft {
 		body["draft"] = true
 	}
+	if options.Judge {
+		body["judge"] = true
+	}
 	return out, c.do(ctx, http.MethodPost, path+"/reject", body, true, &out)
 }
 
@@ -339,6 +344,12 @@ func (c *Client) AllowAutomation(ctx context.Context, workspace, id string, writ
 // RouteAutomation proposes a schedule's destination; nil means the local fixture. It applies when a reviewer activates.
 func (c *Client) RouteAutomation(ctx context.Context, workspace, id string, destination *string) (json.RawMessage, error) {
 	return c.automationWith(ctx, workspace, map[string]any{"action": "route", "input": id, "destination": destination})
+}
+
+// RunAutomation runs one job of an active schedule now, for its owner or a reviewer.
+// A draft or paused schedule is refused with automation_not_active.
+func (c *Client) RunAutomation(ctx context.Context, workspace, id string) (json.RawMessage, error) {
+	return c.automationWith(ctx, workspace, map[string]any{"action": "run", "input": id})
 }
 
 // CorrectRun records "correct this" on a run. Without draft=false the server also drafts a skill and adds the draft to the reply.

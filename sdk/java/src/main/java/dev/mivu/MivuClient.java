@@ -186,10 +186,21 @@ public final class MivuClient {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> rejectAction(String workspace, String id, String note, Object suggestedBody, boolean draft) {
+        return rejectAction(workspace, id, note, suggestedBody, draft, false);
+    }
+
+    /**
+     * Rejects a pending action as above; with judge (a note and no suggested body) the note becomes the rubric for
+     * the write's content.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> rejectAction(String workspace, String id, String note, Object suggestedBody, boolean draft,
+                                            boolean judge) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (note != null) body.put("note", note);
         if (suggestedBody != null) body.put("suggestedBody", suggestedBody);
         if (draft) body.put("draft", true);
+        if (judge) body.put("judge", true);
         return (Map<String, Object>) object(send("POST", actionPath(workspace, id) + "/reject", body, true));
     }
 
@@ -208,6 +219,14 @@ public final class MivuClient {
         body.put("action", "allow");
         body.put("input", id);
         body.put("writes", writes == null ? List.of() : writes);
+        return send("POST", workspacePath(workspace, "automation"), body, true);
+    }
+
+    /** Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused with automation_not_active. */
+    public Object runAutomation(String workspace, String id) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("action", "run");
+        body.put("input", id);
         return send("POST", workspacePath(workspace, "automation"), body, true);
     }
 

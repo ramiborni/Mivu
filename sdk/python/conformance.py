@@ -44,6 +44,7 @@ actions = {
     "rejected": client.reject_action(workspace, reject_id, "Mention the caller.",
                                      suggested_body={"text": "Customer called about ord-100."}),
     "conflict": failure(lambda: client.approve_action(workspace, reject_id)),
+    "judged": failure(lambda: client.reject_action(workspace, reject_id, judge=True)),
     "reconciled": reviewer.reconcile_action(workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done"),
 }
 corrected = client.correct_run(workspace, workflow["id"], "Mention the carrier.", False)
@@ -70,8 +71,10 @@ automation = {
     "proposed": proposed,
     "routed": client.route_automation(workspace, proposed["id"], name),
     "allowed": reviewer.allow_automation(workspace, proposed["id"], ["noteCreate"]),
+    "notActive": failure(lambda: client.run_automation(workspace, proposed["id"])),
     "activated": reviewer.automation(workspace, "activate", proposed["id"]),
     "notPaused": failure(lambda: reviewer.automation(workspace, "resume", proposed["id"])),
+    "ran": client.run_automation(workspace, proposed["id"]),
     "listed": next(item for item in client.automation(workspace, "list") if item["id"] == proposed["id"]),
 }
 destinations = {"added": added, "exists": exists, "listed": listed, "rotated": rotated,

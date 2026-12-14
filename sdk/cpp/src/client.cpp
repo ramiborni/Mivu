@@ -246,11 +246,13 @@ nlohmann::json Client::reconcile_action(const std::string& workspace, const std:
 
 nlohmann::json Client::reject_action_with(const std::string& workspace, const std::string& id,
                                           const std::optional<std::string>& note,
-                                          const std::optional<nlohmann::json>& suggested_body, bool draft) const {
+                                          const std::optional<nlohmann::json>& suggested_body, bool draft,
+                                          bool judge) const {
     nlohmann::json body = nlohmann::json::object();
     if (note) body["note"] = *note;
     if (suggested_body) body["suggestedBody"] = *suggested_body;
     if (draft) body["draft"] = true;
+    if (judge) body["judge"] = true;
     return send("POST", action_path(workspace, id) + "/reject", &body, true);
 }
 
@@ -264,6 +266,11 @@ nlohmann::json Client::propose_automation(const std::string& workspace, const st
 nlohmann::json Client::allow_automation(const std::string& workspace, const std::string& id,
                                         const std::vector<std::string>& writes) const {
     nlohmann::json body = {{"action", "allow"}, {"input", id}, {"writes", writes}};
+    return send("POST", workspace_path(workspace, "automation"), &body, true);
+}
+
+nlohmann::json Client::run_automation(const std::string& workspace, const std::string& id) const {
+    nlohmann::json body = {{"action", "run"}, {"input", id}};
     return send("POST", workspace_path(workspace, "automation"), &body, true);
 }
 

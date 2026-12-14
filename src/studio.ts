@@ -64,8 +64,9 @@ export function startStudio(root: string, port: number) {
           const correction = correctRun(root, workspace, actor, id, typeof data.correction === "string" ? data.correction : "");
           return Response.json({ ...correction, ...await draftAfterCorrection(root, workspace, actor, correction.id) });
         }
-        if (id && data.action === "automation-resume") {
-          return Response.json(await automationAction(root, workspace, actor, "resume", id));
+        if (id && (data.action === "automation-resume" || data.action === "automation-run")) {
+          // Run now is `mivu automation run`: one job at once for the owner or a reviewer, the next due time unchanged.
+          return Response.json(await automationAction(root, workspace, actor, data.action === "automation-run" ? "run" : "resume", id));
         }
         if (data.action === "destination-list") return Response.json(destinationAction(root, workspace, actor, "list"));
         if (data.action === "destination-add" || data.action === "destination-remove" || data.action === "destination-rotate") {
@@ -104,9 +105,13 @@ export function startStudio(root: string, port: number) {
               const { manifest } = await readRegistry(root);
               const destinations = blockedBy(() => destinationAction(root, workspace, actor, "list"));
               const listed = await automationAction(root, workspace, actor, "list") as { owner: string; status: string }[];
+              const mayAct = (schedule: { owner: string }) => schedule.owner === actor.id || actor.role === "reviewer";
               const schedules = listed.map((schedule) => ({ ...schedule,
                 blocked: { resume: schedule.status !== "paused" ? "The schedule is not paused."
-                  : schedule.owner === actor.id || actor.role === "reviewer" ? null : "Only the schedule's owner or a workspace reviewer may resume it." } }));
+                  : mayAct(schedule) ? null : "Only the schedule's owner or a workspace reviewer may resume it.",
+                // Same order as `automationAction(..., "run")`: who may run it, then whether it is active.
+                run: !mayAct(schedule) ? "Only the schedule's owner or a workspace reviewer may run it now."
+                  : schedule.status !== "active" ? "Only an active schedule can run; this one is a draft or paused." : null } }));
               return Response.json({ workspace, actor: { id: actor.id, role: actor.role }, tools: Object.keys(manifest.tools).sort(),
                 proposals: skills.list(), active: skills.active(), health: skillHealth(root, workspace),
                 runs: operations.runs().map((run) => ({ ...run, blocked: { correct: correctBlock(run, actor) } })),

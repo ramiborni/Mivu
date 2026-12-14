@@ -139,7 +139,7 @@ for (const sdk of sdks) {
     const report = await runJson(last.args, { ...env, ...seeded }, last.cwd);
     expect(report.health).toEqual({ status: "ok", version: 1 });
     expect(report.capabilities).toMatchObject({ version: 1, automation: true, actions: true, corrections: true, skillDrafting: true,
-      skillHighlights: true, automationWrites: true, automationLimits: true, destinations: true });
+      skillHighlights: true, automationWrites: true, automationLimits: true, destinations: true, automationRunNow: true });
     expect(report.capabilities.modes).toEqual(expect.arrayContaining(["workflow", "native"]));
     expect(report.rejected).toEqual({ origin: true, token: true, workspace: true });
     expect(report.denied).toEqual({ status: 403, code: "skill_access_denied" });
@@ -161,6 +161,8 @@ for (const sdk of sdks) {
       receipt: { status: 201, response: { noteId: "note-1" } } });
     expect(report.actions.rejected).toMatchObject({ id: reject, state: "rejected", decidedBy: "operator-a", note: "Mention the caller." });
     expect(report.actions.conflict).toEqual({ status: 409, code: "pending_action_not_pending" });
+    // The judge flag reaches the server: without a reason it is refused before the action's state is checked.
+    expect(report.actions.judged).toEqual({ status: 400, code: "invalid_correction" });
     expect(report.actions.reconciled).toMatchObject({ id: uncertain, state: "done", reconciliation: { outcome: "done", by: "reviewer-a" } });
     const { learning, automation, destinations } = report;
     expect(learning.corrected).toMatchObject({ runId: report.workflow.id, author: "operator-a", correction: "Mention the carrier." });
@@ -187,6 +189,8 @@ for (const sdk of sdks) {
     expect(automation.allowed).toMatchObject({ id: automation.proposed.id, status: "draft", writes: ["noteCreate"] });
     expect(automation.activated).toMatchObject({ id: automation.proposed.id, status: "active", destination: name });
     expect(automation.notPaused).toEqual({ status: 409, code: "automation_not_paused" });
+    expect(automation.notActive).toEqual({ status: 409, code: "automation_not_active" });
+    expect(automation.ran).toMatchObject({ automationId: automation.proposed.id });
     expect(automation.listed).toMatchObject({ id: automation.proposed.id, writes: ["noteCreate"], destination: name });
     expect(automation.listed).toHaveProperty("nextRunAt");
   }, 600_000);

@@ -66,7 +66,8 @@ export type Schedule = {
   /** The reviewed write allowlist; empty means read-only. */
   writes: string[]; writesApprovedBy: string | null; writesApprovedAt: string | null;
   destination: string | null; proposedDestination: string | null;
-  blocked: { resume: string | null };
+  /** Why the current actor cannot resume or run it now, or null. */
+  blocked: { resume: string | null; run: string | null };
 };
 
 export type JobRefusal = { operation: string; reason: "write_not_allowed" | "over_cap" | "skipped_duplicate" | "schedule_paused" | string };
@@ -227,6 +228,8 @@ export const studio = {
   rejectAction: (c: Connection, id: string, input: { note?: string; suggestedBody?: unknown; draft?: boolean; judge?: boolean }) =>
     call<PendingAction & ({ correctionId?: string } & Partial<Drafted>)>(c, { action: "action-reject", id, ...input }),
   resumeSchedule: (c: Connection, id: string) => call<Schedule>(c, { action: "automation-resume", id }),
+  /** Run now: one job at once, as `mivu automation run`; the next due time is unchanged. */
+  runSchedule: (c: Connection, id: string) => call<Job>(c, { action: "automation-run", id }),
   addDestination: (c: Connection, input: { name: string; url: string; events: string[] }) =>
     call<Destination & { secret: string }>(c, { action: "destination-add", ...input }),
   rotateDestination: (c: Connection, name: string) => call<Destination & { secret: string }>(c, { action: "destination-rotate", name }),

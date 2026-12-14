@@ -140,10 +140,15 @@ export function RejectForm({ connection, action, onDone, onCancel, onOpenSkill }
   );
 }
 
+/** A case's result before and after the draft, in the columns the report's header labels. */
+function TickPair({ before, after }: { before: boolean | null; after: boolean | null }) {
+  return <><span className="tick-col"><Tick passed={before} label="before" /></span><span className="tick-col"><Tick passed={after} label="after" /></span></>;
+}
+
 function CaseRow({ kind, row }: { kind: string; row: CaseResult }) {
   return (
     <li className="round-case">
-      <Tick passed={row.baselinePassed} label="before" /><Tick passed={row.candidatePassed} label="after" />
+      <TickPair before={row.baselinePassed} after={row.candidatePassed} />
       <span className="case-kind">{kind}</span>
       <span className="grow round-q" title={row.question}>{row.question}</span>
       {row.judged !== undefined && <span className="chip small">judged</span>}
@@ -181,11 +186,12 @@ export function DraftingReport({ record }: { record: DraftRecord }) {
             </div>
             {round.violations.map((v) => <p key={v} className="arm-failure"><Icon name="x" size={12} />{v}</p>)}
             <ul className="round-cases" aria-label={"Round " + (index + 1) + " cases, before and after"}>
+              <li className="round-case round-cols" aria-hidden="true"><span className="tick-col">before</span><span className="tick-col">after</span></li>
               {round.cases.fix && <CaseRow kind="fix" row={round.cases.fix} />}
               {round.cases.variations.map((row) => <CaseRow key={row.id} kind="variation" row={row} />)}
               {round.cases.heldOut.map((row) => (
                 <li key={row.id} className="round-case">
-                  <Tick passed={row.baselinePassed} label="before" /><Tick passed={row.candidatePassed} label="after" />
+                  <TickPair before={row.baselinePassed} after={row.candidatePassed} />
                   <span className="case-kind">held-out</span><span className="grow mono">{row.id}</span>
                   {row.regressed && <Pill value="regressed" />}
                 </li>
@@ -241,7 +247,7 @@ export function HealthLine({ health }: { health?: SkillHealth }) {
     {health.corrections} {health.corrections === 1 ? "correction" : "corrections"}</span></span>;
 }
 
-/** A schedule with its allowlist, next run, destination, and pause state with Resume. */
+/** A schedule with its allowlist, next run, destination, pause state with Resume, and Run now. */
 export function ScheduleCard({ connection, schedule, onChanged }: { connection: Connection; schedule: Schedule; onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -250,6 +256,13 @@ export function ScheduleCard({ connection, schedule, onChanged }: { connection: 
     setError(null);
     try { await studio.resumeSchedule(connection, schedule.id); await onChanged(); }
     catch (e) { setError(message(e, "The schedule did not resume.")); }
+    finally { setBusy(false); }
+  };
+  const runNow = async () => {
+    setBusy(true);
+    setError(null);
+    try { await studio.runSchedule(connection, schedule.id); await onChanged(); }
+    catch (e) { setError(message(e, "The schedule did not run.")); }
     finally { setBusy(false); }
   };
   return (
@@ -273,6 +286,11 @@ export function ScheduleCard({ connection, schedule, onChanged }: { connection: 
           </div>
         </div>
       )}
+      <div className="action-buttons run-now">
+        <button className="button ghost small" disabled={busy || !!schedule.blocked.run} title={schedule.blocked.run ?? undefined} onClick={runNow}>
+          <Icon name="play" />{busy ? "Running…" : "Run now"}</button>
+        {schedule.blocked.run && <p className="muted small-text blocked-reason">{schedule.blocked.run}</p>}
+      </div>
       {error && <p className="field-error" role="alert">{error}</p>}
     </li>
   );

@@ -137,9 +137,11 @@ final class MivuClient
 
     /**
      * Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
-     * Pass null for no note or no suggested body.
+     * Pass null for no note or no suggested body. With judge (a note and no suggested body) the note becomes the
+     * rubric for the write's content.
      */
-    public function rejectActionWith(string $workspace, string $id, ?string $note, mixed $suggestedBody = null, bool $draft = false): array
+    public function rejectActionWith(string $workspace, string $id, ?string $note, mixed $suggestedBody = null, bool $draft = false,
+                                     bool $judge = false): array
     {
         $body = [];
         if ($note !== null) {
@@ -150,6 +152,9 @@ final class MivuClient
         }
         if ($draft) {
             $body['draft'] = true;
+        }
+        if ($judge) {
+            $body['judge'] = true;
         }
         return $this->send('POST', self::actionPath($workspace, $id) . '/reject', $body === [] ? new \stdClass() : $body, true);
     }
@@ -168,6 +173,13 @@ final class MivuClient
     public function allowAutomation(string $workspace, string $id, array $writes): mixed
     {
         $body = ['action' => 'allow', 'input' => $id, 'writes' => array_values($writes)];
+        return $this->send('POST', self::workspacePath($workspace, 'automation'), $body, true, false);
+    }
+
+    /** Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused with automation_not_active. */
+    public function runAutomation(string $workspace, string $id): mixed
+    {
+        $body = ['action' => 'run', 'input' => $id];
         return $this->send('POST', self::workspacePath($workspace, 'automation'), $body, true, false);
     }
 
