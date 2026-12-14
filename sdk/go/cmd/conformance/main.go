@@ -63,11 +63,68 @@ func main() {
 	}
 	shown := must(client.Action(ctx, workspace, approveID))
 	approved := must(client.ApproveAction(ctx, workspace, approveID, "Approved by the SDK."))
-	rejected := must(client.RejectAction(ctx, workspace, rejectID, ""))
+	rejected := must(client.RejectActionWith(ctx, workspace, rejectID, "Mention the caller.",
+		mivu.RejectOptions{SuggestedBody: map[string]string{"text": "Customer called about ord-100."}}))
 	_, conflictErr := client.ApproveAction(ctx, workspace, rejectID, "")
 	actions := map[string]any{
 		"pending": pending, "shown": shown, "approved": approved, "rejected": rejected, "conflict": failure(conflictErr),
 		"reconciled": must(reviewer.ReconcileAction(ctx, workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done", "")),
+	}
+	noDraft := false
+	var corrected struct {
+		ID string `json:"id"`
+	}
+	correctedRaw := must(client.CorrectRun(ctx, workspace, workflow.ID, "Mention the carrier.", &noDraft))
+	must(0, json.Unmarshal(correctedRaw, &corrected))
+	correctionIDs := []string{}
+	var rejection mivu.Correction
+	for _, item := range must(client.Corrections(ctx, workspace)) {
+		correctionIDs = append(correctionIDs, item.ID)
+		if item.ActionID != nil && *item.ActionID == rejectID {
+			rejection = item
+		}
+	}
+	_, suggestErr := client.SuggestCorrection(ctx, workspace, rejection.ID)
+	_, draftErr := client.DraftCorrection(ctx, workspace, rejection.ID, nil)
+	_, highlightErr := reviewer.ResolveHighlight(ctx, workspace, "missing", "h1", "keep")
+	learning := map[string]any{
+		"corrected": correctedRaw, "corrections": correctionIDs,
+		"shown": must(client.Correction(ctx, workspace, corrected.ID)), "drafts": must(client.CorrectionDrafts(ctx, workspace, corrected.ID)),
+		"rejection": rejection, "suggest": failure(suggestErr), "draft": failure(draftErr),
+		"health": must(client.SkillHealth(ctx, workspace)), "highlight": failure(highlightErr),
+	}
+	name, hook := env("MIVU_SDK_DESTINATION"), "https://hooks.example.com/mivu"
+	added := must(reviewer.AddDestination(ctx, workspace, name, hook, []string{"notification.approved", "action.waiting"}, false))
+	_, existsErr := reviewer.AddDestination(ctx, workspace, name, hook, nil, false)
+	listed := []string{}
+	for _, item := range must(reviewer.Destinations(ctx, workspace)) {
+		listed = append(listed, item.Name)
+	}
+	rotated := must(reviewer.RotateDestination(ctx, workspace, name))
+	proposedRaw := must(client.ProposeAutomation(ctx, workspace, "What is the status of order ord-100? every 60 minutes", []string{"noteCreate"}))
+	var proposed struct {
+		ID string `json:"id"`
+	}
+	must(0, json.Unmarshal(proposedRaw, &proposed))
+	routed := must(client.RouteAutomation(ctx, workspace, proposed.ID, &name))
+	allowed := must(reviewer.AllowAutomation(ctx, workspace, proposed.ID, []string{"noteCreate"}))
+	activated := must(reviewer.Automation(ctx, workspace, "activate", proposed.ID))
+	_, resumeErr := reviewer.Automation(ctx, workspace, "resume", proposed.ID)
+	var schedules []map[string]any
+	must(0, json.Unmarshal(must(client.Automation(ctx, workspace, "list", "")), &schedules))
+	var listedSchedule map[string]any
+	for _, item := range schedules {
+		if item["id"] == proposed.ID {
+			listedSchedule = item
+		}
+	}
+	automation := map[string]any{
+		"proposed": proposedRaw, "routed": routed, "allowed": allowed, "activated": activated,
+		"notPaused": failure(resumeErr), "listed": listedSchedule,
+	}
+	destinations := map[string]any{
+		"added": added, "exists": failure(existsErr), "listed": listed, "rotated": rotated,
+		"removed": must(reviewer.RemoveDestination(ctx, workspace, name)),
 	}
 	native := must(client.Run(ctx, workspace, mivu.Native(env("MIVU_SDK_QUESTION"))))
 	ids := []string{}
@@ -85,6 +142,9 @@ func main() {
 		"runs":         ids,
 		"automations":  must(client.Automation(ctx, workspace, "list", "")),
 		"actions":      actions,
+		"learning":     learning,
+		"automation":   automation,
+		"destinations": destinations,
 	}
 	must(0, json.NewEncoder(os.Stdout).Encode(report))
 }

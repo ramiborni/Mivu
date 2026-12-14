@@ -14,7 +14,7 @@ Clients for the Mivu runtime server (`mivu server`, protocol v1). The server is 
 | Ruby | [ruby](ruby) | Ruby 3.1+, standard library only | `mivu` |
 | C++ | [cpp](cpp) | C++17, libcurl with its dev headers (`curl-config`), CMake 3.20+ (fetches nlohmann/json) | `mivu::client` |
 
-Every client is tested against a live Mivu server by [tests/sdk-conformance.test.ts](../tests/sdk-conformance.test.ts). Each one exposes the same ten calls, with names in that language's usual style.
+Every client is tested against a live Mivu server by [tests/sdk-conformance.test.ts](../tests/sdk-conformance.test.ts). Each one exposes the same calls, with names in that language's usual style.
 
 ## The protocol
 
@@ -30,6 +30,23 @@ Every client is tested against a live Mivu server by [tests/sdk-conformance.test
 | `approveAction(workspace, id, note?)` | `POST /v1/workspaces/{workspace}/actions/{id}/approve` with `{"note"?}` sends the pinned request and returns the action with its receipt | bearer |
 | `rejectAction(workspace, id, note?)` | `POST /v1/workspaces/{workspace}/actions/{id}/reject` with `{"note"?}` | bearer |
 | `reconcileAction(workspace, id, outcome, check?)` | `POST /v1/workspaces/{workspace}/actions/{id}/reconcile` with `{"outcome":"done"\|"not_done","check"?}` | bearer |
+| `rejectAction(workspace, id, note?, suggestedBody?, draft?)` | the reject call with `{"note"?,"suggestedBody"?,"draft"?}`; a note or body records a correction, `draft` drafts a skill at once | bearer |
+| `proposeAutomation(workspace, input, writes?)` | automation `{"action":"propose","input","writes"?}` | bearer |
+| `allowAutomation(workspace, id, writes)` | automation `{"action":"allow","input":id,"writes"}`; the schedule returns to draft | bearer |
+| `routeAutomation(workspace, id, destination)` | automation `{"action":"route","input":id,"destination":name\|null}`; applies on activate | bearer |
+| `correctRun(workspace, runId, correction, draft?)` | `POST .../runs/{runId}/correct` with `{"correction","draft"?}` | bearer |
+| `corrections(workspace)` / `correction(workspace, id)` | `GET .../corrections[/{id}]` | bearer |
+| `suggestCorrection(workspace, id)` | `POST .../corrections/{id}/suggest` with `{}` | bearer |
+| `draftCorrection(workspace, id, accept?)` | `POST .../corrections/{id}/draft` with `{"accept"?}` | bearer |
+| `correctionDrafts(workspace, id)` | `GET .../corrections/{id}/drafts` | bearer |
+| `skillHealth(workspace)` | `GET .../skills/health` | bearer |
+| `resolveHighlight(workspace, proposalId, highlightId, decision)` | `POST .../skills/{proposalId}/highlights/{highlightId}` with `{"decision":"keep"\|"remove"}` | reviewer |
+| `destinations(workspace)` | `GET .../destinations` | reviewer |
+| `addDestination(workspace, name, url, events?, allowPrivate?)` | `POST .../destinations`; the reply carries the secret | reviewer |
+| `removeDestination(workspace, name)` | `DELETE .../destinations/{name}` | reviewer |
+| `rotateDestination(workspace, name)` | `POST .../destinations/{name}/rotate`; the reply carries the new secret | reviewer |
+
+Activate, resume, list and the other automation actions go through `automation(workspace, action, input?)`. A listed schedule carries `writes`, `nextRunAt`, its pause state and `destination`.
 
 A run request is one of:
 
@@ -57,7 +74,7 @@ Errors come back as `{"error":"<code>","message":"<text>"}` with an HTTP status:
 
 ## Conformance programs
 
-Each SDK has a small program that reads `MIVU_SDK_ORIGIN`, `MIVU_SDK_TOKEN`, `MIVU_SDK_WORKSPACE`, `MIVU_SDK_OTHER_WORKSPACE`, `MIVU_SDK_TOOL`, `MIVU_SDK_ARGS` (a JSON object), `MIVU_SDK_QUESTION`, `MIVU_SDK_REVIEWER_TOKEN`, and three pending action IDs, `MIVU_SDK_APPROVE_ACTION`, `MIVU_SDK_REJECT_ACTION` and `MIVU_SDK_UNCERTAIN_ACTION`, then prints one JSON report:
+Each SDK has a small program that reads `MIVU_SDK_ORIGIN`, `MIVU_SDK_TOKEN`, `MIVU_SDK_WORKSPACE`, `MIVU_SDK_OTHER_WORKSPACE`, `MIVU_SDK_TOOL`, `MIVU_SDK_ARGS` (a JSON object), `MIVU_SDK_QUESTION`, `MIVU_SDK_REVIEWER_TOKEN`, a destination name `MIVU_SDK_DESTINATION`, and three pending action IDs, `MIVU_SDK_APPROVE_ACTION`, `MIVU_SDK_REJECT_ACTION` and `MIVU_SDK_UNCERTAIN_ACTION`, then prints one JSON report:
 
 ```json
 {

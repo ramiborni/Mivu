@@ -112,6 +112,10 @@ std::string action_path(const std::string& workspace, const std::string& id) {
     return workspace_path(workspace, "actions") + "/" + encode(id);
 }
 
+std::string sub_path(const std::string& workspace, const std::string& resource, const std::string& id) {
+    return workspace_path(workspace, resource) + "/" + encode(id);
+}
+
 size_t collect(char* data, size_t size, size_t count, void* target) {
     static_cast<std::string*>(target)->append(data, size * count);
     return size * count;
@@ -238,6 +242,99 @@ nlohmann::json Client::reconcile_action(const std::string& workspace, const std:
     nlohmann::json body = {{"outcome", outcome}};
     if (check) body["check"] = *check;
     return send("POST", path, &body, true);
+}
+
+nlohmann::json Client::reject_action_with(const std::string& workspace, const std::string& id,
+                                          const std::optional<std::string>& note,
+                                          const std::optional<nlohmann::json>& suggested_body, bool draft) const {
+    nlohmann::json body = nlohmann::json::object();
+    if (note) body["note"] = *note;
+    if (suggested_body) body["suggestedBody"] = *suggested_body;
+    if (draft) body["draft"] = true;
+    return send("POST", action_path(workspace, id) + "/reject", &body, true);
+}
+
+nlohmann::json Client::propose_automation(const std::string& workspace, const std::string& input,
+                                          const std::optional<std::vector<std::string>>& writes) const {
+    nlohmann::json body = {{"action", "propose"}, {"input", input}};
+    if (writes) body["writes"] = *writes;
+    return send("POST", workspace_path(workspace, "automation"), &body, true);
+}
+
+nlohmann::json Client::allow_automation(const std::string& workspace, const std::string& id,
+                                        const std::vector<std::string>& writes) const {
+    nlohmann::json body = {{"action", "allow"}, {"input", id}, {"writes", writes}};
+    return send("POST", workspace_path(workspace, "automation"), &body, true);
+}
+
+nlohmann::json Client::route_automation(const std::string& workspace, const std::string& id,
+                                        const std::optional<std::string>& destination) const {
+    nlohmann::json body = {{"action", "route"}, {"input", id}};
+    body["destination"] = destination ? nlohmann::json(*destination) : nlohmann::json(nullptr);
+    return send("POST", workspace_path(workspace, "automation"), &body, true);
+}
+
+nlohmann::json Client::correct_run(const std::string& workspace, const std::string& run_id,
+                                   const std::string& correction, std::optional<bool> draft) const {
+    nlohmann::json body = {{"correction", correction}};
+    if (draft) body["draft"] = *draft;
+    return send("POST", sub_path(workspace, "runs", run_id) + "/correct", &body, true);
+}
+
+nlohmann::json Client::corrections(const std::string& workspace) const {
+    return send("GET", workspace_path(workspace, "corrections"), nullptr, true);
+}
+
+nlohmann::json Client::correction(const std::string& workspace, const std::string& id) const {
+    return send("GET", sub_path(workspace, "corrections", id), nullptr, true);
+}
+
+nlohmann::json Client::suggest_correction(const std::string& workspace, const std::string& id) const {
+    nlohmann::json body = nlohmann::json::object();
+    return send("POST", sub_path(workspace, "corrections", id) + "/suggest", &body, true);
+}
+
+nlohmann::json Client::draft_correction(const std::string& workspace, const std::string& id,
+                                        const std::optional<std::vector<std::string>>& accept) const {
+    nlohmann::json body = nlohmann::json::object();
+    if (accept) body["accept"] = *accept;
+    return send("POST", sub_path(workspace, "corrections", id) + "/draft", &body, true);
+}
+
+nlohmann::json Client::correction_drafts(const std::string& workspace, const std::string& id) const {
+    return send("GET", sub_path(workspace, "corrections", id) + "/drafts", nullptr, true);
+}
+
+nlohmann::json Client::skill_health(const std::string& workspace) const {
+    return send("GET", workspace_path(workspace, "skills") + "/health", nullptr, true);
+}
+
+nlohmann::json Client::resolve_highlight(const std::string& workspace, const std::string& proposal_id,
+                                         const std::string& highlight_id, const std::string& decision) const {
+    nlohmann::json body = {{"decision", decision}};
+    return send("POST", sub_path(workspace, "skills", proposal_id) + "/highlights/" + encode(highlight_id), &body, true);
+}
+
+nlohmann::json Client::destinations(const std::string& workspace) const {
+    return send("GET", workspace_path(workspace, "destinations"), nullptr, true);
+}
+
+nlohmann::json Client::add_destination(const std::string& workspace, const std::string& name, const std::string& url,
+                                       const std::optional<std::vector<std::string>>& events,
+                                       bool allow_private) const {
+    nlohmann::json body = {{"name", name}, {"url", url}};
+    if (events) body["events"] = *events;
+    if (allow_private) body["allowPrivate"] = true;
+    return send("POST", workspace_path(workspace, "destinations"), &body, true);
+}
+
+nlohmann::json Client::remove_destination(const std::string& workspace, const std::string& name) const {
+    return send("DELETE", sub_path(workspace, "destinations", name), nullptr, true);
+}
+
+nlohmann::json Client::rotate_destination(const std::string& workspace, const std::string& name) const {
+    nlohmann::json body = nlohmann::json::object();
+    return send("POST", sub_path(workspace, "destinations", name) + "/rotate", &body, true);
 }
 
 nlohmann::json Client::decide(const std::string& workspace, const std::string& id, const std::string& verb,

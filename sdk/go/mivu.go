@@ -84,6 +84,48 @@ type Capabilities struct {
 	Modes      []string `json:"modes"`
 	Automation bool     `json:"automation"`
 	Actions    bool     `json:"actions"`
+	// 0.3 resources.
+	Corrections      bool `json:"corrections"`
+	SkillDrafting    bool `json:"skillDrafting"`
+	SkillHighlights  bool `json:"skillHighlights"`
+	AutomationWrites bool `json:"automationWrites"`
+	AutomationLimits bool `json:"automationLimits"`
+	Destinations     bool `json:"destinations"`
+}
+
+// Correction is a correction recorded from "correct this" on a run, or from a rejection with a reason or corrected body.
+type Correction struct {
+	ID             string          `json:"id"`
+	Workspace      string          `json:"workspace"`
+	Source         string          `json:"source"`
+	RunID          string          `json:"runId"`
+	ActionID       *string         `json:"actionId"`
+	Operation      *string         `json:"operation"`
+	Correction     *string         `json:"correction"`
+	SuggestedBody  json.RawMessage `json:"suggestedBody"`
+	Author         string          `json:"author"`
+	CreatedAt      string          `json:"createdAt"`
+	DraftRequested bool            `json:"draftRequested"`
+	Question       *string         `json:"question"`
+	Skill          json.RawMessage `json:"skill"`
+	Skills         json.RawMessage `json:"skills"`
+}
+
+// Destination is a webhook destination. Secret is set only in the replies to add and rotate.
+type Destination struct {
+	Name         string   `json:"name"`
+	URL          string   `json:"url"`
+	Events       []string `json:"events"`
+	AllowPrivate bool     `json:"allowPrivate"`
+	CreatedBy    string   `json:"createdBy"`
+	CreatedAt    string   `json:"createdAt"`
+	Secret       string   `json:"secret,omitempty"`
+}
+
+// RejectOptions adds a corrected body and the draft flag to a rejection.
+type RejectOptions struct {
+	SuggestedBody any  // nil sends none
+	Draft         bool // drafts a skill from the correction at once
 }
 
 // PendingAction is a write the agent proposed, with its decision, receipt and reconciliation once they exist.
@@ -246,6 +288,200 @@ func (c *Client) decide(ctx context.Context, workspace, id, verb, note string) (
 		body["note"] = note
 	}
 	return out, c.do(ctx, http.MethodPost, path+"/"+verb, body, true, &out)
+}
+
+// RejectActionWith rejects a pending action with a note, a suggested body and the draft flag, which records a correction.
+func (c *Client) RejectActionWith(ctx context.Context, workspace, id, note string, options RejectOptions) (json.RawMessage, error) {
+	var out json.RawMessage
+	path, err := actionPath(workspace, id)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{}
+	if note != "" {
+		body["note"] = note
+	}
+	if options.SuggestedBody != nil {
+		body["suggestedBody"] = options.SuggestedBody
+	}
+	if options.Draft {
+		body["draft"] = true
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/reject", body, true, &out)
+}
+
+func (c *Client) automationWith(ctx context.Context, workspace string, body map[string]any) (json.RawMessage, error) {
+	var out json.RawMessage
+	path, err := workspacePath(workspace, "automation")
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodPost, path, body, true, &out)
+}
+
+// ProposeAutomation proposes "<question> every <n> minutes" with the writes it may propose. Pass nil writes for none.
+func (c *Client) ProposeAutomation(ctx context.Context, workspace, input string, writes []string) (json.RawMessage, error) {
+	body := map[string]any{"action": "propose", "input": input}
+	if writes != nil {
+		body["writes"] = writes
+	}
+	return c.automationWith(ctx, workspace, body)
+}
+
+// AllowAutomation replaces a schedule's write allowlist; the schedule returns to draft until a reviewer activates it.
+func (c *Client) AllowAutomation(ctx context.Context, workspace, id string, writes []string) (json.RawMessage, error) {
+	if writes == nil {
+		writes = []string{}
+	}
+	return c.automationWith(ctx, workspace, map[string]any{"action": "allow", "input": id, "writes": writes})
+}
+
+// RouteAutomation proposes a schedule's destination; nil means the local fixture. It applies when a reviewer activates.
+func (c *Client) RouteAutomation(ctx context.Context, workspace, id string, destination *string) (json.RawMessage, error) {
+	return c.automationWith(ctx, workspace, map[string]any{"action": "route", "input": id, "destination": destination})
+}
+
+// CorrectRun records "correct this" on a run. Without draft=false the server also drafts a skill and adds the draft to the reply.
+func (c *Client) CorrectRun(ctx context.Context, workspace, runID, correction string, draft *bool) (json.RawMessage, error) {
+	var out json.RawMessage
+	path, err := workspacePath(workspace, "runs")
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{"correction": correction}
+	if draft != nil {
+		body["draft"] = *draft
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/"+url.PathEscape(runID)+"/correct", body, true, &out)
+}
+
+// Corrections lists the workspace's corrections.
+func (c *Client) Corrections(ctx context.Context, workspace string) ([]Correction, error) {
+	var out []Correction
+	path, err := workspacePath(workspace, "corrections")
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// Correction shows one correction.
+func (c *Client) Correction(ctx context.Context, workspace, id string) (Correction, error) {
+	var out Correction
+	path, err := subPath(workspace, "corrections", id)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// SuggestCorrection asks for variations of a correction's case.
+func (c *Client) SuggestCorrection(ctx context.Context, workspace, id string) (json.RawMessage, error) {
+	var out json.RawMessage
+	path, err := subPath(workspace, "corrections", id)
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/suggest", map[string]any{}, true, &out)
+}
+
+// DraftCorrection drafts a skill from a correction, keeping the accepted variation IDs. Pass nil to accept none.
+func (c *Client) DraftCorrection(ctx context.Context, workspace, id string, accept []string) (json.RawMessage, error) {
+	var out json.RawMessage
+	path, err := subPath(workspace, "corrections", id)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{}
+	if accept != nil {
+		body["accept"] = accept
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/draft", body, true, &out)
+}
+
+// CorrectionDrafts lists the drafts made from a correction.
+func (c *Client) CorrectionDrafts(ctx context.Context, workspace, id string) ([]json.RawMessage, error) {
+	var out []json.RawMessage
+	path, err := subPath(workspace, "corrections", id)
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodGet, path+"/drafts", nil, true, &out)
+}
+
+// SkillHealth reports each promoted skill's recent corrections and rejections.
+func (c *Client) SkillHealth(ctx context.Context, workspace string) ([]json.RawMessage, error) {
+	var out []json.RawMessage
+	path, err := workspacePath(workspace, "skills/health")
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// ResolveHighlight keeps or removes a highlighted value on a skill proposal. Reviewers only.
+func (c *Client) ResolveHighlight(ctx context.Context, workspace, proposalID, highlightID, decision string) (json.RawMessage, error) {
+	var out json.RawMessage
+	path, err := subPath(workspace, "skills", proposalID)
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/highlights/"+url.PathEscape(highlightID), map[string]string{"decision": decision}, true, &out)
+}
+
+// Destinations lists the workspace's webhook destinations. Reviewers only.
+func (c *Client) Destinations(ctx context.Context, workspace string) ([]Destination, error) {
+	var out []Destination
+	path, err := workspacePath(workspace, "destinations")
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// AddDestination adds a webhook destination; the reply carries its signing secret. Pass nil events for the default.
+func (c *Client) AddDestination(ctx context.Context, workspace, name, destinationURL string, events []string, allowPrivate bool) (Destination, error) {
+	var out Destination
+	path, err := workspacePath(workspace, "destinations")
+	if err != nil {
+		return out, err
+	}
+	body := map[string]any{"name": name, "url": destinationURL}
+	if events != nil {
+		body["events"] = events
+	}
+	if allowPrivate {
+		body["allowPrivate"] = true
+	}
+	return out, c.do(ctx, http.MethodPost, path, body, true, &out)
+}
+
+// RemoveDestination removes a webhook destination.
+func (c *Client) RemoveDestination(ctx context.Context, workspace, name string) (json.RawMessage, error) {
+	var out json.RawMessage
+	path, err := subPath(workspace, "destinations", name)
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodDelete, path, nil, true, &out)
+}
+
+// RotateDestination replaces a destination's signing secret; the old one keeps signing for 24 hours.
+func (c *Client) RotateDestination(ctx context.Context, workspace, name string) (Destination, error) {
+	var out Destination
+	path, err := subPath(workspace, "destinations", name)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/rotate", map[string]any{}, true, &out)
+}
+
+func subPath(workspace, resource, id string) (string, error) {
+	path, err := workspacePath(workspace, resource)
+	if err != nil {
+		return "", err
+	}
+	return path + "/" + url.PathEscape(id), nil
 }
 
 func actionPath(workspace, id string) (string, error) {
