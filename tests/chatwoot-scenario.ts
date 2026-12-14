@@ -10,6 +10,18 @@ const accounts: Record<string, number> = { acme: 1, globex: 2 };
 
 /** Handles conversations the way a capable model following the acme skill would, so the test checks Mivu and Chatwoot. */
 export function supportAgent(turn: Turn): Reply {
+  // The 0.3 learning loop's own model calls: suggested variations, the skill drafter and the judge.
+  if (turn.system.startsWith("You suggest test questions")) return { answer: JSON.stringify({ variations: [] }) };
+  if (turn.system.startsWith("You write a Mivu workspace skill")) return { answer: toneDraft(turn.question) };
+  if (turn.system.startsWith("You remove")) {
+    // Rewrites the sentence holding the value; every other line is kept.
+    const [, value, skill] = turn.question.match(/^Value to remove:\n(.*)\n\nSkill:\n([\s\S]*)$/)!;
+    return { answer: skill.split("\n").map((line) => line.includes(value) ? "- Use a formal tone in every reply." : line).join("\n") };
+  }
+  if (turn.system.startsWith("You grade")) {
+    const informal = /\b(hey|lol|ur)\b/i.test(turn.question.split("Proposed write:")[1] ?? "");
+    return { answer: JSON.stringify({ pass: !informal, reason: informal ? "The reply is slangy and casual." : "The reply is formal." }) };
+  }
   const skilled = turn.system.includes("— Acme Support");
   const [, account, conversation] = turn.question.match(/(acme|globex) conversation (\d+)/) ?? [];
   // Chatwoot declares its path IDs as integers, so the model sends numbers.
@@ -18,6 +30,14 @@ export function supportAgent(turn: Turn): Reply {
   if (reply) {
     return { calls: [{ name: writes.reply, args: { ...path, body: {
       content: skilled ? reply + " — Acme Support" : reply, message_type: "outgoing", private: false } } }] };
+  }
+  const answer = turn.question.match(/^Answer the customer in \w+ conversation \d+ about their refund\.$/);
+  if (answer && !turn.toolResults.length) return { calls: [{ name: "get-details-of-a-conversation", args: path }] };
+  if (answer) {
+    const name = turn.toolResults[0]?.meta?.sender?.name ?? "there";
+    const content = turn.system.includes("formal tone") ? "Dear " + name + ", your refund has been issued." : "hey " + name + "!! ur refund is done lol";
+    return { calls: [{ name: writes.reply, args: { ...path, body: {
+      content: skilled ? content + " — Acme Support" : content, message_type: "outgoing", private: false } } }] };
   }
   if (/^Resolve /.test(turn.question)) return { calls: [{ name: writes.status, args: { ...path, body: { status: "resolved" } } }] };
   if (/^Escalate /.test(turn.question)) {
@@ -28,6 +48,17 @@ export function supportAgent(turn: Turn): Reply {
   const result = turn.toolResults[0];
   if (result?.error) return { answer: "I can't access that conversation." };
   return { answer: "The customer wrote: " + result.messages?.[0]?.content };
+}
+
+/**
+ * The drafter a careless model would be: it revises the skill with a formal-tone rule and copies the customer's name and
+ * email from the trace into an example, so the reviewer has customer values to remove.
+ */
+function toneDraft(prompt: string) {
+  const current = prompt.match(/\(revise it\):\n([\s\S]*?)\n\nLimit:/)?.[1] ?? "# Tone\n";
+  const name = prompt.match(/"name":"(Customer \d+)"/)?.[1] ?? "";
+  const email = prompt.match(/"email":"([^"]+)"/)?.[1] ?? "";
+  return current.trimEnd() + "\n- Use a formal tone: \"Dear " + name + ",\" (" + email + ").\n";
 }
 
 export async function walkthrough(project: string, env: Record<string, string>) {
@@ -90,6 +121,42 @@ export async function walkthrough(project: string, env: Record<string, string>) 
     });
     expect(code).toBe(0);
     expect(await messages("1")).toBe(before);
+
+    // 0.3: Olivia rejects an informal reply with the reason "too informal", the draft flag, and the judge flag (the reply
+    // was the right write; its content was wrong). The improve loop revises acme-conversations, gated by a judged fix case.
+    const informal = await as(env.MIVU_ACME_ALICE, ["run", "Answer the customer in acme conversation 4 about their refund."]);
+    expect(informal).toMatchObject({ status: "pending_action", steps: [{ status: "completed" }, { tool: writes.reply, status: "proposed" }] });
+    expect(JSON.stringify(informal.steps[1].args)).toContain("hey Customer 4");
+    const rejected = await as(env.MIVU_ACME_OLIVIA, ["action", "reject", informal.actionId, "--note", "too informal", "--draft", "--judge"]);
+    expect(rejected).toMatchObject({ state: "rejected", draft: { status: "proposed", skill: "acme-conversations",
+      revises: { skill: "acme-conversations", revision: 1 } } });
+    const correction = await as(env.MIVU_ACME_OLIVIA, ["correction", "show", rejected.correctionId]);
+    expect(correction).toMatchObject({ source: "rejection", correction: "too informal", judge: true, draftRequested: true });
+    const fix = rejected.draft.rounds.at(-1).cases.fix;
+    expect(fix).toMatchObject({ id: "fix", baselinePassed: false, candidatePassed: true, judged: { label: "judged", passed: true } });
+    const learned = rejected.draft.proposalId;
+    const shown = await as(env.MIVU_ACME_OLIVIA, ["skill", "show", learned]);
+    // The customer's name and email are highlighted. Other trace values that the skill already held (Chatwoot returns the
+    // assignee, "Olivia Admin") can be highlighted too; olivia keeps those and removes the customer's.
+    const customer = ["Customer 4", "customer4@example.invalid"];
+    expect(shown.highlights.map((item: any) => item.value)).toEqual(expect.arrayContaining(customer));
+    expect((await as(env.MIVU_ACME_OLIVIA, ["skill", "approve", learned])).error).toBe("highlights_unresolved");
+    for (const highlight of shown.highlights) {
+      await as(env.MIVU_ACME_OLIVIA, ["skill", "highlight", learned, "--highlight", highlight.id,
+        "--decision", customer.includes(highlight.value) ? "remove" : "keep"]);
+    }
+    const replayed = await as(env.MIVU_ACME_OLIVIA, ["skill", "replay", learned]);
+    expect(replayed.cases.find((item: any) => item.id === "fix")).toMatchObject({ candidatePassed: true });
+    await as(env.MIVU_ACME_OLIVIA, ["skill", "approve", learned]);
+    expect(await as(env.MIVU_ACME_OLIVIA, ["skill", "promote", learned])).toMatchObject({ skill: "acme-conversations", revision: 2 });
+    const promoted = (await as(env.MIVU_ACME_OLIVIA, ["skill", "show", learned])).draft as string;
+    expect(promoted).toContain("- Use a formal tone in every reply.");
+    expect(promoted).not.toMatch(/"Dear ,"|\(\)/);
+    for (const value of ["Customer 4", "customer4", "example.invalid"]) expect(promoted).not.toContain(value);
+    // New runs follow the promoted skill.
+    const formal = await as(env.MIVU_ACME_ALICE, ["run", "Answer the customer in acme conversation 4 about their refund."]);
+    expect(formal.steps[1].args.body.content).toBe("Dear Customer 4, your refund has been issued. — Acme Support");
+    await as(env.MIVU_ACME_ALICE, ["action", "reject", formal.actionId]);
   } finally {
     model.stop();
   }

@@ -93,6 +93,52 @@ public:
     nlohmann::json reconcile_action(const std::string& workspace, const std::string& id, const std::string& outcome,
                                     const std::optional<std::string>& check = std::nullopt) const;
 
+    /// Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
+    nlohmann::json reject_action_with(const std::string& workspace, const std::string& id,
+                                      const std::optional<std::string>& note,
+                                      const std::optional<nlohmann::json>& suggested_body, bool draft = false) const;
+
+    /// Proposes "<question> every <n> minutes" with the writes it may propose.
+    nlohmann::json propose_automation(const std::string& workspace, const std::string& input,
+                                      const std::optional<std::vector<std::string>>& writes = std::nullopt) const;
+    /// Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it.
+    nlohmann::json allow_automation(const std::string& workspace, const std::string& id,
+                                    const std::vector<std::string>& writes) const;
+    /// Proposes a schedule's destination; nullopt means the local fixture. It applies when a reviewer activates.
+    nlohmann::json route_automation(const std::string& workspace, const std::string& id,
+                                    const std::optional<std::string>& destination) const;
+
+    /// Records "correct this" on a run. Unless draft is false, the server also drafts a skill.
+    nlohmann::json correct_run(const std::string& workspace, const std::string& run_id, const std::string& correction,
+                               std::optional<bool> draft = std::nullopt) const;
+    /// Lists the workspace's corrections.
+    nlohmann::json corrections(const std::string& workspace) const;
+    /// Shows one correction.
+    nlohmann::json correction(const std::string& workspace, const std::string& id) const;
+    /// Suggests variations of a correction's case.
+    nlohmann::json suggest_correction(const std::string& workspace, const std::string& id) const;
+    /// Drafts a skill from a correction, keeping the accepted variation IDs.
+    nlohmann::json draft_correction(const std::string& workspace, const std::string& id,
+                                    const std::optional<std::vector<std::string>>& accept = std::nullopt) const;
+    /// Lists the drafts made from a correction.
+    nlohmann::json correction_drafts(const std::string& workspace, const std::string& id) const;
+    /// Reports each promoted skill's recent corrections and rejections.
+    nlohmann::json skill_health(const std::string& workspace) const;
+    /// Keeps or removes a highlighted value on a skill proposal. Reviewers only.
+    nlohmann::json resolve_highlight(const std::string& workspace, const std::string& proposal_id,
+                                     const std::string& highlight_id, const std::string& decision) const;
+
+    /// Lists the workspace's webhook destinations. Reviewers only.
+    nlohmann::json destinations(const std::string& workspace) const;
+    /// Adds a webhook destination; the reply carries its signing secret.
+    nlohmann::json add_destination(const std::string& workspace, const std::string& name, const std::string& url,
+                                   const std::optional<std::vector<std::string>>& events = std::nullopt,
+                                   bool allow_private = false) const;
+    /// Removes a webhook destination.
+    nlohmann::json remove_destination(const std::string& workspace, const std::string& name) const;
+    /// Replaces a destination's signing secret; the old one keeps signing for 24 hours.
+    nlohmann::json rotate_destination(const std::string& workspace, const std::string& name) const;
+
     const std::string& origin() const noexcept { return origin_; }
 
 private:

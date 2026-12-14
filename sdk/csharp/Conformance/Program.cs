@@ -46,9 +46,49 @@ var actions = new Dictionary<string, object?>
     ["pending"] = pending,
     ["shown"] = await client.ActionAsync(workspace, approveId),
     ["approved"] = await client.ApproveActionAsync(workspace, approveId, "Approved by the SDK."),
-    ["rejected"] = await client.RejectActionAsync(workspace, rejectId),
+    ["rejected"] = await client.RejectActionAsync(workspace, rejectId, "Mention the caller.",
+        new Dictionary<string, string> { ["text"] = "Customer called about ord-100." }),
     ["conflict"] = await Failure(() => client.ApproveActionAsync(workspace, rejectId)),
     ["reconciled"] = await reviewer.ReconcileActionAsync(workspace, Env("MIVU_SDK_UNCERTAIN_ACTION"), "done"),
+};
+string Id(JsonElement item) => item.GetProperty("id").GetString()!;
+var corrected = await client.CorrectRunAsync(workspace, workflow.Id, "Mention the carrier.", false);
+var all = (await client.CorrectionsAsync(workspace)).EnumerateArray().ToList();
+var rejection = all.First(item => item.GetProperty("actionId").ValueKind == JsonValueKind.String
+    && item.GetProperty("actionId").GetString() == rejectId);
+var learning = new Dictionary<string, object?>
+{
+    ["corrected"] = corrected,
+    ["corrections"] = all.Select(Id).ToList(),
+    ["shown"] = await client.CorrectionAsync(workspace, Id(corrected)),
+    ["drafts"] = await client.CorrectionDraftsAsync(workspace, Id(corrected)),
+    ["rejection"] = rejection,
+    ["suggest"] = await Failure(() => client.SuggestCorrectionAsync(workspace, Id(rejection))),
+    ["draft"] = await Failure(() => client.DraftCorrectionAsync(workspace, Id(rejection))),
+    ["health"] = await client.SkillHealthAsync(workspace),
+    ["highlight"] = await Failure(() => reviewer.ResolveHighlightAsync(workspace, "missing", "h1", "keep")),
+};
+var name = Env("MIVU_SDK_DESTINATION");
+const string hook = "https://hooks.example.com/mivu";
+var added = await reviewer.AddDestinationAsync(workspace, name, hook, new[] { "notification.approved", "action.waiting" });
+var exists = await Failure(() => reviewer.AddDestinationAsync(workspace, name, hook));
+var listed = (await reviewer.DestinationsAsync(workspace)).EnumerateArray().Select(item => item.GetProperty("name").GetString()).ToList();
+var rotated = await reviewer.RotateDestinationAsync(workspace, name);
+var proposed = await client.ProposeAutomationAsync(workspace, "What is the status of order ord-100? every 60 minutes", new[] { "noteCreate" });
+var proposedId = Id(proposed);
+var automation = new Dictionary<string, object?>
+{
+    ["proposed"] = proposed,
+    ["routed"] = await client.RouteAutomationAsync(workspace, proposedId, name),
+    ["allowed"] = await reviewer.AllowAutomationAsync(workspace, proposedId, new[] { "noteCreate" }),
+    ["activated"] = await reviewer.AutomationAsync(workspace, "activate", proposedId),
+    ["notPaused"] = await Failure(() => reviewer.AutomationAsync(workspace, "resume", proposedId)),
+    ["listed"] = (await client.AutomationAsync(workspace, "list")).EnumerateArray().First(item => Id(item) == proposedId),
+};
+var destinations = new Dictionary<string, object?>
+{
+    ["added"] = added, ["exists"] = exists, ["listed"] = listed, ["rotated"] = rotated,
+    ["removed"] = await reviewer.RemoveDestinationAsync(workspace, name),
 };
 var native = await client.RunAsync(workspace, RunRequest.Native(Env("MIVU_SDK_QUESTION")));
 var runs = (await client.RunsAsync(workspace)).Select(run => run.Id).ToList();
@@ -65,5 +105,8 @@ var report = new Dictionary<string, object?>
     ["runs"] = runs,
     ["automations"] = await client.AutomationAsync(workspace, "list"),
     ["actions"] = actions,
+    ["learning"] = learning,
+    ["automation"] = automation,
+    ["destinations"] = destinations,
 };
 Console.WriteLine(JsonSerializer.Serialize(report, MivuClient.JsonOptions));

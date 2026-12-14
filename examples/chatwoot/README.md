@@ -97,6 +97,33 @@ bun src/evaluation-cli.ts --root .demo/chatwoot/project --workspace acme --contr
 
 The cases use the IDs a fresh Chatwoot gives the seed, which the seed checks.
 
+## 7. Learn a tone rule from a rejected reply (0.3)
+
+alice asks for an answer to a billing customer. The agent reads the conversation and proposes a casual reply. olivia rejects it with a reason and two flags: `--draft` asks Mivu to draft a skill from the rejection, and `--judge` says the reply was the right write but its wording was wrong, so the reason becomes a judged rubric:
+
+```sh
+bun run --silent mivu run --root .demo/chatwoot/project --workspace acme \
+  "Answer the customer in acme conversation 4 about their refund."
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_OLIVIA
+bun run --silent mivu action reject <actionId> --root .demo/chatwoot/project --workspace acme \
+  --note "too informal" --draft --judge
+```
+
+The rejection's fix case is the run's question with its recorded conversation read as a fixture, expecting a `create-a-new-message-in-a-conversation` proposal and a `judge: too informal` verdict from the workspace model (labelled "judged"). The improve loop revises `acme-conversations`, the skill the run used, for at most 3 rounds and within 20% growth, and proposes the first passing draft. Without `--judge` a rejection expects no write at all, or the exact `--suggested-body`.
+
+A drafter can copy customer data from the trace. Any value from the conversation read (the customer's name or email) that appears in the draft is highlighted, and approval is refused until each is kept or removed:
+
+```sh
+bun run --silent mivu skill show <proposalId> --root .demo/chatwoot/project --workspace acme   # lists the highlights
+bun run --silent mivu skill highlight <proposalId> --highlight h1 --decision remove --root .demo/chatwoot/project --workspace acme
+bun run --silent mivu skill highlight <proposalId> --highlight h2 --decision remove --root .demo/chatwoot/project --workspace acme
+bun run --silent mivu skill replay <proposalId> --root .demo/chatwoot/project --workspace acme
+bun run --silent mivu skill approve <proposalId> --root .demo/chatwoot/project --workspace acme
+bun run --silent mivu skill promote <proposalId> --root .demo/chatwoot/project --workspace acme
+```
+
+Other trace values the skill already held, such as the assignee "Olivia Admin", may be highlighted too; keep those with `--decision keep`. Removing a value has the workspace model rewrite only the sentences that hold it (one model call, counted toward `MIVU_MODEL_MAX_USD`); if the value is still there the removal is refused and the draft is unchanged. The edited draft must be replayed before approval. Promotion needs the fix case passing and no held-out regressions; afterwards the fix case joins acme's held-out set, and new runs answer formally.
+
 ## Tests
 
-`tests/chatwoot-demo.test.ts` always runs the seed, the token setup and this walkthrough against a fake Chatwoot (`tests/chatwoot-fake.ts`) with a scripted model. With `MIVU_DOCKER_DEMOS=1` on Linux with Docker, it also runs `demo.ts` against the real Chatwoot and repeats the walkthrough there; the `chatwoot-demo` CI job does that.
+`tests/chatwoot-demo.test.ts` always runs the seed, the token setup and this walkthrough against a fake Chatwoot (`tests/chatwoot-fake.ts`) with a scripted model, which also plays the drafter and the judge in section 7. With `MIVU_DOCKER_DEMOS=1` on Linux with Docker, it also runs `demo.ts` against the real Chatwoot and repeats the walkthrough there; the `chatwoot-demo` CI job does that.

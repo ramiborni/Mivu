@@ -8,6 +8,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 __all__ = ["MivuClient", "MivuClientError"]
 
+_UNSET = object()
+
 
 class MivuClientError(Exception):
     def __init__(self, status: int, code: str, message: str):
@@ -72,14 +74,89 @@ class MivuClient:
     def approve_action(self, workspace: str, action_id: str, note: str | None = None) -> dict:
         return self._request(self._action_path(workspace, action_id) + "/approve", {} if note is None else {"note": note})
 
-    def reject_action(self, workspace: str, action_id: str, note: str | None = None) -> dict:
-        return self._request(self._action_path(workspace, action_id) + "/reject", {} if note is None else {"note": note})
+    def reject_action(self, workspace: str, action_id: str, note: str | None = None, *,
+                      suggested_body=_UNSET, draft: bool | None = None) -> dict:
+        """A note or suggested_body records a correction; draft=True also drafts a skill from it at once."""
+        request = {} if note is None else {"note": note}
+        if suggested_body is not _UNSET:
+            request["suggestedBody"] = suggested_body
+        if draft is not None:
+            request["draft"] = draft
+        return self._request(self._action_path(workspace, action_id) + "/reject", request)
 
     def reconcile_action(self, workspace: str, action_id: str, outcome: str, check: str | None = None) -> dict:
         request = {"outcome": outcome}
         if check is not None:
             request["check"] = check
         return self._request(self._action_path(workspace, action_id) + "/reconcile", request)
+
+    def propose_automation(self, workspace: str, value: str, writes: list | None = None):
+        request = {"action": "propose", "input": value}
+        if writes is not None:
+            request["writes"] = writes
+        return self._request(self._workspace_path(workspace, "automation"), request)
+
+    def allow_automation(self, workspace: str, automation_id: str, writes: list):
+        return self._request(self._workspace_path(workspace, "automation"),
+                             {"action": "allow", "input": automation_id, "writes": writes})
+
+    def route_automation(self, workspace: str, automation_id: str, destination: str | None):
+        """Proposes where notifications go; None means the local fixture. Applies when a reviewer activates."""
+        return self._request(self._workspace_path(workspace, "automation"),
+                             {"action": "route", "input": automation_id, "destination": destination})
+
+    def correct_run(self, workspace: str, run_id: str, correction: str, draft: bool | None = None) -> dict:
+        request = {"correction": correction}
+        if draft is not None:
+            request["draft"] = draft
+        return self._request(self._workspace_path(workspace, "runs") + "/" + quote(run_id, safe="") + "/correct", request)
+
+    def corrections(self, workspace: str) -> list:
+        return self._request(self._workspace_path(workspace, "corrections"))
+
+    def correction(self, workspace: str, correction_id: str) -> dict:
+        return self._request(self._correction_path(workspace, correction_id))
+
+    def suggest_correction(self, workspace: str, correction_id: str) -> dict:
+        return self._request(self._correction_path(workspace, correction_id) + "/suggest", {})
+
+    def draft_correction(self, workspace: str, correction_id: str, accept: list | None = None) -> dict:
+        return self._request(self._correction_path(workspace, correction_id) + "/draft", {} if accept is None else {"accept": accept})
+
+    def correction_drafts(self, workspace: str, correction_id: str) -> list:
+        return self._request(self._correction_path(workspace, correction_id) + "/drafts")
+
+    def skill_health(self, workspace: str) -> list:
+        return self._request(self._workspace_path(workspace, "skills") + "/health")
+
+    def resolve_highlight(self, workspace: str, proposal_id: str, highlight_id: str, decision: str) -> dict:
+        path = self._workspace_path(workspace, "skills") + "/" + quote(proposal_id, safe="") + "/highlights/" + quote(highlight_id, safe="")
+        return self._request(path, {"decision": decision})
+
+    def destinations(self, workspace: str) -> list:
+        return self._request(self._workspace_path(workspace, "destinations"))
+
+    def add_destination(self, workspace: str, name: str, url: str, events: list | None = None,
+                        allow_private: bool | None = None) -> dict:
+        """The reply carries the signing secret; it is shown only here and on rotate."""
+        request = {"name": name, "url": url}
+        if events is not None:
+            request["events"] = events
+        if allow_private is not None:
+            request["allowPrivate"] = allow_private
+        return self._request(self._workspace_path(workspace, "destinations"), request)
+
+    def remove_destination(self, workspace: str, name: str) -> dict:
+        return self._request(self._destination_path(workspace, name), method="DELETE")
+
+    def rotate_destination(self, workspace: str, name: str) -> dict:
+        return self._request(self._destination_path(workspace, name) + "/rotate", {})
+
+    def _correction_path(self, workspace: str, correction_id: str) -> str:
+        return self._workspace_path(workspace, "corrections") + "/" + quote(correction_id, safe="")
+
+    def _destination_path(self, workspace: str, name: str) -> str:
+        return self._workspace_path(workspace, "destinations") + "/" + quote(name, safe="")
 
     def _action_path(self, workspace: str, action_id: str) -> str:
         return self._workspace_path(workspace, "actions") + "/" + quote(action_id, safe="")
@@ -90,7 +167,7 @@ class MivuClient:
             raise ValueError("Invalid Mivu workspace ID.")
         return f"/v1/workspaces/{workspace}/{resource}"
 
-    def _request(self, path: str, request: dict | None = None, *, authenticated: bool = True):
+    def _request(self, path: str, request: dict | None = None, *, authenticated: bool = True, method: str | None = None):
         headers = {"Accept": "application/json"}
         if authenticated:
             headers["Authorization"] = f"Bearer {self._token}"
@@ -99,7 +176,7 @@ class MivuClient:
             body = json.dumps(request).encode("utf-8")
             headers["Content-Type"] = "application/json"
 
-        message = Request(self._origin + path, data=body, headers=headers)
+        message = Request(self._origin + path, data=body, headers=headers, method=method)
         try:
             response = self._opener.open(message, timeout=90)
         except HTTPError as error:

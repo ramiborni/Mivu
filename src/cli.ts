@@ -23,7 +23,7 @@ const runUsage = "Usage: mivu run --root <project> <question>"
 const correctionUsage = "Usage: mivu correction <list|show|suggest|draft|drafts> [<id>] [--accept v1,v2] [--held-out <cases.json>] --root <project> --workspace <workspace>";
 const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
-  + " [--suggested-body <json>] [--draft] (reject only; --draft needs --note)"
+  + " [--suggested-body <json>] [--draft] [--judge] (reject only; --draft and --judge need --note; --judge judges the write's content by the note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
 const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
 const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|run|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]"
@@ -235,7 +235,7 @@ async function main(argv: string[]) {
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
       root: { type: "string" }, workspace: { type: "string" }, note: { type: "string" },
       done: { type: "boolean" }, "not-done": { type: "boolean" }, check: { type: "string" },
-      "suggested-body": { type: "string" }, draft: { type: "boolean" },
+      "suggested-body": { type: "string" }, draft: { type: "boolean" }, judge: { type: "boolean" },
     } });
     const { root, workspace, note, check } = values;
     let suggestedBody: unknown;
@@ -249,7 +249,8 @@ async function main(argv: string[]) {
       || (reconcile ? values.done === values["not-done"] : values.done || values["not-done"] || check !== undefined)
       || positionals.length !== (action === "list" ? 0 : 1)
       || (note !== undefined && (!["approve", "reject"].includes(action) || note.length > 4_000))
-      || ((suggestedBody !== undefined || values.draft !== undefined) && action !== "reject")
+      || ((suggestedBody !== undefined || values.draft !== undefined || values.judge !== undefined) && action !== "reject")
+      || (values.judge && (!note?.trim() || suggestedBody !== undefined))
       || (values.draft && !note?.trim())) {
       throw new ToolError("invalid_command", actionUsage);
     }
@@ -258,7 +259,7 @@ async function main(argv: string[]) {
       : action === "show" ? showPendingAction(root, workspace, positionals[0])
       : reconcile ? await reconcilePendingAction(root, workspace, actor, positionals[0], values.done ? "done" : "not_done", { check })
       : await decidePendingAction(root, workspace, actor, positionals[0], action === "approve" ? "approved" : "rejected",
-        { note, ...(suggestedBody !== undefined ? { suggestedBody } : {}), ...(values.draft ? { draft: true } : {}) });
+        { note, ...(suggestedBody !== undefined ? { suggestedBody } : {}), ...(values.draft ? { draft: true } : {}), ...(values.judge ? { judge: true } : {}) });
     if (action === "list" || action === "show") {
       for (const item of Array.isArray(result) ? result : [result]) {
         const duplicate = describeDuplicates(item);
