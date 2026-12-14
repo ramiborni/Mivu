@@ -78,7 +78,8 @@ test("an allowed write becomes a pending action requested by the owner and linke
   await withProject(proposeIssue, async (dir, hostRequests) => {
     const active = await activeSchedule(dir, ["issueCreate"]);
     const job: any = await act(reviewer, "tick");
-    expect(job).toMatchObject({ state: "actions_proposed", automationId: active.id, refusals: [] });
+    // The job still carries its answer as a notification for a reviewer to approve (#55).
+    expect(job).toMatchObject({ state: "waiting_approval", notification: "Done.", automationId: active.id, refusals: [] });
     expect(job.actionIds).toHaveLength(1);
     const [action] = listPendingActions(dir, "team-a");
     expect(action).toMatchObject({ id: job.actionIds[0], requestedBy: "dev-a", runId: job.runId, state: "pending",
@@ -147,7 +148,7 @@ test("the runtime API sets the allowlist, refuses unknown writes, and shows the 
       expect(await post(tokens.owner, { action: "resume", input: draft.body.id })).toMatchObject({ status: 409, body: { error: "automation_not_paused" } });
       expect((await post(tokens.owner, { action: "list" })).body[0]).toMatchObject({ status: "active", pausedReason: null });
       const job = (await post(tokens.reviewer, { action: "tick" })).body;
-      expect(job).toMatchObject({ state: "actions_proposed", automationId: draft.body.id });
+      expect(job).toMatchObject({ state: "waiting_approval", automationId: draft.body.id });
       expect(listPendingActions(dir, "team-a")[0]).toMatchObject({ id: job.actionIds[0], origin: { automationId: draft.body.id, jobId: job.id } });
     } finally { await server.stop(true); }
   });
@@ -173,7 +174,7 @@ test("a run proposing more than 5 actions creates 5 and records the rest as over
   await withProject(once(["a", "b", "c", "d", "e", "f", "g"].map(issue)), async (dir) => {
     await activeSchedule(dir, ["issueCreate"]);
     const job: any = await act(reviewer, "tick");
-    expect(job).toMatchObject({ state: "actions_proposed" });
+    expect(job).toMatchObject({ state: "waiting_approval" });
     expect(job.actionIds).toHaveLength(5);
     expect(job.refusals).toEqual([{ operation: "issueCreate", reason: "over_cap" }, { operation: "issueCreate", reason: "over_cap" }]);
     expect(listPendingActions(dir, "team-a")).toHaveLength(5);
@@ -201,5 +202,20 @@ test("at 20 waiting actions the schedule pauses with a reason and is not run; th
     expect(await act(reviewer, "tick")).toMatchObject({ refusals: [{ operation: "*", reason: "schedule_paused" }] });
     await expect(act(owner, "resume", active.id)).resolves.toMatchObject({ status: "active" });
     expect((await act(reviewer, "resume", active.id).catch((error) => error)).code).toBe("automation_not_paused");
+  });
+}, 30_000);
+
+test("run now: the owner runs one job right away under the schedule's rules, leaving its next due time alone (#55)", async () => {
+  await withProject(proposeIssue, async (dir) => {
+    const active = await activeSchedule(dir, ["issueCreate"]);
+    expect(await act(reviewer, "tick")).toMatchObject({ state: "waiting_approval" });
+    const before: any = (await act(owner, "list") as any[]).find((item) => item.id === active.id);
+    const job: any = await act(owner, "run", active.id);
+    expect(job).toMatchObject({ automationId: active.id, actionIds: [], refusals: [{ operation: "issueCreate", reason: "skipped_duplicate" }] });
+    const after: any = (await act(owner, "list") as any[]).find((item) => item.id === active.id);
+    expect(after.nextDueAt).toBe(before.nextDueAt);
+    await act(owner, "allow", active.id, ["issueCreate"]);
+    await expect(act(owner, "run", active.id)).rejects.toMatchObject({ code: "automation_not_active" });
+    await expect(act({ ...owner, id: "someone-else" }, "run", active.id)).rejects.toMatchObject({ code: "skill_review_denied" });
   });
 }, 30_000);

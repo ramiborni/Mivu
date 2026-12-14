@@ -10,7 +10,7 @@ import { listPendingActions, proposeAction, retryWaitingNotices, writeToolDefini
 import type { JobRefusal } from "./operations";
 import { clock } from "./clock";
 
-export type AutomationAction = "propose" | "allow" | "activate" | "list" | "jobs" | "tick" | "resume" | "approve" | "reject" | "deliver" | "reconcile" | "route";
+export type AutomationAction = "propose" | "allow" | "activate" | "list" | "jobs" | "tick" | "resume" | "approve" | "reject" | "deliver" | "reconcile" | "route" | "run";
 export type AutomationOptions = { writes?: string[]; routeTo?: string | null };
 
 /** Checks a proposed allowlist against the approved write operations, returning it sorted without repeats. */
@@ -92,10 +92,10 @@ function withNextRun<T extends { status: string; nextDueAt: number | null }>(sch
  * immediate transaction, so two workers or runtimes never run the same job. Returns idle when nothing is due.
  * Used by `mivu automation tick` and by the runtime scheduler.
  */
-export async function runDueJob(root: string, workspace: string) {
+export async function runDueJob(root: string, workspace: string, automationId?: string) {
   const store = openOperations(root, workspace);
   try {
-    const job = store.claim();
+    const job = automationId ? store.claimNow(automationId) : store.claim();
     if (!job) return { status: "idle" as const };
     const schedule = store.automation(job.automationId);
     let owner: SkillActor;
@@ -159,6 +159,12 @@ export async function automationAction(root: string, workspace: string, actor: S
       if (!input) throw new ToolError("invalid_command", "Supply an automation ID.");
       if (store.automation(input).owner !== actor.id) requireReviewer(actor);
       return store.resume(input);
+    }
+    if (action === "run") {
+      // Runs one job now under the schedule's rules; the scheduler's next due time is unchanged.
+      if (!input) throw new ToolError("invalid_command", "Supply an automation ID.");
+      if (store.automation(input).owner !== actor.id) requireReviewer(actor);
+      return runDueJob(root, workspace, input);
     }
     requireReviewer(actor);
     if (action === "tick") {

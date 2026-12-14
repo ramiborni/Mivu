@@ -40,6 +40,19 @@ export function activeSkills(root: string, workspace: string) {
   finally { store.close(); }
 }
 
+/**
+ * Every active skill is in the prompt, so "used" is decided by a fixed rule rather than by the model (#55): a skill is
+ * used when one of its terms starts a word in the question or the answer. Its terms are the words of its name (split on
+ * "-" and "_") and its **bold** phrases, 4 letters or more, case-insensitive. A correction revises the first skill used.
+ */
+export function usedSkills<T extends { skill: string; draft: string }>(skills: T[], question: string, answer: string) {
+  const text = (question + "\n" + answer).toLowerCase();
+  const escape = (term: string) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return skills.filter(({ skill, draft }) => [...skill.split(/[-_]/), ...[...draft.matchAll(/\*\*([^*\n]+)\*\*/g)].map((match) => match[1])]
+    .map((term) => term.trim().toLowerCase()).filter((term) => term.length >= 4)
+    .some((term) => new RegExp("(?<![\\p{L}\\p{N}])" + escape(term), "u").test(text)));
+}
+
 export async function runWorkspaceAgent(
   root: string, workspace: string, actor: SkillActor, question: string, options: WorkspaceRunOptions = {},
 ) {
@@ -48,7 +61,6 @@ export async function runWorkspaceAgent(
   const deployed = activeSkills(root, workspace);
   const { review } = options;
   const applied = review?.skillEnabled === false ? [] : deployed;
-  const skills: SkillReference[] = applied.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
   let outcome: LoopOutcome;
   try {
     if (review && !isDeepStrictEqual(review.expectedSkills,
@@ -82,6 +94,8 @@ export async function runWorkspaceAgent(
     if (!(error instanceof ToolError)) throw error;
     outcome = { status: "failed", error: error.code, ...(error.status ? { httpStatus: error.status } : {}), steps: [] };
   }
+  const skills: SkillReference[] = usedSkills(applied, question, outcome.status === "completed" ? outcome.answer : "")
+    .map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
   const trace = { id, workspace, actor: actor.id, mode: "native" as const, startedAt, finishedAt: new Date().toISOString(),
     question, skills, ...outcome };
   const operations = openOperations(root, workspace);

@@ -116,6 +116,18 @@ export function openOperations(root: string, workspace: string) {
     return job(id);
   });
 
+  /** Starts one job for an active schedule now, under the same lease as a scheduled job. The next due time is unchanged. */
+  const claimNow = db.transaction((automationId: string) => {
+    if (automation(automationId).status !== "active") {
+      throw new ToolError("automation_not_active", "Only an active schedule can run; this one is a draft or paused.");
+    }
+    const now = clock.now();
+    const id = randomUUID();
+    db.run("INSERT INTO automation_jobs (id, workspace, automationId, dueAt, state, leaseId, leaseUntil) " +
+      "VALUES (?, ?, ?, ?, 'running', ?, ?)", [id, workspace, automationId, now, randomUUID(), now + 120_000]);
+    return job(id);
+  });
+
   const decide = db.transaction((id: string, actor: string, state: "approved" | "rejected") => {
     const current = job(id);
     if (current.state === state || (state === "approved" && ["uncertain", "delivered"].includes(current.state))) return current;
@@ -177,9 +189,11 @@ export function openOperations(root: string, workspace: string) {
     automation,
     job,
     claim: claim.immediate,
+    claimNow: claimNow.immediate,
     finish(current: Job, runId: string | null, notification: string | null,
       writes: { actionIds: string[]; refusals: JobRefusal[] } = { actionIds: [], refusals: [] }) {
-      const state = writes.actionIds.length ? "actions_proposed" : notification === null ? "failed" : "waiting_approval";
+      // A job that proposed actions still waits for its answer to be approved as a notification (#55).
+      const state = notification !== null ? "waiting_approval" : writes.actionIds.length ? "actions_proposed" : "failed";
       const change = db.run("UPDATE automation_jobs SET state = ?, runId = ?, notification = ?, actionIds = ?, refusals = ? " +
         "WHERE workspace = ? AND id = ? AND state = 'running' AND leaseId = ?",
       [state, runId, notification, JSON.stringify(writes.actionIds), JSON.stringify(writes.refusals), workspace, current.id, current.leaseId]);

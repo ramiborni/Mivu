@@ -167,8 +167,25 @@ test("skill health counts runs that used each active skill and corrections again
     correctRun(root, "team-a", contributor, used.id, "It is stale.");
     expect(skillHealth(root, "team-a")).toEqual([
       { skill: "issue-status", proposalId: expect.any(String), revision: 1, runs: 2, corrections: 1 },
-      { skill: "tone", proposalId: expect.any(String), revision: 1, runs: 2, corrections: 1 },
+      { skill: "tone", proposalId: expect.any(String), revision: 1, runs: 0, corrections: 0 },
     ]);
+  });
+}, 30_000);
+
+test("a run records only the skills it used: a name word or bold term found in the question or answer (#55)", async () => {
+  await withProject(answer, async ({ root }) => {
+    promoteSkill(root, "repo-status", "Call archived repositories **retired**.");
+    promoteSkill(root, "stale-work", "Two weeks idle is stale.");
+    const run = await runWorkspaceAgent(root, "team-a", contributor, "Which issues are stale?");
+    expect(run.skills).toEqual([{ skill: "stale-work", proposalId: expect.any(String), revision: 1 }]);
+    expect(correctRun(root, "team-a", contributor, run.id, "Thirty days.")).toMatchObject({ skill: { skill: "stale-work" } });
+    // Prefixes count ("repo" matches "repositories"), and so do bold terms, in the question or the answer.
+    expect((await runWorkspaceAgent(root, "team-a", contributor, "Which acme repositories exist?")).skills)
+      .toMatchObject([{ skill: "repo-status" }]);
+    expect((await runWorkspaceAgent(root, "team-a", contributor, "Is it retired?")).skills).toMatchObject([{ skill: "repo-status" }]);
+    const unrelated = await runWorkspaceAgent(root, "team-a", contributor, "Who owns issue 7?");
+    expect(unrelated.skills).toEqual([]);
+    expect(correctRun(root, "team-a", contributor, unrelated.id, "Ask the owner.")).toMatchObject({ skill: null, skills: [] });
   });
 }, 30_000);
 

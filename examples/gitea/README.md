@@ -278,7 +278,7 @@ bun run --silent mivu run correct <runId> --root .demo/gitea/project --workspace
   --correction "Stale means 30 days with no activity, not 14. Only #1 and #2 are stale; #3 was active 20 days ago."
 ```
 
-Mivu records the correction and drafts at once. The corrected question becomes a fix case, judged against your correction. The run used `repo-status`, so the draft revises that skill (it may grow at most 20%). Mivu replays each draft on the fix case, feeds the failing traces back to the model, and revises, for up to 3 rounds. It also replays the workspace's held-out cases (`.mivu/held-out/acme.json`, copied from [held-out.json](held-out.json)), which the drafting model never sees. The output lists every round with its cost and before/after results. A passing draft becomes an ordinary proposal (`draft.proposalId`); otherwise the record says no draft passed. `mivu correction list` and `mivu correction drafts <correctionId>` show them again later.
+Mivu records the correction and drafts at once. The corrected question becomes a fix case, judged against your correction. A run records a skill as used when a word of the skill's name or one of its **bold** terms starts a word in the question or answer. This run used none (`repo-status` is about repositories), so the draft is a new skill, named `correction-<id>`; had it used one, the draft would revise that skill (growing at most 20%). Mivu replays each draft on the fix case, feeds the failing traces back to the model, and revises, for up to 3 rounds. It also replays the workspace's held-out cases (`.mivu/held-out/acme.json`, copied from [held-out.json](held-out.json)), which the drafting model never sees. The output lists every round with its cost and before/after results. A passing draft becomes an ordinary proposal (`draft.proposalId`); otherwise the record says no draft passed. `mivu correction list` and `mivu correction drafts <correctionId>` show them again later.
 
 As carol, review it:
 
@@ -302,7 +302,7 @@ bun run --silent mivu skill promote --root .demo/gitea/project --workspace acme 
 export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
 ```
 
-In PowerShell, set `$env:MIVU_SKILLS_TOKEN` as in step 5. Ask the question again: the trace lists `repo-status` revision 2 and the answer should name only #1 and #2. Questions about archived repositories still get *retired*.
+In PowerShell, set `$env:MIVU_SKILLS_TOKEN` as in step 5. Ask the question again: the trace lists the new skill at revision 1 and the answer should name only #1 and #2. Questions about archived repositories still get *retired*.
 
 ## 10. A daily automation that proposes labels, with signed webhooks
 
@@ -336,11 +336,11 @@ Run the due job now (the runtime server does this on its own clock; `tick` is fo
 MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL bun run --silent mivu automation tick --root .demo/gitea/project --workspace acme
 ```
 
-The job runs as alice, with her Gitea token. Each `issueAddLabel` it proposes becomes a pending action linked to the schedule and job (`"state":"actions_proposed"`, `actionIds`), and the receiver prints an `action.waiting` event for each: the action's ID, operation and risk, never its body. A write outside the allowlist would be refused and recorded on the job.
+The job runs as alice, with her Gitea token. Each `issueAddLabel` it proposes becomes a pending action linked to the schedule and job (`actionIds`), and the receiver prints an `action.waiting` event for each: the action's ID, operation and risk, never its body. A write outside the allowlist would be refused and recorded on the job. The job also keeps its answer as a notification (`"state":"waiting_approval"`), which carol approves later.
 
-A daily schedule next runs tomorrow. To see the next run now, re-arm it: `mivu automation allow <automationId> --writes issueAddLabel` (as alice) returns it to draft, and carol activates it again. Then tick again. With yesterday's actions still waiting, the run proposes the same labels and Mivu skips them: the job lists them under `refusals` with `skipped_duplicate`, and no new action or event appears.
+A daily schedule next runs tomorrow. To run it now, alice (the owner; a reviewer may too) runs `mivu automation run <automationId> --root .demo/gitea/project --workspace acme`. The job follows the schedule's rules and leaves its next due time alone. With the first job's actions still waiting, the run proposes the same labels and Mivu skips them: the job lists them under `refusals` with `skipped_duplicate`, and no new action or event appears.
 
-carol approves the waiting labels in Studio's **Pending actions** or with `mivu action approve <actionId>`, and Gitea shows the `stale` label on #1 and #2. The second job proposed no action, so it waits with its notification. carol approves it and the next tick delivers it:
+carol approves the waiting labels in Studio's **Pending actions** or with `mivu action approve <actionId>`, and Gitea shows the `stale` label on #1 and #2. carol then approves the first job's notification and the next tick delivers it:
 
 ```sh
 export MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL
@@ -350,7 +350,7 @@ bun run --silent mivu automation tick --root .demo/gitea/project --workspace acm
 export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
 ```
 
-The receiver prints a verified `notification.approved` event with the notification text and approver. Delivery repeats the job's read calls first, so a revoked Gitea permission still blocks it.
+The receiver prints a verified `notification.approved` event with the notification text, the approver and the job's own action IDs (`proposedActionIds`). Delivery repeats the job's read calls first, so a revoked Gitea permission still blocks it.
 
 ## Clean up
 

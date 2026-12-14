@@ -46,14 +46,13 @@ function activityAgent(turn: Turn): Reply {
 }
 
 /**
- * The drafter: round 1 keeps the two-week rule (and fails the fix case); given the failing case it writes the 30-day
- * rule, copying an issue title from the trace, which the reviewer then removes. Both revise the current skill text.
+ * The drafter writes a new stale-issues skill, since the corrected run used none: round 1 keeps the two-week rule (and
+ * fails the fix case); given the failing case it writes the 30-day rule, copying an issue title from the trace, which
+ * the reviewer then removes. The bold **stale** term is what later runs are matched on.
  */
 function drafter(turn: Turn): string {
-  const current = turn.question.match(/\(revise it\):\n([\s\S]*?)\n\nLimit:/)![1].split("\n\nStale issues:")[0];
-  return turn.question.includes("The previous draft failed")
-    ? current + "\n\nStale issues: 30 days with no activity, not 14. Example: Migrate the landing page"
-    : current + "\n\nStale issues: two weeks without activity.";
+  return "# Stale issues\n\nAn issue is **stale** after " + (turn.question.includes("The previous draft failed")
+    ? "30 days with no activity, not 14. Example: Migrate the landing page" : "two weeks without activity.");
 }
 
 function giteaAgent(turn: Turn): Reply {
@@ -200,15 +199,18 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
       .toMatchObject({ state: "rejected", decidedBy: "carol" });
     expect(await gitea("/repos/acme/legacy-portal")).toMatchObject({ full_name: "acme/legacy-portal", archived: true });
 
-    // 0.3 learning: alice corrects a run that used the two-week default; the improve loop drafts a revision of the skill
-    // the run used, fails round 1, passes round 2, and carol removes a copied issue title, replays, approves and promotes.
+    // 0.3 learning: alice corrects a run that used the two-week default. The run used no skill (repo-status is about
+    // repositories, not stale issues), so the improve loop drafts a new stale skill: it fails round 1, passes round 2, and
+    // carol removes a copied issue title, replays, approves and promotes.
     const webQuestion = "Which issues in acme/web are stale?";
     const wrong = await acme(["run", webQuestion]);
     expect(wrong.answer).toBe("Stale: #1 Migrate the landing page; #2 Compress the hero images; #3 Fix the broken footer links.");
     const corrected = await acme(["run", "correct", wrong.id, "--correction",
       "Stale means 30 days with no activity, not 14. Only #1 and #2 are stale; #3 was active 20 days ago."]);
-    expect(corrected).toMatchObject({ source: "run", author: "alice", skill: { skill: "repo-status", revision: 1 },
-      draft: { status: "proposed", skill: "repo-status", revises: { skill: "repo-status", revision: 1 } } });
+    expect(wrong.skills).toEqual([]);
+    expect(corrected).toMatchObject({ source: "run", author: "alice", skill: null,
+      draft: { status: "proposed", skill: expect.stringMatching(/^correction-/), revises: null } });
+    const staleSkill = corrected.draft.skill;
     expect(corrected.draft.rounds.map((round: any) => [round.passed, round.cases.fix.baselinePassed, round.cases.fix.candidatePassed]))
       .toEqual([[false, false, false], [true, false, true]]);
     expect(corrected.draft.rounds[1].cases.heldOut).toEqual([{ id: "archived-single", baselinePassed: true, candidatePassed: true, regressed: false }]);
@@ -224,9 +226,9 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
     expect(gate.cases.map((row: any) => [row.id, row.baselinePassed, row.candidatePassed]))
       .toEqual([["fix", false, true], ["archived-single", true, true]]);
     await carol(["skill", "approve", learnedId]);
-    expect(await carol(["skill", "promote", learnedId])).toMatchObject({ skill: "repo-status", revision: 2 });
+    expect(await carol(["skill", "promote", learnedId])).toMatchObject({ skill: staleSkill, revision: 1 });
     expect(await acme(["run", webQuestion])).toMatchObject({ answer: "Stale: #1 Migrate the landing page; #2 Compress the hero images.",
-      skills: [{ skill: "repo-status", revision: 2 }] });
+      skills: [{ skill: staleSkill, revision: 1 }] });
     expect((await acme(["run", question])).answer).toContain("retired");
 
     // 0.3 automation: a signed webhook receiver, a daily schedule allowed to add labels, routed to it and activated by carol.
@@ -272,7 +274,9 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
     await acme(["automation", "route", schedule.id, "--destination", "hooks"]);
     expect(await carol(["automation", "activate", schedule.id])).toMatchObject({ status: "active", destination: "hooks" });
     const first = await carol(["automation", "tick"]);
-    expect(first).toMatchObject({ state: "actions_proposed", refusals: [] });
+    // The job proposed the labels and still waits for its answer to be approved as a notification.
+    expect(first).toMatchObject({ state: "waiting_approval", notification: "Stale: #1 Migrate the landing page; #2 Compress the hero images.",
+      refusals: [] });
     expect(first.actionIds).toHaveLength(2);
     const proposed = await Promise.all(first.actionIds.map((id: string) => acme(["action", "show", id])));
     expect(proposed.map((action) => [action.operation, action.pathArgs.index, action.state, action.requestedBy, action.origin.automationId]).sort())
@@ -281,10 +285,8 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
     expect(events.slice(1).map((item) => [item.received, item.event, item.action.id, item.action.operation, item.action.body]).sort())
       .toEqual(first.actionIds.map((id: string) => ["verified", "action.waiting", id, "issueAddLabel", undefined]).sort());
 
-    // The next run (re-armed here, as the CLI cannot move a daily schedule's clock) skips both while they wait.
-    await acme(["automation", "allow", schedule.id, "--writes", "issueAddLabel"]);
-    await carol(["automation", "activate", schedule.id]);
-    const second = await carol(["automation", "tick"]);
+    // alice runs the schedule once more right away; that run skips both labels while they wait.
+    const second = await acme(["automation", "run", schedule.id]);
     expect(second).toMatchObject({ actionIds: [], refusals: [{ operation: "issueAddLabel", reason: "skipped_duplicate" },
       { operation: "issueAddLabel", reason: "skipped_duplicate" }] });
 
@@ -294,13 +296,13 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
       expect((await gitea(`/repos/acme/web/issues/${index}`)).labels.map((label: { name: string }) => label.name)).toEqual(["stale"]);
     }
     expect((await gitea("/repos/acme/web/issues/3")).labels).toEqual([]);
-    // A job that proposed actions has nothing else to approve; the second job, which proposed none, waits with its notification.
-    expect(second).toMatchObject({ state: "waiting_approval", notification: "Stale: #1 Migrate the landing page; #2 Compress the hero images." });
-    await carol(["automation", "approve", second.id]);
-    expect(await carol(["automation", "tick"])).toMatchObject({ id: second.id, state: "delivered" });
+    // carol approves the first job's notification; its delivery lists the job's own action IDs.
+    expect(second).toMatchObject({ state: "waiting_approval", automationId: schedule.id });
+    await carol(["automation", "approve", first.id]);
+    expect(await carol(["automation", "tick"])).toMatchObject({ id: first.id, state: "delivered" });
     await waitFor(4);
-    expect(events[3]).toMatchObject({ received: "verified", event: "notification.approved", job: { id: second.id },
-      approvedBy: "carol", notification: second.notification, proposedActionIds: [] });
+    expect(events[3]).toMatchObject({ received: "verified", event: "notification.approved", job: { id: first.id },
+      approvedBy: "carol", notification: first.notification, proposedActionIds: first.actionIds });
     expect(events.length).toBe(4);
     receiver.kill();
     await lines;
