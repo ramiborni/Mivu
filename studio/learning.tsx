@@ -85,6 +85,7 @@ export function RejectForm({ connection, action, onDone, onCancel, onOpenSkill }
   const [note, setNote] = useState("");
   const [body, setBody] = useState("");
   const [draft, setDraft] = useState(false);
+  const [judge, setJudge] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Drafted | null>(null);
@@ -100,7 +101,7 @@ export function RejectForm({ connection, action, onDone, onCancel, onOpenSkill }
     setError(null);
     try {
       const rejected = await studio.rejectAction(connection, action.id, { ...(note.trim() ? { note: note.trim() } : {}),
-        ...(suggestedBody !== undefined ? { suggestedBody } : {}), ...(draft ? { draft } : {}) });
+        ...(suggestedBody !== undefined ? { suggestedBody } : {}), ...(draft ? { draft } : {}), ...(judge && draft ? { judge } : {}) });
       if (rejected.draft !== undefined) setResult(rejected as Drafted);
       else await onDone();
     } catch (e) { setError(message(e, "The rejection failed.")); }
@@ -123,6 +124,11 @@ export function RejectForm({ connection, action, onDone, onCancel, onOpenSkill }
         <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} disabled={busy || !note.trim()} aria-describedby={id + "-draft"} />
         <span>Draft a skill from this</span>
       </label>
+      {draft && <label className="check">
+        <input type="checkbox" checked={judge} onChange={(e) => setJudge(e.target.checked)} disabled={busy || !!body.trim()} aria-describedby={id + "-judge"} />
+        <span>The write was right; judge its content by the reason</span>
+      </label>}
+      {draft && <p className="muted small-text" id={id + "-judge"}>{body.trim() ? "A suggested body is checked exactly, so it takes no judge." : "The reason becomes the fix case's rubric."}</p>}
       <p className="muted small-text" id={id + "-draft"}>{note.trim() ? "Uses the workspace model and counts toward its spending cap." : "Give a reason to draft a skill from it."}</p>
       {error && <p className="field-error" role="alert">{error}</p>}
       {busy && draft && <p className="thinking" role="status"><span className="pulse" aria-hidden="true" />Rejecting, then drafting a skill…</p>}
@@ -209,7 +215,7 @@ export function Highlights({ connection, skill, onChanged }: { connection: Conne
   return (
     <section className="block highlights" aria-label="Highlighted values">
       <h3>Values copied from the run <span className="count inline">{items.filter((i) => !i.decision).length} open</span></h3>
-      <p className="muted small-text">These appear verbatim in the draft and came from tool results. Keep or remove each before approval.</p>
+      <p className="muted small-text">These appear verbatim in the draft and came from tool results. Keep or remove each before approval. Remove asks the workspace model to rewrite the sentences that use the value; replay the edited draft before approval.</p>
       <ul className="jobs">
         {items.map((item) => (
           <li key={item.id} className="highlight">

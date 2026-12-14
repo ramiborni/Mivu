@@ -125,8 +125,14 @@ function fixturesOf(steps: Step[]) {
   return fixtures;
 }
 
-/** A run correction is judged against the correction text; a rejection expects no write, or the suggested body. */
+/**
+ * A run correction is judged against the correction text; a rejection expects no write, or the suggested body, or (with the
+ * judge flag) the same operation with its content judged against the reason. A write is never decided by the judge alone.
+ */
 function fixExpectation(correction: Correction): Expectation {
+  if (correction.source === "rejection" && correction.judge && correction.operation) {
+    return { write: { operation: correction.operation }, judge: (correction.correction ?? "").slice(0, 500) };
+  }
   if (correction.source === "rejection") {
     return correction.suggestedBody !== null && correction.suggestedBody !== undefined && correction.operation
       ? { write: { operation: correction.operation, body: correction.suggestedBody } } : { write: false };

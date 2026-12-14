@@ -224,7 +224,7 @@ export const studio = {
   resolveHighlight: (c: Connection, id: string, highlight: string, decision: "keep" | "remove") =>
     call<Learning>(c, { action: "skill-highlight", id, highlight, decision }),
   correctRun: (c: Connection, id: string, correction: string) => call<Correction>(c, { action: "run-correct", id, correction }),
-  rejectAction: (c: Connection, id: string, input: { note?: string; suggestedBody?: unknown; draft?: boolean }) =>
+  rejectAction: (c: Connection, id: string, input: { note?: string; suggestedBody?: unknown; draft?: boolean; judge?: boolean }) =>
     call<PendingAction & ({ correctionId?: string } & Partial<Drafted>)>(c, { action: "action-reject", id, ...input }),
   resumeSchedule: (c: Connection, id: string) => call<Schedule>(c, { action: "automation-resume", id }),
   addDestination: (c: Connection, input: { name: string; url: string; events: string[] }) =>

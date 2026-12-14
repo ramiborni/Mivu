@@ -252,6 +252,8 @@ test("rejecting with a reason, a suggested body and Draft a skill drafts at once
 
     const noReason = await propose();
     expect(await api("reviewer", { action: "action-reject", id: noReason, draft: true })).toMatchObject({ status: 400, data: { error: "invalid_correction" } });
+    expect(await api("reviewer", { action: "action-reject", id: noReason, note: "x", suggestedBody: { text: "y" }, draft: true, judge: true }))
+      .toMatchObject({ status: 400, data: { error: "invalid_correction", message: expect.stringContaining("judge flag") } });
     expect(await api("reviewer", { action: "action-reject", id: noReason, note: "x", suggestedBody: { nope: 1 } })).toMatchObject({ status: 400, data: { error: "invalid_correction" } });
 
     const drafted = await api("reviewer", { action: "action-reject", id: noReason, note: "Say why it is stale.", suggestedBody: { text: "Stale: no activity for 40 days." }, draft: true });

@@ -51,7 +51,7 @@ export async function skillCommand(argv: string[]) {
     // mivu skill highlight <proposal> --highlight <id> --decision keep|remove
     if (positionals.length !== 1 || !values.highlight || !values.decision) throw new ToolError("invalid_command", skillUsage);
     const store = openSkillStore(values.root, values.workspace);
-    try { return resolveHighlight(values.root, values.workspace, store, actor, positionals[0], values.highlight, values.decision); }
+    try { return await resolveHighlight(values.root, values.workspace, store, actor, positionals[0], values.highlight, values.decision); }
     finally { store.close(); }
   }
   if (values.highlight !== undefined || values.decision !== undefined) throw new ToolError("invalid_command", skillUsage);

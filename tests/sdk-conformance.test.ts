@@ -135,10 +135,11 @@ for (const sdk of sdks) {
     const steps = sdk.steps(dir);
     for (const step of steps.slice(0, -1)) await build(step.args, step.cwd);
     const last = steps.at(-1)!;
-    const seeded = await seedActions();
+    const seeded = { ...await seedActions(), MIVU_SDK_DESTINATION: "sdk-" + sdk.name };
     const report = await runJson(last.args, { ...env, ...seeded }, last.cwd);
     expect(report.health).toEqual({ status: "ok", version: 1 });
-    expect(report.capabilities).toMatchObject({ version: 1, automation: true, actions: true });
+    expect(report.capabilities).toMatchObject({ version: 1, automation: true, actions: true, corrections: true, skillDrafting: true,
+      skillHighlights: true, automationWrites: true, automationLimits: true, destinations: true });
     expect(report.capabilities.modes).toEqual(expect.arrayContaining(["workflow", "native"]));
     expect(report.rejected).toEqual({ origin: true, token: true, workspace: true });
     expect(report.denied).toEqual({ status: 403, code: "skill_access_denied" });
@@ -158,8 +159,35 @@ for (const sdk of sdks) {
     expect(report.actions.shown).toMatchObject({ id: approve, state: "pending", method: "POST", requestedBy: "operator-a" });
     expect(report.actions.approved).toMatchObject({ id: approve, state: "done", decidedBy: "operator-a", note: "Approved by the SDK.",
       receipt: { status: 201, response: { noteId: "note-1" } } });
-    expect(report.actions.rejected).toMatchObject({ id: reject, state: "rejected", decidedBy: "operator-a" });
+    expect(report.actions.rejected).toMatchObject({ id: reject, state: "rejected", decidedBy: "operator-a", note: "Mention the caller." });
     expect(report.actions.conflict).toEqual({ status: 409, code: "pending_action_not_pending" });
     expect(report.actions.reconciled).toMatchObject({ id: uncertain, state: "done", reconciliation: { outcome: "done", by: "reviewer-a" } });
+    const { learning, automation, destinations } = report;
+    expect(learning.corrected).toMatchObject({ runId: report.workflow.id, author: "operator-a", correction: "Mention the carrier." });
+    expect(learning.corrected).not.toHaveProperty("draft");
+    expect(learning.corrections).toEqual(expect.arrayContaining([learning.corrected.id]));
+    expect(learning.shown).toEqual(learning.corrected);
+    expect(learning.drafts).toEqual([]);
+    expect(learning.rejection).toMatchObject({ actionId: reject, correction: "Mention the caller.",
+      suggestedBody: { text: "Customer called about ord-100." }, draftRequested: false });
+    expect(learning.suggest).toEqual({ status: 409, code: "draft_not_requested" });
+    expect(learning.draft).toEqual({ status: 409, code: "draft_not_requested" });
+    expect(Array.isArray(learning.health)).toBe(true);
+    expect(learning.highlight).toEqual({ status: 404, code: "skill_proposal_not_found" });
+    const name = seeded.MIVU_SDK_DESTINATION;
+    expect(destinations.added).toMatchObject({ name, url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
+    expect(typeof destinations.added.secret).toBe("string");
+    expect(destinations.exists).toEqual({ status: 409, code: "destination_exists" });
+    expect(destinations.listed).toContain(name);
+    expect(destinations.rotated).toMatchObject({ name });
+    expect(destinations.rotated.secret).not.toBe(destinations.added.secret);
+    expect(destinations.removed).toEqual({ name, removed: true });
+    expect(automation.proposed).toMatchObject({ status: "draft", writes: ["noteCreate"] });
+    expect(automation.routed).toMatchObject({ automationId: automation.proposed.id, proposed: name });
+    expect(automation.allowed).toMatchObject({ id: automation.proposed.id, status: "draft", writes: ["noteCreate"] });
+    expect(automation.activated).toMatchObject({ id: automation.proposed.id, status: "active", destination: name });
+    expect(automation.notPaused).toEqual({ status: 409, code: "automation_not_paused" });
+    expect(automation.listed).toMatchObject({ id: automation.proposed.id, writes: ["noteCreate"], destination: name });
+    expect(automation.listed).toHaveProperty("nextRunAt");
   }, 600_000);
 }

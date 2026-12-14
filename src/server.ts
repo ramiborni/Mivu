@@ -233,7 +233,7 @@ export function startRuntimeServer(root: string, port = 0,
   return server;
 }
 
-export const conflicts = ["highlight_already_resolved", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
+export const conflicts = ["highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
 function failed(error: unknown) {
@@ -272,17 +272,18 @@ async function handleAction(root: string, request: Request, workspace: string, i
       }
       return json(await reconcilePendingAction(root, workspace, actor, id, outcome, check === undefined ? {} : { check }));
     }
-    const { note, suggestedBody, draft } = body;
-    const allowed = verb === "reject" ? ["note", "suggestedBody", "draft"] : ["note"];
+    const { note, suggestedBody, draft, judge } = body;
+    const allowed = verb === "reject" ? ["note", "suggestedBody", "draft", "judge"] : ["note"];
     if ((note !== undefined && (typeof note !== "string" || note.length > 4_000)) || (draft !== undefined && typeof draft !== "boolean")
+      || (judge !== undefined && typeof judge !== "boolean")
       || Object.keys(body).some((key) => !allowed.includes(key))) {
       throw new ToolError("invalid_request", verb === "reject"
-        ? "Supply an optional note of at most 4000 characters, an optional suggestedBody and an optional boolean draft."
+        ? "Supply an optional note of at most 4000 characters, an optional suggestedBody, an optional boolean draft and an optional boolean judge."
         : "Supply an optional note of at most 4000 characters.");
     }
     const decided = await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected", {
       ...(note === undefined ? {} : { note: note as string }), ...(suggestedBody === undefined ? {} : { suggestedBody }),
-      ...(draft === undefined ? {} : { draft: draft as boolean }) });
+      ...(draft === undefined ? {} : { draft: draft as boolean }), ...(judge === undefined ? {} : { judge: judge as boolean }) });
     // A rejection with the draft flag drafts at once; a drafting failure is reported next to the recorded rejection.
     const correction = draft === true ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
     return json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
@@ -303,7 +304,7 @@ async function handleHighlight(root: string, request: Request, workspace: string
       throw new ToolError("invalid_request", "Supply a decision: keep or remove.");
     }
     const store = openSkillStore(root, workspace);
-    try { return json(resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision)); }
+    try { return json(await resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision)); }
     finally { store.close(); }
   } catch (error) {
     return failed(error);

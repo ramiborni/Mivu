@@ -163,6 +163,20 @@ describe("rejecting a pending action", () => {
     expect(document.querySelector(".draft-outcome")!.textContent).toContain("No passing draft after 1 round");
   });
 
+  test("with Draft a skill and no suggested body, the reason can judge the write's content", async () => {
+    await start("reviewer", (body) => body.action === "action-reject" ? { data: { ...action, state: "rejected", correctionId: "c-4", draft: draftRecord } } : undefined);
+    await nav("Pending actions");
+    await click("Reject…");
+    const form = document.querySelector<HTMLFormElement>(".reject-form")!;
+    await type(form.querySelector("textarea")!, "Too informal.");
+    await act(async () => form.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    const judge = form.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[1];
+    expect(judge.disabled).toBe(false);
+    await act(async () => judge.click());
+    await submit(form);
+    expect(last("action-reject")).toEqual({ workspace: "acme", action: "action-reject", id: "a-1", note: "Too informal.", draft: true, judge: true });
+  });
+
   test("a plain rejection sends no draft flag, and bad JSON is caught before sending", async () => {
     await start("reviewer", (body) => body.action === "action-reject" ? { data: { ...action, state: "rejected" } } : undefined);
     await nav("Pending actions");

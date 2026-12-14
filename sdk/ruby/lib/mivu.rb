@@ -93,9 +93,99 @@ module Mivu
       decide(workspace, id, "approve", note)
     end
 
-    # Rejects a pending action.
-    def reject_action(workspace, id, note = nil)
-      decide(workspace, id, "reject", note)
+    # Rejects a pending action. A note or suggested_body records a correction; draft: true also drafts a skill from it.
+    def reject_action(workspace, id, note = nil, suggested_body: nil, draft: false)
+      body = note.nil? ? {} : { "note" => note }
+      body["suggestedBody"] = suggested_body unless suggested_body.nil?
+      body["draft"] = true if draft
+      request(Net::HTTP::Post, "#{action_path(workspace, id)}/reject", body, true)
+    end
+
+    # Proposes "<question> every <n> minutes" with the writes it may propose.
+    def propose_automation(workspace, input, writes = nil)
+      body = { "action" => "propose", "input" => input }
+      body["writes"] = writes unless writes.nil?
+      request(Net::HTTP::Post, workspace_path(workspace, "automation"), body, true)
+    end
+
+    # Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it.
+    def allow_automation(workspace, id, writes)
+      request(Net::HTTP::Post, workspace_path(workspace, "automation"), { "action" => "allow", "input" => id, "writes" => writes }, true)
+    end
+
+    # Proposes a schedule's destination; nil means the local fixture. It applies when a reviewer activates.
+    def route_automation(workspace, id, destination)
+      request(Net::HTTP::Post, workspace_path(workspace, "automation"),
+              { "action" => "route", "input" => id, "destination" => destination }, true)
+    end
+
+    # Records "correct this" on a run. Unless draft is false, the server also drafts a skill.
+    def correct_run(workspace, run_id, correction, draft = nil)
+      body = { "correction" => correction }
+      body["draft"] = draft unless draft.nil?
+      request(Net::HTTP::Post, "#{sub_path(workspace, "runs", run_id)}/correct", body, true)
+    end
+
+    # Lists the workspace's corrections.
+    def corrections(workspace)
+      request(Net::HTTP::Get, workspace_path(workspace, "corrections"), nil, true)
+    end
+
+    # Shows one correction.
+    def correction(workspace, id)
+      request(Net::HTTP::Get, sub_path(workspace, "corrections", id), nil, true)
+    end
+
+    # Suggests variations of a correction's case.
+    def suggest_correction(workspace, id)
+      request(Net::HTTP::Post, "#{sub_path(workspace, "corrections", id)}/suggest", {}, true)
+    end
+
+    # Drafts a skill from a correction, keeping the accepted variation IDs.
+    def draft_correction(workspace, id, accept = nil)
+      body = accept.nil? ? {} : { "accept" => accept }
+      request(Net::HTTP::Post, "#{sub_path(workspace, "corrections", id)}/draft", body, true)
+    end
+
+    # Lists the drafts made from a correction.
+    def correction_drafts(workspace, id)
+      request(Net::HTTP::Get, "#{sub_path(workspace, "corrections", id)}/drafts", nil, true)
+    end
+
+    # Reports each promoted skill's recent corrections and rejections.
+    def skill_health(workspace)
+      request(Net::HTTP::Get, "#{workspace_path(workspace, "skills")}/health", nil, true)
+    end
+
+    # Keeps or removes a highlighted value on a skill proposal. Reviewers only.
+    def resolve_highlight(workspace, proposal_id, highlight_id, decision)
+      raise ArgumentError, "Supply a highlight ID." unless highlight_id.is_a?(String)
+
+      path = "#{sub_path(workspace, "skills", proposal_id)}/highlights/#{encode(highlight_id)}"
+      request(Net::HTTP::Post, path, { "decision" => decision }, true)
+    end
+
+    # Lists the workspace's webhook destinations. Reviewers only.
+    def destinations(workspace)
+      request(Net::HTTP::Get, workspace_path(workspace, "destinations"), nil, true)
+    end
+
+    # Adds a webhook destination; the reply carries its signing secret.
+    def add_destination(workspace, name, url, events: nil, allow_private: false)
+      body = { "name" => name, "url" => url }
+      body["events"] = events unless events.nil?
+      body["allowPrivate"] = true if allow_private
+      request(Net::HTTP::Post, workspace_path(workspace, "destinations"), body, true)
+    end
+
+    # Removes a webhook destination.
+    def remove_destination(workspace, name)
+      request(Net::HTTP::Delete, sub_path(workspace, "destinations", name), nil, true)
+    end
+
+    # Replaces a destination's signing secret; the old one keeps signing for 24 hours.
+    def rotate_destination(workspace, name)
+      request(Net::HTTP::Post, "#{sub_path(workspace, "destinations", name)}/rotate", {}, true)
     end
 
     # Rules an uncertain action "done" or "not_done", optionally after calling a read operation.
@@ -110,6 +200,12 @@ module Mivu
     def decide(workspace, id, verb, note)
       body = note.nil? ? {} : { "note" => note }
       request(Net::HTTP::Post, "#{action_path(workspace, id)}/#{verb}", body, true)
+    end
+
+    def sub_path(workspace, resource, id)
+      raise ArgumentError, "Supply an ID." unless id.is_a?(String)
+
+      "#{workspace_path(workspace, resource)}/#{encode(id)}"
     end
 
     def action_path(workspace, id)

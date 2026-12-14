@@ -86,8 +86,9 @@ export function startStudio(root: string, port: number) {
           if (data.action === "action-approve") return Response.json(withBlocks(await decidePendingAction(root, workspace, actor, id, "approved", { note })));
           // A rejection may carry a suggested body and "Draft a skill from this" (off by default), as in `mivu action reject`.
           const draft = data.draft === true;
+          const judge = data.judge === true;
           const decided = withBlocks(await decidePendingAction(root, workspace, actor, id, "rejected", {
-            note, ...(data.suggestedBody === undefined ? {} : { suggestedBody: data.suggestedBody }), ...(draft ? { draft } : {}) }));
+            note, ...(data.suggestedBody === undefined ? {} : { suggestedBody: data.suggestedBody }), ...(draft ? { draft } : {}), ...(judge ? { judge } : {}) }));
           const correction = draft ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
           return Response.json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
         }
@@ -128,7 +129,7 @@ export function startStudio(root: string, port: number) {
                 promote } });
           }
           if (id && data.action === "skill-highlight" && typeof data.highlight === "string") {
-            return Response.json(resolveHighlight(root, workspace, skills, actor, id, data.highlight, typeof data.decision === "string" ? data.decision : ""));
+            return Response.json(await resolveHighlight(root, workspace, skills, actor, id, data.highlight, typeof data.decision === "string" ? data.decision : ""));
           }
           if (id && (data.action === "skill-approve" || data.action === "skill-reject")) {
             requireReviewer(actor);
