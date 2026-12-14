@@ -8,9 +8,9 @@ import type { Expectation } from "./expectations";
 import { isRecord, ToolError } from "./http-tool";
 import { openModel, type Model, type ModelUsage } from "./model";
 import type { SkillActor } from "./skill-policy";
-import { replayCaseSet } from "./skill-replay";
+import { mergeFixtures, replayCaseSet, type CaseError, type FetchedReads, type Fixture } from "./skill-replay";
 import { openSkillStore } from "./skill-store";
-import { heldOutCases, recordLearning } from "./skill-learning";
+import { heldOutCases, recordLearning, saveHeldOutReads } from "./skill-learning";
 
 /**
  * Skill drafting from a correction: one round. The correction becomes a fix case (the corrected run's question, its
@@ -19,6 +19,17 @@ import { heldOutCases, recordLearning } from "./skill-learning";
  * size limits and replayed; a passing draft becomes an ordinary skill proposal, anything else a no-pass record.
  *
  * Held-out cases are replayed for the report only. They never reach the drafting prompt.
+ *
+ * Read-through replay (#65): the fix case carries the run's requester, so a draft that makes the agent read something the
+ * run did not is answered by the host, as that requester, and the read is saved into the case. Where saved reads live:
+ * - fix case and variations (they share the fix case's reads): the `correction_reads` table, keyed by correction, added to
+ *   the fix case whenever the correction is drafted again, and kept in the learning record of a proposal drafted from it;
+ * - a retained `fix-<id>` held-out case: its row in `held_out_cases`;
+ * - an operator's held-out case: its entry in the held-out file (`.mivu/held-out/<ws>.json` or `--held-out`);
+ * - a `mivu skill replay --cases` file: that file.
+ * Rounds run one after another and each starts from the reads earlier rounds saved; concurrent drafts merge, never overwrite.
+ * A case whose read is refused, or whose host cannot be reached, errors with that reason: it is not a failed draft, and
+ * drafting stops there and reports it.
  */
 
 export const maxSkillCharacters = 16_000;
@@ -35,8 +46,10 @@ export type CaseResult = {
   judged?: unknown; answer: string | null; steps: Step[];
   /** The judge gave no verdict twice: the case does not pass, and is labelled inconclusive rather than failed. */
   inconclusive?: true;
+  /** The case could not be replayed (a refused read, an unreachable host): neither passed nor failed. */
+  error?: CaseError;
 };
-export type HeldOutResult = { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean };
+export type HeldOutResult = { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean; error?: CaseError };
 export type Cost = { inputTokens: number; outputTokens: number; usd: number | null };
 export type Round = {
   draft: string; passed: boolean; violations: string[];
@@ -62,8 +75,10 @@ export type DraftOptions = {
 export type DraftContext = {
   root: string; workspace: string; correction: Correction; skill: string; base: { ref: CorrectedSkill; draft: string } | null;
   trace: { question: string; steps: Step[]; answer: string | null; today?: string };
-  fixCase: { id: "fix"; question: string; today?: string; fixtures: unknown[]; expect: Expectation };
-  variations: Variation[]; heldOut: unknown | null;
+  fixCase: { id: "fix"; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: Expectation };
+  variations: Variation[]; heldOut: { schemaVersion: 2; cases: unknown[] } | null;
+  /** The held-out file the operator named, if any: saved reads of its cases go back into it. */
+  heldOutFile?: string;
 };
 
 function open(root: string) {
@@ -71,6 +86,7 @@ function open(root: string) {
   db.run("PRAGMA busy_timeout = 5000");
   db.run("CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, trace TEXT NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS correction_variations (correctionId TEXT NOT NULL, workspace TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (workspace, correctionId))");
+  db.run("CREATE TABLE IF NOT EXISTS correction_reads (correctionId TEXT NOT NULL, workspace TEXT NOT NULL, fixtures TEXT NOT NULL, PRIMARY KEY (workspace, correctionId))");
   db.run("CREATE TABLE IF NOT EXISTS skill_drafts (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, correctionId TEXT NOT NULL, proposalId TEXT, record TEXT NOT NULL)");
   return db;
 }
@@ -78,6 +94,21 @@ function open(root: string) {
 function withDb<T>(root: string, fn: (db: Database) => T): T {
   const db = open(root);
   try { return fn(db); } finally { db.close(); }
+}
+
+function savedReads(db: Database, workspace: string, correctionId: string): unknown[] {
+  const row = db.query<{ fixtures: string }, [string, string]>(
+    "SELECT fixtures FROM correction_reads WHERE workspace = ? AND correctionId = ?").get(workspace, correctionId);
+  return row ? JSON.parse(row.fixtures) : [];
+}
+
+/** Saves reads performed for the fix case or a variation, merged with what another draft of this correction saved. */
+function saveCorrectionReads(root: string, workspace: string, correctionId: string, reads: Fixture[]) {
+  if (!reads.length) return;
+  withDb(root, (db) => db.transaction(() => {
+    db.run("INSERT OR REPLACE INTO correction_reads (correctionId, workspace, fixtures) VALUES (?, ?, ?)",
+      [correctionId, workspace, JSON.stringify(mergeFixtures(savedReads(db, workspace, correctionId), reads))]);
+  })());
 }
 
 /** Opens the workspace model with a spending tally; the cap (MIVU_MODEL_MAX_USD) covers every call made through it. */
@@ -143,10 +174,10 @@ function fixExpectation(correction: Correction): Expectation {
 }
 
 async function loadContext(root: string, workspace: string, correction: Correction, heldOutFile?: string): Promise<DraftContext> {
-  const run = withDb(root, (db) => db.query<{ trace: string }, [string, string]>(
-    "SELECT trace FROM agent_runs WHERE workspace = ? AND id = ?").get(workspace, correction.runId));
+  const { run, reads } = withDb(root, (db) => ({ run: db.query<{ trace: string }, [string, string]>(
+    "SELECT trace FROM agent_runs WHERE workspace = ? AND id = ?").get(workspace, correction.runId), reads: savedReads(db, workspace, correction.id) }));
   if (!run) throw new ToolError("run_not_found", "The corrected run is no longer visible in the workspace.");
-  const trace = JSON.parse(run.trace) as Partial<LoopOutcome> & { startedAt?: string };
+  const trace = JSON.parse(run.trace) as Partial<LoopOutcome> & { startedAt?: string; actor?: string };
   const steps = Array.isArray(trace.steps) ? trace.steps as Step[] : [];
   const today = typeof trace.startedAt === "string" ? trace.startedAt.slice(0, 10) : undefined;
   // The revision target is fixed by the run: the first active skill it used, else a new skill named after the correction.
@@ -158,10 +189,11 @@ async function loadContext(root: string, workspace: string, correction: Correcti
   }
   const question = correction.question!;
   return heldOutCases(root, workspace, heldOutFile).then((heldOut) => ({
-    root, workspace, correction, base, heldOut,
+    root, workspace, correction, base, heldOut, ...(heldOutFile ? { heldOutFile } : {}),
     skill: correction.skill?.skill ?? "correction-" + correction.id.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12),
     trace: { question, steps, answer: trace.status === "completed" && typeof trace.answer === "string" ? trace.answer : null, today },
-    fixCase: { id: "fix", question, ...(today ? { today } : {}), fixtures: fixturesOf(steps), expect: fixExpectation(correction) },
+    fixCase: { id: "fix", question, ...(today ? { today } : {}), ...(typeof trace.actor === "string" ? { requester: trace.actor } : {}),
+      fixtures: mergeFixtures(fixturesOf(steps), reads as Fixture[]), expect: fixExpectation(correction) },
     variations: [],
   }));
 }
@@ -223,6 +255,9 @@ function sizeOf(context: DraftContext, draft: string): { size: Round["size"]; vi
 }
 
 function result(row: any): CaseResult {
+  if (row.caseError) {
+    return { id: row.id, question: row.question, baselinePassed: false, candidatePassed: false, failures: [], answer: null, steps: [], error: row.caseError };
+  }
   return { id: row.id, question: row.question, baselinePassed: row.baselinePassed, candidatePassed: row.candidatePassed,
     failures: row.candidate.failures, ...(row.candidate.judged !== undefined ? { judged: row.candidate.judged } : {}),
     answer: row.candidate.status === "completed" ? row.candidate.answer : null, steps: row.candidate.steps,
@@ -253,13 +288,25 @@ export async function draftRound(context: DraftContext, input: {
       context.fixCase, ...input.accepted.map((item) => ({ ...context.fixCase, id: item.id, question: item.question })),
     ] }, input.model);
     stopOnBudget(replay);
+    // Reads saved by the fix case or a variation join the fix case, which the variations share, for later rounds too.
+    const reads = Object.values(replay.fetched as FetchedReads).flat();
+    context.fixCase.fixtures = mergeFixtures(context.fixCase.fixtures, reads);
+    saveCorrectionReads(context.root, context.workspace, context.correction.id, reads);
     cases.fix = result(replay.cases[0]);
     cases.variations = replay.cases.slice(1).map(result);
     if (context.heldOut) {
       const held = await replayCaseSet(context.root, context.workspace, revision, context.heldOut, input.model);
       stopOnBudget(held);
+      // Each held-out case keeps its own reads; none reach the fix case or the drafting prompt.
+      const fetched = held.fetched as FetchedReads;
+      for (const entry of context.heldOut.cases) {
+        if (isRecord(entry) && typeof entry.id === "string" && fetched[entry.id] && Array.isArray(entry.fixtures)) {
+          entry.fixtures = mergeFixtures(entry.fixtures, fetched[entry.id]);
+        }
+      }
+      await saveHeldOutReads(context.root, context.workspace, fetched, context.heldOutFile);
       cases.heldOut = held.cases.map((row: any) => ({ id: row.id, baselinePassed: row.baselinePassed, candidatePassed: row.candidatePassed,
-        regressed: row.baselinePassed && !row.candidatePassed }));
+        regressed: row.baselinePassed && !row.candidatePassed && !row.caseError, ...(row.caseError ? { error: row.caseError } : {}) }));
     }
   }
   const passed = !violations.length && !!cases.fix?.candidatePassed && cases.variations.every((item) => item.candidatePassed);
@@ -268,7 +315,7 @@ export async function draftRound(context: DraftContext, input: {
 
 /** The fix and variation cases a round failed, as input for the next round. Held-out cases are never included. */
 export function failingCases(round: Round): FailingCase[] {
-  return [round.cases.fix, ...round.cases.variations].filter((item): item is CaseResult => !!item && !item.candidatePassed)
+  return [round.cases.fix, ...round.cases.variations].filter((item): item is CaseResult => !!item && !item.candidatePassed && !item.error)
     .map(({ id, question, failures, answer, steps }) => ({ id, question, failures, answer, steps }));
 }
 
@@ -312,8 +359,12 @@ export async function draftFromCorrection(root: string, workspace: string, actor
       break;
     }
     try {
-      rounds.push(await draftRound({ ...context, variations }, { model, cost, accepted,
-        ...(previous ? { previous: previous.draft, failures: failingCases(previous) } : {}) }));
+      const round = await draftRound(Object.assign(context, { variations }), { model, cost, accepted,
+        ...(previous ? { previous: previous.draft, failures: failingCases(previous) } : {}) });
+      rounds.push(round);
+      // A case that could not be replayed stops drafting: a new draft would meet the same host or refusal.
+      const blocked = [round.cases.fix, ...round.cases.variations].find((item) => item?.error)?.error;
+      if (blocked) { stopped = blocked; break; }
     } catch (error) {
       // A cap hit in round 1 stores nothing; a later one keeps the rounds already run.
       if (!previous || !(error instanceof ToolError) || !budgetErrors.includes(error.code)) throw error;

@@ -6,7 +6,7 @@ import type { Step } from "./agent-loop";
 import { isRecord, ToolError } from "./http-tool";
 import { openModel, type Model } from "./model";
 import { requireReviewer, type SkillActor } from "./skill-policy";
-import { replayCaseSet } from "./skill-replay";
+import { mergeFixtures, replayCaseSet, saveReadsToFile, type FetchedReads } from "./skill-replay";
 import type { openSkillStore } from "./skill-store";
 
 /**
@@ -22,7 +22,7 @@ import type { openSkillStore } from "./skill-store";
  */
 
 type Store = ReturnType<typeof openSkillStore>;
-export type FixCase = { id: string; question: string; today?: string; fixtures: unknown[]; expect: unknown };
+export type FixCase = { id: string; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: unknown };
 export type Highlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
 export type Learning = { proposalId: string; correctionId: string; fixCase: FixCase; highlights: Highlight[] };
 
@@ -169,6 +169,45 @@ export async function heldOutCases(root: string, workspace: string, file?: strin
   return all.length ? { schemaVersion: 2, cases: all } : null;
 }
 
+/**
+ * Saves reads a replay performed for held-out cases into each case where it lives: a retained fix case (`fix-<id>`) in the
+ * held-out table, an operator's case in its held-out file. A case the file shadows is saved into the file. Reads of one
+ * case never go into another.
+ */
+export async function saveHeldOutReads(root: string, workspace: string, fetched: FetchedReads, file?: string) {
+  const ids = Object.keys(fetched);
+  if (!ids.length) return;
+  const path = file ?? join(root, ".mivu", "held-out", workspace + ".json");
+  const inFile = new Set<string>();
+  if (existsSync(path)) {
+    const data = await Bun.file(path).json().catch(() => null);
+    if (isRecord(data) && Array.isArray(data.cases)) for (const item of data.cases) if (isRecord(item) && typeof item.id === "string") inFile.add(item.id);
+  }
+  withDb(root, (db) => db.transaction(() => {
+    for (const id of ids.filter((item) => !inFile.has(item))) {
+      const row = db.query<{ record: string }, [string, string]>("SELECT record FROM held_out_cases WHERE workspace = ? AND id = ?").get(workspace, id);
+      if (!row) continue;
+      const record = JSON.parse(row.record) as FixCase;
+      record.fixtures = mergeFixtures(record.fixtures, fetched[id]);
+      db.run("UPDATE held_out_cases SET record = ? WHERE workspace = ? AND id = ?", [JSON.stringify(record), workspace, id]);
+    }
+  })());
+  const forFile = Object.fromEntries(Object.entries(fetched).filter(([id]) => inFile.has(id)));
+  if (Object.keys(forFile).length) await saveReadsToFile(path, forFile);
+}
+
+/** Saves reads a replay performed for a proposal's fix case into its learning record. */
+export function saveFixCaseReads(root: string, workspace: string, proposalId: string, reads: FetchedReads[string] | undefined) {
+  if (!reads?.length) return;
+  withDb(root, (db) => db.transaction(() => {
+    const row = db.query<{ record: string }, [string, string]>("SELECT record FROM skill_learning WHERE workspace = ? AND proposalId = ?").get(workspace, proposalId);
+    if (!row) return;
+    const record = JSON.parse(row.record) as Learning;
+    record.fixCase.fixtures = mergeFixtures(record.fixCase.fixtures, reads);
+    db.run("UPDATE skill_learning SET record = ? WHERE workspace = ? AND proposalId = ?", [JSON.stringify(record), workspace, proposalId]);
+  })());
+}
+
 /** Replays a correction-born proposal's exact draft on its fix case and the held-out set, and stores the report. */
 export async function replayLearned(root: string, workspace: string, store: Store, proposalId: string) {
   const record = learningOf(root, workspace, proposalId);
@@ -176,6 +215,9 @@ export async function replayLearned(root: string, workspace: string, store: Stor
   const proposal = store.show(proposalId);
   const held = await heldOutCases(root, workspace);
   const report = await replayCaseSet(root, workspace, proposal, { schemaVersion: 2, cases: [record.fixCase, ...(held?.cases ?? [])] }, openModel());
+  const { [record.fixCase.id]: fixReads, ...heldReads } = report.fetched;
+  saveFixCaseReads(root, workspace, proposalId, fixReads);
+  await saveHeldOutReads(root, workspace, heldReads);
   store.saveReplay(report as never);
   return report;
 }
