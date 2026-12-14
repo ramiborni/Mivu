@@ -233,7 +233,7 @@ export function startRuntimeServer(root: string, port = 0,
   return server;
 }
 
-const conflicts = ["highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
+export const conflicts = ["highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
 function failed(error: unknown) {

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from "react";
-import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type PendingAction, type Proposal, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type PendingAction, type Proposal, type ProposalDetail, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
+import { CorrectRun, Destinations, DraftingReport, HealthLine, Highlights, JobWrites, RejectForm, ScheduleCard } from "./learning";
 import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
 import { ago, since, duration, formatMs, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
@@ -170,10 +171,10 @@ export function App() {
           : view.kind === "automations" ? <AutomationsView connection={active} overview={overview} onChanged={refresh}
               onOpenRun={(id) => setView({ kind: "run", id })} />
           : view.kind === "actions" ? <ActionsView connection={active} overview={overview} onChanged={refresh}
-              onOpen={(id) => setView({ kind: "action", id })} onOpenRun={(id) => setView({ kind: "run", id })} />
+              onOpen={(id) => setView({ kind: "action", id })} onOpenRun={(id) => setView({ kind: "run", id })} onOpenSkill={(id) => setView({ kind: "skill", id })} />
           : view.kind === "action" ? <ActionDetail connection={active} id={view.id} onChanged={refresh}
-              onBack={() => setView({ kind: "actions" })} onOpenRun={(id) => setView({ kind: "run", id })} />
-          : <Conversation draft={draft} onDraft={setDraft} onView={setView} overview={overview} run={run} pending={pending} onAsk={ask} onOpenAction={(id) => setView({ kind: "action", id })} />}
+              onBack={() => setView({ kind: "actions" })} onOpenRun={(id) => setView({ kind: "run", id })} onOpenSkill={(id) => setView({ kind: "skill", id })} />
+          : <Conversation connection={active} onChanged={refresh} draft={draft} onDraft={setDraft} onView={setView} overview={overview} run={run} pending={pending} onAsk={ask} onOpenAction={(id) => setView({ kind: "action", id })} />}
       </main>
       {inspector && active && !connecting && <Inspector overview={overview} onOpenSkill={(id) => setView({ kind: "skill", id })} />}
     </div>
@@ -359,7 +360,7 @@ function WorkspaceStart({ overview, onView }: { overview: Overview; onView: (vie
 
 type DraftProps = { draft: string; onDraft: (value: string) => void };
 
-function Conversation({ overview, run, pending, onAsk, onOpenAction, onView, ...draft }: DraftProps & { onView: (view: View) => void; overview: Overview | null; run?: Trace; pending: Pending | null; onAsk: (q: string) => void; onOpenAction: (id: string) => void }) {
+function Conversation({ connection, onChanged, overview, run, pending, onAsk, onOpenAction, onView, ...draft }: DraftProps & { connection: Connection; onChanged: () => Promise<void>; onView: (view: View) => void; overview: Overview | null; run?: Trace; pending: Pending | null; onAsk: (q: string) => void; onOpenAction: (id: string) => void }) {
   const thread = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (thread.current) thread.current.scrollTop = run ? 0 : thread.current.scrollHeight;
@@ -368,7 +369,8 @@ function Conversation({ overview, run, pending, onAsk, onOpenAction, onView, ...
     <div className="conversation">
       <div className={"thread" + (!run && !pending ? " center" : "")} ref={thread}>
         <div className="thread-inner">
-          {run ? <RunTrace key={run.id} run={run} onOpenAction={onOpenAction} /> : pending
+          {run ? <RunTrace key={run.id} run={run} onOpenAction={onOpenAction}
+            correct={<CorrectRun connection={connection} run={run} onDrafted={onChanged} onOpenSkill={(id) => onView({ kind: "skill", id })} />} /> : pending
             ? <PendingRun pending={pending} onOpenAction={onOpenAction} />
             : overview ? <WorkspaceStart overview={overview} onView={onView} /> : <p className="muted">Loading workspace…</p>}
         </div>
@@ -422,7 +424,7 @@ function Composer({ overview, busy, onAsk, autoFocus, draft: text, onDraft: setT
   );
 }
 
-function RunTrace({ run, onOpenAction }: { run: Trace; onOpenAction: (id: string) => void }) {
+function RunTrace({ run, onOpenAction, correct }: { run: Trace; onOpenAction: (id: string) => void; correct?: ReactNode }) {
   return (
     <article className="run">
       <div className="question">{run.question}</div>
@@ -436,6 +438,7 @@ function RunTrace({ run, onOpenAction }: { run: Trace; onOpenAction: (id: string
       {run.status === "pending_action" ? <div className="notice"><Icon name="shield" />Writes require approval. Open the action to check its status.</div>
         : run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
         : <Failure code={run.error ?? "failed"} status={run.httpStatus} message={run.message} />}
+      {correct}
     </article>
   );
 }
@@ -510,6 +513,7 @@ function SkillsView({ overview, onOpen }: { overview: Overview | null; onOpen: (
               <button key={skill.skill} className="card link" onClick={() => onOpen(skill.proposalId)}>
                 <span className="card-title"><Icon name="skills" />{skill.skill}<span className="rev">r{skill.revision}</span></span>
                 <span className="card-text">{firstLine(skill.draft)}</span>
+                <HealthLine health={overview.health?.find((h) => h.skill === skill.skill)} />
               </button>
             ))}
           </div>
@@ -544,7 +548,7 @@ function ProposalList({ title, proposals, onOpen, empty }: { title: string; prop
 }
 
 function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { connection: Connection; id: string; activeSkills: ActiveSkill[]; onDecided: () => Promise<void>; onBack: () => void }) {
-  const [skill, setSkill] = useState<(Proposal & { replays: Replay[] }) | null>(null);
+  const [skill, setSkill] = useState<ProposalDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => studio.skill(connection, id).then(setSkill, (e) => setError(e.message)), [connection, id]);
@@ -572,7 +576,11 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
   const replayOfDraft = !!replay && replay.proposalId === skill.id && replay.baseRevision === skill.baseRevision
     && (replay.candidateRevision === null || replay.candidateRevision === skill.revision);
   const replayPassed = replayOfDraft && replay.verdict === "passed";
-  const promoteBlocked = !reviewer ? "Only a workspace reviewer can promote" : !replayPassed ? "Promote after a passed replay of this draft" : undefined;
+  const promoteBlocked = !reviewer ? "Only a workspace reviewer can promote" : skill.blocked.promote ?? (!replayPassed ? "Promote after a passed replay of this draft" : undefined);
+  const learned = skill.drafts.length > 0;
+  // A learned proposal carries its own replay evidence (the drafting rounds); the server's gate decides the rest.
+  const approveBlocked = !reviewer ? "Only a workspace reviewer can decide" : skill.blocked.approve ?? (!learned && !replayPassed ? "Approve after a passed replay" : null);
+  const before = skill.baseDraft ?? base?.draft ?? "";
   return (
     <div className="page">
       <button className="back" onClick={onBack}><Icon name="chevron" size={14} style={{ transform: "rotate(180deg)" }} />All skills</button>
@@ -586,8 +594,8 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
           <div className="row">
             <button className="button ghost" disabled={busy || !reviewer} onClick={() => decide(false)}
               title={reviewer ? undefined : "Only a workspace reviewer can decide"}><Icon name="x" />Reject skill</button>
-            <button className="button primary" disabled={busy || !reviewer || !replayPassed} onClick={() => decide(true)}
-              title={!reviewer ? "Only a workspace reviewer can decide" : !replayPassed ? "Approve after a passed replay" : undefined}>
+            <button className="button primary" disabled={busy || !!approveBlocked} onClick={() => decide(true)}
+              title={approveBlocked ?? undefined}>
               <Icon name="check" />Approve skill</button>
           </div>
         )}
@@ -608,18 +616,19 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
       {error && <p className="field-error" role="alert">{error}</p>}
       {skill.status === "approved" && !isActive && promoteBlocked && <p className="muted">{promoteBlocked}.</p>}
       {isActive && !reviewer && <p className="muted">This is the active revision. Only a workspace reviewer can roll it back.</p>}
-      {skill.status === "pending" && (!reviewer || !replayPassed) &&
-        <p className="muted">{reviewer ? "Approval requires a passing replay for this draft." : "Only a workspace reviewer can decide."}</p>}
+      {skill.status === "pending" && approveBlocked && <p className="muted blocked-note">{approveBlocked}{/[.:]$/.test(approveBlocked) ? "" : "."}</p>}
       <blockquote className="correction">{skill.correction}</blockquote>
+      <Highlights connection={connection} skill={skill} onChanged={async () => { await load(); }} />
       <div className="split">
         <section className="block">
-          <h3>{base ? "Changes from r" + base.revision : skill.baseRevision ? "Draft" : "New skill"}</h3>
-          {skill.baseRevision && !base ? <pre className="draft">{skill.draft}</pre>
-            : <DraftDiff before={base?.draft ?? ""} after={skill.draft} />}
+          <h3>{skill.drafts[0]?.revises ? "Changes from r" + skill.drafts[0].revises.revision : base ? "Changes from r" + base.revision : skill.baseRevision ? "Draft" : "New skill"}</h3>
+          {skill.baseRevision && !before ? <pre className="draft">{skill.draft}</pre>
+            : <DraftDiff before={before} after={skill.draft} />}
         </section>
         <section className="block">
-          <h3>Replay</h3>
-          {replay ? <ReplayReport replay={replay} /> : (
+          {(replay || !learned) && <h3>Replay</h3>}
+          {skill.drafts[0] && <DraftingReport record={skill.drafts[0]} />}
+          {replay ? <ReplayReport replay={replay} /> : learned ? null : (
             <>
               <p className="muted">No replay yet. A reviewer replays the draft on held-out cases before it can be approved.</p>
               <CopyLine label="Replay it" text={`mivu skill replay --workspace ${connection.workspace} ${skill.id} --cases <cases.json>`} />
@@ -724,13 +733,8 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
       <section className="block">
         <h2>Schedules</h2>
         {overview.schedules.length ? (
-          <ul className="table">
-            {overview.schedules.map((s) => (
-              <li key={s.id} className="table-row static">
-                <Icon name="clock" /><span className="grow">{s.question}</span>
-                <span className="muted">every {s.everyMinutes} min</span><span className="muted">{s.owner}</span><Pill value={s.status} />
-              </li>
-            ))}
+          <ul className="jobs">
+            {overview.schedules.map((s) => <ScheduleCard key={s.id} connection={connection} schedule={s} onChanged={onChanged} />)}
           </ul>
         ) : <p className="muted">No schedules. Propose one with <code>mivu automation propose "&lt;question&gt; every 60 minutes"</code>.</p>}
       </section>
@@ -746,6 +750,7 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
                   <span className="muted">{since(job.dueAt)}</span>
                 </div>
                 {job.notification && <div className="job-note"><Prose text={job.notification} /></div>}
+                <JobWrites job={job} />
                 <div className="row">
                   {job.runId && <button className="button ghost small" onClick={() => onOpenRun(job.runId!)}>Open run</button>}
                   {job.state === "waiting_approval" && (
@@ -761,6 +766,7 @@ function AutomationsView({ connection, overview, onChanged, onOpenRun }: { conne
           </ul>
         ) : <p className="muted">No jobs yet.</p>}
       </section>
+      <Destinations connection={connection} destinations={overview.destinations ?? []} blocked={overview.blocked?.destinations ?? null} onChanged={onChanged} />
     </div>
   );
 }
@@ -812,8 +818,9 @@ function DuplicateWarning({ action }: { action: PendingAction }) {
 }
 
 /** Approve and Reject for a pending action, or Done / Not done for an uncertain one; disabled with the reason when the actor cannot. */
-function ActionButtons({ connection, action, onChanged, onError }: { connection: Connection; action: PendingAction; onChanged: () => Promise<void>; onError: (m: string | null) => void }) {
+function ActionButtons({ connection, action, onChanged, onError, onOpenSkill }: { connection: Connection; action: PendingAction; onChanged: () => Promise<void>; onError: (m: string | null) => void; onOpenSkill: (id: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
     onError(null);
@@ -821,13 +828,17 @@ function ActionButtons({ connection, action, onChanged, onError }: { connection:
     catch (e) { onError(e instanceof Error ? e.message : "The decision failed."); }
     finally { setBusy(false); }
   };
+  if (action.state === "pending" && rejecting) {
+    return <RejectForm connection={connection} action={action} onOpenSkill={onOpenSkill} onCancel={() => setRejecting(false)}
+      onDone={async () => { setRejecting(false); await onChanged(); }} />;
+  }
   if (action.state === "pending") {
     const reason = action.blocked.approve === action.blocked.reject ? action.blocked.approve : [action.blocked.approve, action.blocked.reject].filter(Boolean).join(" ");
     return (
       <div className="action-buttons">
         <div className="row">
           <button className="button ghost small" disabled={busy || !!action.blocked.reject} title={action.blocked.reject ?? undefined}
-            onClick={() => act(() => studio.decideAction(connection, action.id, false))}><Icon name="x" />Reject</button>
+            onClick={() => setRejecting(true)}><Icon name="x" />Reject…</button>
           <button className="button primary small" disabled={busy || !!action.blocked.approve} title={action.blocked.approve ?? undefined}
             onClick={() => act(() => studio.decideAction(connection, action.id, true))}><Icon name="check" />{busy ? "Sending…" : "Approve and send"}</button>
         </div>
@@ -851,7 +862,7 @@ function ActionButtons({ connection, action, onChanged, onError }: { connection:
   return null;
 }
 
-function ActionCard({ connection, action, onChanged, onOpen, onOpenRun }: { connection: Connection; action: PendingAction; onChanged: () => Promise<void>; onOpen: () => void; onOpenRun: () => void }) {
+function ActionCard({ connection, action, onChanged, onOpen, onOpenRun, onOpenSkill }: { connection: Connection; action: PendingAction; onChanged: () => Promise<void>; onOpen: () => void; onOpenRun: () => void; onOpenSkill: (id: string) => void }) {
   const [error, setError] = useState<string | null>(null);
   return (
     <li className="action-card">
@@ -872,13 +883,13 @@ function ActionCard({ connection, action, onChanged, onOpen, onOpenRun }: { conn
         <button className="button ghost small" onClick={onOpenRun} title={action.runId}><Icon name="runs" />Run {action.runId.slice(0, 8)}</button>
         <button className="button ghost small" onClick={onOpen}>Details<Icon name="chevron" size={13} /></button>
         <span className="grow" />
-        <ActionButtons connection={connection} action={action} onChanged={onChanged} onError={setError} />
+        <ActionButtons connection={connection} action={action} onChanged={onChanged} onError={setError} onOpenSkill={onOpenSkill} />
       </div>
     </li>
   );
 }
 
-function ActionsView({ connection, overview, onChanged, onOpen, onOpenRun }: { connection: Connection; overview: Overview | null; onChanged: () => Promise<void>; onOpen: (id: string) => void; onOpenRun: (id: string) => void }) {
+function ActionsView({ connection, overview, onChanged, onOpen, onOpenRun, onOpenSkill }: { connection: Connection; overview: Overview | null; onChanged: () => Promise<void>; onOpen: (id: string) => void; onOpenRun: (id: string) => void; onOpenSkill: (id: string) => void }) {
   if (!overview) return <div className="center muted">Loading…</div>;
   const groups: [string, PendingAction[], string][] = [
     ["Waiting for approval", overview.actions.filter((a) => a.state === "pending"), "Nothing waiting. When the agent proposes a write, it appears here."],
@@ -892,7 +903,7 @@ function ActionsView({ connection, overview, onChanged, onOpen, onOpenRun }: { c
           <h2>{title}{actions.length ? <span className="count inline">{actions.length}</span> : null}</h2>
           {actions.length ? (
             <ul className="jobs">{actions.map((action) => <ActionCard key={action.id} connection={connection} action={action} onChanged={onChanged}
-              onOpen={() => onOpen(action.id)} onOpenRun={() => onOpenRun(action.runId)} />)}</ul>
+              onOpen={() => onOpen(action.id)} onOpenRun={() => onOpenRun(action.runId)} onOpenSkill={onOpenSkill} />)}</ul>
           ) : <p className="muted">{empty}</p>}
         </section>
       ))}
@@ -902,7 +913,7 @@ function ActionsView({ connection, overview, onChanged, onOpen, onOpenRun }: { c
 
 const traceLabels = { proposed: "Proposed", approved: "Approved", rejected: "Rejected", expired: "Expired", receipt: "Receipt", reconciled: "Reconciled" } as const;
 
-function ActionDetail({ connection, id, onChanged, onBack, onOpenRun }: { connection: Connection; id: string; onChanged: () => Promise<void>; onBack: () => void; onOpenRun: (id: string) => void }) {
+function ActionDetail({ connection, id, onChanged, onBack, onOpenRun, onOpenSkill }: { connection: Connection; id: string; onChanged: () => Promise<void>; onBack: () => void; onOpenRun: (id: string) => void; onOpenSkill: (id: string) => void }) {
   const [action, setAction] = useState<PendingAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => studio.action(connection, id).then(setAction, (e) => setError(e.message)), [connection, id]);
@@ -916,7 +927,7 @@ function ActionDetail({ connection, id, onChanged, onBack, onOpenRun }: { connec
           <h2 className="detail-title"><span className="mono">{action.operation}</span><Pill value={action.state} /><RiskBadge risk={action.risk} reviewerRequired={action.reviewerRequired} /></h2>
           <p className="muted">Requested by {action.requestedBy} {since(action.createdAt)}{action.state === "pending" && <>, <Expiry at={action.expiresAt} /></>}.</p>
         </div>
-        <ActionButtons connection={connection} action={action} onChanged={async () => { await load(); await onChanged(); }} onError={setError} />
+        <ActionButtons connection={connection} action={action} onChanged={async () => { await load(); await onChanged(); }} onError={setError} onOpenSkill={onOpenSkill} />
       </div>
       <DuplicateWarning action={action} />
       {error && <p className="field-error" role="alert">{error}</p>}

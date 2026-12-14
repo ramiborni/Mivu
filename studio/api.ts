@@ -38,6 +38,8 @@ export type Trace = {
   httpStatus?: number;
   /** Why the model could not answer, as its provider reported it. */
   message?: string;
+  /** Set in the overview: why the current actor cannot correct this run, or null. */
+  blocked?: { correct: string | null };
 };
 
 export type Proposal = {
@@ -56,19 +58,65 @@ export type Proposal = {
 
 export type ActiveSkill = { skill: string; proposalId: string; revision: number; draft: string };
 
-export type Schedule = { id: string; owner: string; question: string; everyMinutes: number; status: "draft" | "active"; nextDueAt: number | null };
+export type Schedule = {
+  id: string; owner: string; question: string; everyMinutes: number; status: "draft" | "active" | "paused"; nextDueAt: number | null;
+  /** ISO time of the next run, or null while the schedule is not runnable. */
+  nextRunAt: string | null;
+  pausedReason: string | null; pausedAt: string | null;
+  /** The reviewed write allowlist; empty means read-only. */
+  writes: string[]; writesApprovedBy: string | null; writesApprovedAt: string | null;
+  destination: string | null; proposedDestination: string | null;
+  blocked: { resume: string | null };
+};
+
+export type JobRefusal = { operation: string; reason: "write_not_allowed" | "over_cap" | "skipped_duplicate" | "schedule_paused" | string };
 
 export type Job = {
   id: string;
   automationId: string;
   dueAt: number;
-  state: "running" | "waiting_approval" | "failed" | "approved" | "rejected" | "delivered" | "uncertain";
+  state: "running" | "waiting_approval" | "actions_proposed" | "failed" | "approved" | "rejected" | "delivered" | "uncertain";
   runId: string | null;
   notification: string | null;
   decidedBy: string | null;
   decidedAt: string | null;
   receipt: string | null;
+  actionIds: string[];
+  refusals: JobRefusal[];
 };
+
+export type SkillHealth = { skill: string; proposalId: string; revision: number; runs: number; corrections: number };
+
+export type Destination = {
+  name: string; url: string; events: ("notification.approved" | "action.waiting")[]; allowPrivate: boolean;
+  createdBy: string; createdAt: string; previousSecretExpiresAt: string | null;
+};
+
+export type CaseResult = { id: string; question: string; baselinePassed: boolean; candidatePassed: boolean; failures: string[]; judged?: unknown; answer: string | null };
+export type Round = {
+  draft: string; passed: boolean; violations: string[];
+  size: { before: number; after: number; change: number; growth: number | null };
+  cases: { fix: CaseResult | null; variations: CaseResult[]; heldOut: { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean }[] };
+  cost: { inputTokens: number; outputTokens: number; usd: number | null };
+};
+/** The improve loop's record for one correction: every round, and the proposal it produced (or none). */
+export type DraftRecord = {
+  id: string; correctionId: string; status: "proposed" | "no_pass"; proposalId: string | null; skill: string;
+  revises: SkillRef | null; createdBy: string; createdAt: string; model: string; rounds: Round[];
+  stopped?: { error: string; message: string };
+};
+export type Highlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
+export type Learning = { proposalId: string; correctionId: string; highlights: Highlight[] };
+
+/** A proposal as Studio shows it, with its replays, drafting rounds, highlights and why the actor cannot act. */
+export type ProposalDetail = Proposal & {
+  replays: Replay[]; drafts: DraftRecord[]; learning: Learning | null; baseDraft: string | null;
+  blocked: { approve: string | null; promote: string | null; highlight: string | null };
+};
+
+/** The result of drafting after a correction: the drafting record, or the error that stopped it (the correction is kept). */
+export type Drafted = { draft: DraftRecord } | { draft: null; draftError: { error: string; message: string } };
+export type Correction = { id: string; runId: string; correction: string | null; author: string } & Drafted;
 
 export type ReplayArm = { status: string; answer?: string; error?: string; steps?: Step[]; failures: string[] };
 
@@ -128,6 +176,10 @@ export type Overview = {
   schedules: Schedule[];
   jobs: Job[];
   actions: PendingAction[];
+  health: SkillHealth[];
+  /** Empty for members who cannot manage destinations; `blocked.destinations` says why. */
+  destinations: Destination[];
+  blocked: { destinations: string | null };
 };
 
 export class StudioError extends Error {
@@ -168,7 +220,17 @@ async function call<T>(connection: Pick<Connection, "workspace" | "token">, body
 
 export const studio = {
   overview: (c: Pick<Connection, "workspace" | "token">) => call<Overview>(c, { action: "overview" }),
-  skill: (c: Connection, id: string) => call<Proposal & { replays: Replay[] }>(c, { action: "skill-show", id }),
+  skill: (c: Connection, id: string) => call<ProposalDetail>(c, { action: "skill-show", id }),
+  resolveHighlight: (c: Connection, id: string, highlight: string, decision: "keep" | "remove") =>
+    call<Learning>(c, { action: "skill-highlight", id, highlight, decision }),
+  correctRun: (c: Connection, id: string, correction: string) => call<Correction>(c, { action: "run-correct", id, correction }),
+  rejectAction: (c: Connection, id: string, input: { note?: string; suggestedBody?: unknown; draft?: boolean; judge?: boolean }) =>
+    call<PendingAction & ({ correctionId?: string } & Partial<Drafted>)>(c, { action: "action-reject", id, ...input }),
+  resumeSchedule: (c: Connection, id: string) => call<Schedule>(c, { action: "automation-resume", id }),
+  addDestination: (c: Connection, input: { name: string; url: string; events: string[] }) =>
+    call<Destination & { secret: string }>(c, { action: "destination-add", ...input }),
+  rotateDestination: (c: Connection, name: string) => call<Destination & { secret: string }>(c, { action: "destination-rotate", name }),
+  removeDestination: (c: Connection, name: string) => call<{ name: string; removed: true }>(c, { action: "destination-remove", name }),
   decideSkill: (c: Connection, id: string, approve: boolean) => call<Proposal>(c, { action: approve ? "skill-approve" : "skill-reject", id }),
   deploySkill: (c: Connection, id: string, action: SkillDeployAction) =>
     call<{ skill: string; proposalId: string; revision: number }>(c, { action, id }),
