@@ -1,4 +1,9 @@
-import { approveOrReject, deployGated } from "./skill-learning";
+import { approveOrReject, checkApproval, checkPromotion, deployGated, learningOf, resolveHighlight } from "./skill-learning";
+import { correctRun, listCorrections, skillHealth } from "./corrections";
+import { draftAfterCorrection, listDrafts } from "./skill-drafting";
+import { destinationAction } from "./destinations";
+import { conflicts } from "./server";
+import type { SkillActor } from "./skill-policy";
 import { automationAction } from "./automation";
 import { isRecord, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
@@ -54,6 +59,21 @@ export function startStudio(root: string, port: number) {
           });
           return new Response(body, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
         }
+        if (id && data.action === "run-correct") {
+          // "Correct this" always drafts; the correction stays recorded when drafting fails (same as `mivu run correct`).
+          const correction = correctRun(root, workspace, actor, id, typeof data.correction === "string" ? data.correction : "");
+          return Response.json({ ...correction, ...await draftAfterCorrection(root, workspace, actor, correction.id) });
+        }
+        if (id && data.action === "automation-resume") {
+          return Response.json(await automationAction(root, workspace, actor, "resume", id));
+        }
+        if (data.action === "destination-list") return Response.json(destinationAction(root, workspace, actor, "list"));
+        if (data.action === "destination-add" || data.action === "destination-remove" || data.action === "destination-rotate") {
+          const events = Array.isArray(data.events) && data.events.every((event) => typeof event === "string") ? data.events as string[] : undefined;
+          return Response.json(destinationAction(root, workspace, actor, data.action.slice("destination-".length) as "add" | "remove" | "rotate", {
+            name: typeof data.name === "string" ? data.name.trim() : "", url: typeof data.url === "string" ? data.url.trim() : "",
+            events, allowPrivate: data.allowPrivate === true }));
+        }
         if (id && (data.action === "job-approve" || data.action === "job-reject")) {
           return Response.json(await automationAction(root, workspace, actor, data.action === "job-approve" ? "approve" : "reject", id));
         }
@@ -63,8 +83,13 @@ export function startStudio(root: string, port: number) {
         if (id && data.action === "action-show") return Response.json(withBlocks(showPendingAction(root, workspace, id)));
         if (id && (data.action === "action-approve" || data.action === "action-reject")) {
           const note = typeof data.note === "string" && data.note.trim() ? data.note.trim().slice(0, 4_000) : undefined;
-          return Response.json(withBlocks(await decidePendingAction(root, workspace, actor, id,
-            data.action === "action-approve" ? "approved" : "rejected", { note })));
+          if (data.action === "action-approve") return Response.json(withBlocks(await decidePendingAction(root, workspace, actor, id, "approved", { note })));
+          // A rejection may carry a suggested body and "Draft a skill from this" (off by default), as in `mivu action reject`.
+          const draft = data.draft === true;
+          const decided = withBlocks(await decidePendingAction(root, workspace, actor, id, "rejected", {
+            note, ...(data.suggestedBody === undefined ? {} : { suggestedBody: data.suggestedBody }), ...(draft ? { draft } : {}) }));
+          const correction = draft ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
+          return Response.json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
         }
         if (id && data.action === "action-reconcile" && (data.outcome === "done" || data.outcome === "not_done")) {
           const check = typeof data.check === "string" && data.check.trim() ? data.check.trim() : undefined;
@@ -76,13 +101,35 @@ export function startStudio(root: string, port: number) {
             const operations = openOperations(root, workspace);
             try {
               const { manifest } = await readRegistry(root);
+              const destinations = blockedBy(() => destinationAction(root, workspace, actor, "list"));
+              const listed = await automationAction(root, workspace, actor, "list") as { owner: string; status: string }[];
+              const schedules = listed.map((schedule) => ({ ...schedule,
+                blocked: { resume: schedule.status !== "paused" ? "The schedule is not paused."
+                  : schedule.owner === actor.id || actor.role === "reviewer" ? null : "Only the schedule's owner or a workspace reviewer may resume it." } }));
               return Response.json({ workspace, actor: { id: actor.id, role: actor.role }, tools: Object.keys(manifest.tools).sort(),
-                proposals: skills.list(), active: skills.active(), runs: operations.runs(),
+                proposals: skills.list(), active: skills.active(), health: skillHealth(root, workspace),
+                runs: operations.runs().map((run) => ({ ...run, blocked: { correct: correctBlock(run, actor) } })),
                 actions: listPendingActions(root, workspace).map(withBlocks),
-                schedules: operations.schedules(), jobs: operations.jobs() });
+                schedules, jobs: operations.jobs(),
+                destinations: destinations.value ?? [], blocked: { destinations: destinations.reason } });
             } finally { operations.close(); }
           }
-          if (id && data.action === "skill-show") return Response.json({ ...skills.show(id), replays: skills.replays(id) });
+          if (id && data.action === "skill-show") {
+            const proposal = skills.show(id);
+            const drafts = listDrafts(root, workspace, { proposalId: id });
+            const revises = drafts[0]?.revises;
+            const reviewer = actor.role === "reviewer" ? null : "A workspace reviewer must make this decision.";
+            const promote = proposal.status !== "approved" ? "Only an approved proposal can be promoted."
+              : reviewer ?? (await blockedByAsync(() => checkPromotion(root, workspace, skills, id))).reason;
+            return Response.json({ ...proposal, replays: skills.replays(id), drafts, learning: learningOf(root, workspace, id),
+              baseDraft: revises ? skills.show(revises.proposalId).draft : null,
+              blocked: { highlight: proposal.status !== "pending" ? "Highlights can be resolved only on a pending proposal." : reviewer,
+                approve: proposal.status !== "pending" ? "The proposal is already decided." : reviewer ?? blockedBy(() => checkApproval(root, workspace, skills, id)).reason,
+                promote } });
+          }
+          if (id && data.action === "skill-highlight" && typeof data.highlight === "string") {
+            return Response.json(resolveHighlight(root, workspace, skills, actor, id, data.highlight, typeof data.decision === "string" ? data.decision : ""));
+          }
           if (id && (data.action === "skill-approve" || data.action === "skill-reject")) {
             requireReviewer(actor);
             return Response.json(approveOrReject(root, workspace, skills, id, data.action === "skill-approve" ? "approved" : "rejected", actor.id, null));
@@ -95,11 +142,30 @@ export function startStudio(root: string, port: number) {
         } finally { skills.close(); }
       } catch (error) {
         const failure = error instanceof ToolError ? error : new ToolError("studio_error", "The Studio operation failed.");
-        const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404 : 400;
+        const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
+          : conflicts.includes(failure.code) || gateRefusals.includes(failure.code) ? 409 : 400;
         return Response.json({ error: failure.code, message: failure.message }, { status });
       }
     },
   });
+}
+
+/** Approval and promotion gates: Studio shows them as 409 refusals with the gate's reasons. */
+const gateRefusals = ["highlights_unresolved", "skill_replay_required", "skill_promotion_refused"];
+
+/** Runs a check that throws a ToolError when the actor may not act, returning its value or the reason. */
+function blockedBy<T>(check: () => T): { value: T | null; reason: string | null } {
+  try { return { value: check(), reason: null }; }
+  catch (error) { if (error instanceof ToolError) return { value: null, reason: error.message }; throw error; }
+}
+async function blockedByAsync<T>(check: () => Promise<T>): Promise<{ value: T | null; reason: string | null }> {
+  try { return { value: await check(), reason: null }; }
+  catch (error) { if (error instanceof ToolError) return { value: null, reason: error.message }; throw error; }
+}
+
+/** Mirrors `correctRun`: a run's requester or a workspace reviewer may correct it. */
+function correctBlock(run: { actor?: unknown }, actor: SkillActor) {
+  return run.actor === actor.id || actor.role === "reviewer" ? null : "Only the run's requester or a workspace reviewer may correct this run.";
 }
 
 /** The Studio actions that change which revision of a skill is active; mirrors `SkillDeployAction` in studio/api.ts. */
