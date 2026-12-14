@@ -10,6 +10,7 @@ import { decidePendingAction } from "../src/pending-actions";
 import { correctRun, listCorrections } from "../src/corrections";
 import { openSkillStore } from "../src/skill-store";
 import { draftFromCorrection, failingCases, listDrafts, suggestVariations } from "../src/skill-drafting";
+import { replayLearned } from "../src/skill-learning";
 import { startRuntimeServer } from "../src/server";
 import type { ContractApproval } from "../src/binding-registry";
 
@@ -333,3 +334,42 @@ test("runtime routes suggest variations, draft and list drafts", async () => {
     } finally { server.stop(true); }
   });
 }, 30_000);
+
+test("#71: the drafting baseline gets the same inputs as replay's; when the model answers differently, the record shows both answers", async () => {
+  // A model that is not deterministic: without a skill it calls issue 7 stale only on its second answer (the drafting baseline).
+  let plainAnswers = 0;
+  const flaky = (turn: Turn): Reply => {
+    if (!turn.toolResults.length || turn.system.includes("40 days")) return reader(turn);
+    plainAnswers += 1;
+    return { answer: (plainAnswers === 2 ? "Issue 7 is stale." : "Issue 7 is open.") + "\n" + skillsLine(turn.system, "") };
+  };
+  const correctionText = "Issue 7 has had no activity for 40 days, so it is stale.";
+  const draft = "Say whether the issue is stale. Idle 40 days means stale.";
+  await withProject(route({ agent: flaky, draft: () => draft, judge: (turn) => turn.question.includes("Answer:\nIssue 7 is stale.") }), async (root, model) => {
+    const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
+    const correction = correctRun(root, "team-a", contributor, run.id, correctionText);
+    const start = model.requests.length;
+    const record = await draftFromCorrection(root, "team-a", contributor, correction.id);
+    const middle = model.requests.length;
+    const store = openSkillStore(root, "team-a");
+    let replay: any;
+    try { replay = await replayLearned(root, "team-a", store, record.proposalId!); } finally { store.close(); }
+    // The mismatch: drafting says the fix case passed before the draft; replay says it failed.
+    expect(record.rounds[0].cases.fix).toMatchObject({ baselinePassed: true, candidatePassed: true });
+    expect(replay.cases[0]).toMatchObject({ id: "fix", baselinePassed: false, candidatePassed: true });
+    // Not the code: both baselines send the model the same prompt (no skill, no draft, no correction) and the same judge rubric.
+    const baselineAgent = (from: number, to: number) => model.requests.slice(from, to)
+      .filter((request) => kind({ system: request.messages[0].content } as Turn) === "agent" && !request.messages[0].content.includes(draft))
+      .map((request) => JSON.stringify(request.messages.slice(0, 2)));
+    const drafted = baselineAgent(start, middle);
+    expect(drafted.length).toBeGreaterThan(0);
+    expect(new Set([...drafted, ...baselineAgent(middle, model.requests.length)]).size).toBe(1);
+    expect(drafted[0]).not.toContain(correctionText);
+    const rubrics = (from: number, to: number) => model.requests.slice(from, to).filter((request) => request.messages[0].content.startsWith("You grade"))
+      .map((request) => request.messages[1].content.split("\nAnswer:")[0]);
+    expect(new Set([...rubrics(start, middle), ...rubrics(middle, model.requests.length)]).size).toBe(1);
+    // The model answered differently. The drafting record shows the baseline's answer and verdict, so a reviewer sees why.
+    expect(record.rounds[0].cases.fix!.baseline).toMatchObject({ answer: "Issue 7 is stale.", failures: [],
+      judged: { label: "judged", passed: true } });
+  });
+}, 60_000);

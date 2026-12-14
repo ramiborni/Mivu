@@ -48,6 +48,11 @@ export type CaseResult = {
   inconclusive?: true;
   /** The case could not be replayed (a refused read, an unreachable host): neither passed nor failed. */
   error?: CaseError;
+  /**
+   * The run without the draft (the current skills), as replay ran it this round: its answer, failures and verdict (#71).
+   * It is a fresh model run, so it can differ from the corrected run and from a later `mivu skill replay`.
+   */
+  baseline?: { answer: string | null; failures: string[]; judged?: unknown };
 };
 /** `failures`: why the case failed with the current skills (before) and with the draft (after); empty when it passed. */
 export type HeldOutResult = { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean;
@@ -263,7 +268,9 @@ function result(row: any): CaseResult {
   return { id: row.id, question: row.question, baselinePassed: row.baselinePassed, candidatePassed: row.candidatePassed,
     failures: row.candidate.failures, ...(row.candidate.judged !== undefined ? { judged: row.candidate.judged } : {}),
     answer: row.candidate.status === "completed" ? row.candidate.answer : null, steps: row.candidate.steps,
-    ...(row.candidateInconclusive ? { inconclusive: true as const } : {}) };
+    ...(row.candidateInconclusive ? { inconclusive: true as const } : {}),
+    baseline: { answer: row.baseline.status === "completed" ? row.baseline.answer : null, failures: row.baseline.failures,
+      ...(row.baseline.judged !== undefined ? { judged: row.baseline.judged } : {}) } };
 }
 
 function stopOnBudget(report: { cases: any[] }) {
