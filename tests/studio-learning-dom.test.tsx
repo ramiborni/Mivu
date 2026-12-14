@@ -25,7 +25,8 @@ const run = { id: "run-1", workspace: "acme", actor: "dev-a", question: "Is issu
   startedAt: now, finishedAt: now, steps: [], skills: [{ skill: "issue-status", proposalId: "p-0", revision: 1 }], blocked: { correct: null as string | null } };
 const round = { draft: "Idle 40 days means stale.", passed: true, violations: [], size: { before: 80, after: 84, change: 4, growth: 0.05 },
   cases: { fix: { id: "fix", question: "Is issue 7 stale?", baselinePassed: false, candidatePassed: true, failures: [], answer: "Issue 7 is stale.", judged: { pass: true } },
-    variations: [{ id: "v1", question: "Has issue 7 gone stale?", baselinePassed: false, candidatePassed: false, failures: ["judged: still says open"], answer: null }],
+    variations: [{ id: "v1", question: "Has issue 7 gone stale?", baselinePassed: false, candidatePassed: false, failures: ["judged: still says open"], answer: null },
+      { id: "v2", question: "Is issue 7 idle?", baselinePassed: false, candidatePassed: false, failures: ["inconclusive: No verdict: model_error."], answer: null, judged: {}, inconclusive: true }],
     heldOut: [{ id: "h-1", baselinePassed: true, candidatePassed: true, regressed: false }] },
   cost: { inputTokens: 1200, outputTokens: 300, usd: null } };
 const draftRecord = { id: "d-1", correctionId: "c-1", status: "proposed", proposalId: "p-1", skill: "issue-status",
@@ -204,8 +205,10 @@ describe("a skill proposal drafted from a correction", () => {
     expect(report.textContent).toContain("Round 1");
     expect(report.textContent).toContain("1,200 in / 300 out tokens");
     expect(report.textContent).toContain("80 → 84 characters (+4, +5%)");
-    expect([...report.querySelectorAll(".case-kind")].map((e) => e.textContent)).toEqual(["fix", "variation", "held-out"]);
+    expect([...report.querySelectorAll(".case-kind")].map((e) => e.textContent)).toEqual(["fix", "variation", "variation", "held-out"]);
     expect(report.textContent).toContain("judged");
+    expect(report.querySelector("[aria-label='after: inconclusive']")).not.toBeNull();
+    expect([...report.querySelectorAll(".chip")].map((e) => e.textContent)).toContain("inconclusive");
     expect(report.querySelector("[aria-label='before: failed']")).not.toBeNull();
     // The tick columns are labelled, and no empty Replay heading sits above the report.
     expect([...report.querySelectorAll(".round-cols .tick-col")].map((e) => e.textContent)).toEqual(["before", "after"]);

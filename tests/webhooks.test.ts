@@ -362,3 +362,28 @@ test("after the fifth attempt the job is uncertain, retries come from a durable 
     });
   } finally { receiver.stop(); }
 }, 60_000);
+
+test("tick sends a due delivery retry before running due jobs, without the server", async () => {
+  const receiver = startWebhookReceiver();
+  try {
+    await withProject(async (cli, { root, env }) => {
+      const { secret, job } = await approvedJob(cli, receiver);
+      receiver.setSecrets([secret]);
+      const time = manualClock(Date.now());
+      const restore = useClock(time);
+      try {
+        await withEnv(env, async () => {
+          const lead = await loadWorkspaceActor(root, "team-a", "lead-a");
+          receiver.failNext(503);
+          expect(await automationAction(root, "team-a", lead, "deliver", job.id)).toMatchObject({ state: "approved", delivery: { attempts: 1 } });
+          time.advance(deliveryBackoffMs[0]);
+          const ticked: any = await automationAction(root, "team-a", lead, "tick");
+          expect(ticked.retries).toMatchObject([{ id: job.id, state: "delivered" }]);
+          expect(receiver.received).toHaveLength(2);
+          const jobs = await automationAction(root, "team-a", lead, "jobs") as { id: string; state: string }[];
+          expect(jobs.find((item) => item.id === job.id)!.state).toBe("delivered");
+        });
+      } finally { restore(); }
+    });
+  } finally { receiver.stop(); }
+}, 60_000);

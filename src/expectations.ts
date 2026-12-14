@@ -144,7 +144,8 @@ export function grade(expectation: Expectation, outcome: LoopOutcome) {
   return { passed: failures.length === 0, failures };
 }
 
-export type Judged = { label: "judged"; passed: boolean; reason: string };
+/** `inconclusive`: the judge gave no verdict twice. It does not pass, and is reported apart from a failed verdict. */
+export type Judged = { label: "judged" | "inconclusive"; passed: boolean; reason: string };
 
 /** The verdict prompt: the rubric, the question, and what the run produced (answer or proposed write), with no tools. */
 function verdictMessages(rubric: string, question: string, outcome: LoopOutcome) {
@@ -159,14 +160,26 @@ function verdictMessages(rubric: string, question: string, outcome: LoopOutcome)
   ];
 }
 
-/** Asks the workspace model for a pass/fail verdict. The call goes through `model`, so it counts toward its spending cap. */
+/**
+ * Asks the workspace model for a pass/fail verdict, once more if it gives none; still none is `inconclusive`. Both calls go
+ * through `model`, so they count toward its spending cap.
+ */
 export async function judgeOutcome(model: Model, rubric: string, question: string, outcome: LoopOutcome): Promise<Judged> {
+  const first = await askJudge(model, rubric, question, outcome);
+  if (typeof first === "object") return first;
+  const second = await askJudge(model, rubric, question, outcome);
+  if (typeof second === "object") return second;
+  return { label: "inconclusive", passed: false, reason: second };
+}
+
+/** One verdict call: the verdict, or the reason there was none. */
+async function askJudge(model: Model, rubric: string, question: string, outcome: LoopOutcome): Promise<Judged | string> {
   let content: unknown;
   try {
     content = (await model.complete({ messages: verdictMessages(rubric, question, outcome) })).content;
   } catch (error) {
     const code = error instanceof Error && "code" in error ? String(error.code) : "model_error";
-    return { label: "judged", passed: false, reason: "No verdict: " + code + "." };
+    return "No verdict: " + code + ".";
   }
   try {
     const text = typeof content === "string" ? content.trim().replace(/^```(?:json)?\s*|\s*```$/g, "") : "";
@@ -175,7 +188,7 @@ export async function judgeOutcome(model: Model, rubric: string, question: strin
       return { label: "judged", passed: verdict.pass, reason: verdict.reason.trim().slice(0, 500) };
     }
   } catch {}
-  return { label: "judged", passed: false, reason: "No verdict: the model did not return pass and reason." };
+  return "No verdict: the model did not return pass and reason.";
 }
 
 /** Grades the deterministic checks, then the judge. The judge is skipped (null) only when the run failed. */
@@ -184,7 +197,7 @@ export async function gradeCase(expectation: Expectation, outcome: LoopOutcome, 
   let judged: Judged | null = null;
   if (expectation.judge !== undefined && outcome.status !== "failed") {
     judged = await judgeOutcome(model, expectation.judge, question, outcome);
-    if (!judged.passed) failures.push("judged: " + judged.reason);
+    if (!judged.passed) failures.push(judged.label + ": " + judged.reason);
   }
-  return { passed: failures.length === 0, failures, judged };
+  return { passed: failures.length === 0, failures, judged, inconclusive: judged?.label === "inconclusive" };
 }

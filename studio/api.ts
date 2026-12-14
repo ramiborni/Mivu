@@ -93,7 +93,7 @@ export type Destination = {
   createdBy: string; createdAt: string; previousSecretExpiresAt: string | null;
 };
 
-export type CaseResult = { id: string; question: string; baselinePassed: boolean; candidatePassed: boolean; failures: string[]; judged?: unknown; answer: string | null };
+export type CaseResult = { id: string; question: string; baselinePassed: boolean; candidatePassed: boolean; failures: string[]; judged?: unknown; answer: string | null; inconclusive?: true };
 export type Round = {
   draft: string; passed: boolean; violations: string[];
   size: { before: number; after: number; change: number; growth: number | null };

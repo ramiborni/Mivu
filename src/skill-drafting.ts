@@ -33,6 +33,8 @@ export type FailingCase = { id: string; question: string; failures: string[]; an
 export type CaseResult = {
   id: string; question: string; baselinePassed: boolean; candidatePassed: boolean; failures: string[];
   judged?: unknown; answer: string | null; steps: Step[];
+  /** The judge gave no verdict twice: the case does not pass, and is labelled inconclusive rather than failed. */
+  inconclusive?: true;
 };
 export type HeldOutResult = { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean };
 export type Cost = { inputTokens: number; outputTokens: number; usd: number | null };
@@ -223,7 +225,8 @@ function sizeOf(context: DraftContext, draft: string): { size: Round["size"]; vi
 function result(row: any): CaseResult {
   return { id: row.id, question: row.question, baselinePassed: row.baselinePassed, candidatePassed: row.candidatePassed,
     failures: row.candidate.failures, ...(row.candidate.judged !== undefined ? { judged: row.candidate.judged } : {}),
-    answer: row.candidate.status === "completed" ? row.candidate.answer : null, steps: row.candidate.steps };
+    answer: row.candidate.status === "completed" ? row.candidate.answer : null, steps: row.candidate.steps,
+    ...(row.candidateInconclusive ? { inconclusive: true as const } : {}) };
 }
 
 function stopOnBudget(report: { cases: any[] }) {

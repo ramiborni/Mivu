@@ -73,11 +73,26 @@ test("a judge never satisfies a write expectation alone; both must hold", async 
   expect(report.cases[0].candidate.failures).toEqual(["expected write issueCreate, none proposed"]);
 }, 30_000);
 
-test("an unreadable verdict fails the judged check", async () => {
+test("no verdict then a verdict: the judge is asked once more and its verdict counts", async () => {
+  let judgeCalls = 0;
   const { report } = await replay([{ id: "x", question: "hi", fixtures: [], expect: { judge: "Polite." } }],
-    (turn) => ({ answer: isJudge(turn) ? "sure, looks fine" : "Hello." }));
-  expect(report.cases[0].candidate.judged).toMatchObject({ label: "judged", passed: false });
+    (turn) => isJudge(turn) ? { answer: ++judgeCalls % 2 ? "sure, looks fine" : '{"pass": true, "reason": "Polite."}' } : { answer: "Hello." });
+  expect(judgeCalls).toBe(4);
+  expect(report.cases[0].candidate.judged).toEqual({ label: "judged", passed: true, reason: "Polite." });
+  expect(report.cases[0].candidatePassed).toBe(true);
+  expect(report.cases[0].candidateInconclusive).toBeUndefined();
+}, 30_000);
+
+test("no verdict twice: the case is inconclusive, does not pass, and is labelled apart from a failure", async () => {
+  let judgeCalls = 0;
+  const { report } = await replay([{ id: "x", question: "hi", fixtures: [], expect: { judge: "Polite." } }],
+    (turn) => isJudge(turn) ? (judgeCalls++, { answer: "sure, looks fine" }) : { answer: "Hello." });
+  expect(judgeCalls).toBe(4);
+  expect(report.cases[0].candidate.judged).toMatchObject({ label: "inconclusive", passed: false });
+  expect(report.cases[0].candidate.failures).toEqual(["inconclusive: No verdict: the model did not return pass and reason."]);
   expect(report.cases[0].candidatePassed).toBe(false);
+  expect(report.cases[0].candidateInconclusive).toBe(true);
+  expect(report.summary.inconclusive).toEqual(["x"]);
 }, 30_000);
 
 test("judge calls count toward the model spending cap", async () => {

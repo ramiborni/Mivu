@@ -139,14 +139,17 @@ async function replayParsed(root: string, workspace: string, proposal: Revision,
     results.push({
       id: entry.id, question: entry.question, expect: entry.expect, baseline, candidate,
       baselinePassed: baseline.failures.length === 0, candidatePassed: candidate.failures.length === 0,
+      // No verdict twice: not passed, and reported apart from a failure.
+      ...(candidate.judged?.label === "inconclusive" ? { candidateInconclusive: true } : {}),
     });
   }
   const improved = results.filter((row) => !row.baselinePassed && row.candidatePassed).map((row) => row.id);
-  const regressed = results.filter((row) => row.baselinePassed && !row.candidatePassed).map((row) => row.id);
+  const inconclusive = results.filter((row) => row.candidateInconclusive).map((row) => row.id);
+  const regressed = results.filter((row) => row.baselinePassed && !row.candidatePassed && !row.candidateInconclusive).map((row) => row.id);
   const errors = results.filter((row) => row.baseline.status === "failed" || row.candidate.status === "failed").map((row) => row.id);
-  const candidateFailures = results.filter((row) => !row.candidatePassed).map((row) => row.id);
+  const candidateFailures = results.filter((row) => !row.candidatePassed && !row.candidateInconclusive).map((row) => row.id);
   const verdict = regressed.length ? "regressed"
-    : (!errors.length && !candidateFailures.length && improved.length ? "passed" : "inconclusive");
+    : (!errors.length && !candidateFailures.length && !inconclusive.length && improved.length ? "passed" : "inconclusive");
 
   return {
     id: randomUUID(),
@@ -165,8 +168,8 @@ async function replayParsed(root: string, workspace: string, proposal: Revision,
     summary: {
       caseCount: results.length,
       baselinePassed: results.filter((row) => row.baselinePassed).length,
-      candidatePassed: results.length - candidateFailures.length,
-      improved, regressed, errors, candidateFailures,
+      candidatePassed: results.filter((row) => row.candidatePassed).length,
+      improved, regressed, errors, candidateFailures, inconclusive,
     },
     cases: results,
   };

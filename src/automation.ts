@@ -168,11 +168,15 @@ export async function automationAction(root: string, workspace: string, actor: S
     }
     requireReviewer(actor);
     if (action === "tick") {
+      // Due delivery retries (job and action.waiting) go first, as in the runtime scheduler, so they are sent without the server.
+      const retries = await retryDueDeliveries(root, workspace);
       // An approved job whose webhook is waiting for its next retry is left to `retryDueDeliveries`.
       const waiting = new Set(retryingDeliveries(root, workspace, "notification.approved").waiting);
       const ready = store.jobs().find((item) => item.state === "approved" && !waiting.has(item.id));
-      if (ready) return automationAction(root, workspace, actor, "deliver", ready.id);
-      return runDueJob(root, workspace);
+      const result: Record<string, unknown> = ready
+        ? await automationAction(root, workspace, actor, "deliver", ready.id) as Record<string, unknown>
+        : await runDueJob(root, workspace);
+      return retries.length ? { ...result, retries } : result;
     }
     if (!input) throw new ToolError("invalid_command", "Supply an automation or job ID.");
     if (action === "activate") {

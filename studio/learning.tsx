@@ -9,7 +9,8 @@ import { Icon, Pill, since } from "./ui";
 const correctionLimit = 2_000;
 const message = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
-function Tick({ passed, label }: { passed: boolean | null; label: string }) {
+function Tick({ passed, label, inconclusive }: { passed: boolean | null; label: string; inconclusive?: boolean }) {
+  if (inconclusive) return <span className="tick tone-none" role="img" aria-label={label + ": inconclusive"}>?</span>;
   if (passed === null) return <span className="tick tone-none" role="img" aria-label={label + ": not run"}>–</span>;
   return <span role="img" className={"tick tone-" + (passed ? "ok" : "bad")} aria-label={label + (passed ? ": passed" : ": failed")}>
     <Icon name={passed ? "check" : "x"} size={12} /></span>;
@@ -141,17 +142,17 @@ export function RejectForm({ connection, action, onDone, onCancel, onOpenSkill }
 }
 
 /** A case's result before and after the draft, in the columns the report's header labels. */
-function TickPair({ before, after }: { before: boolean | null; after: boolean | null }) {
-  return <><span className="tick-col"><Tick passed={before} label="before" /></span><span className="tick-col"><Tick passed={after} label="after" /></span></>;
+function TickPair({ before, after, inconclusive }: { before: boolean | null; after: boolean | null; inconclusive?: boolean }) {
+  return <><span className="tick-col"><Tick passed={before} label="before" /></span><span className="tick-col"><Tick passed={after} label="after" inconclusive={inconclusive} /></span></>;
 }
 
 function CaseRow({ kind, row }: { kind: string; row: CaseResult }) {
   return (
     <li className="round-case">
-      <TickPair before={row.baselinePassed} after={row.candidatePassed} />
+      <TickPair before={row.baselinePassed} after={row.candidatePassed} inconclusive={row.inconclusive} />
       <span className="case-kind">{kind}</span>
       <span className="grow round-q" title={row.question}>{row.question}</span>
-      {row.judged !== undefined && <span className="chip small">judged</span>}
+      {row.judged !== undefined && <span className="chip small">{row.inconclusive ? "inconclusive" : "judged"}</span>}
       {row.failures.length > 0 && <span className="round-failures">{row.failures.join("; ")}</span>}
     </li>
   );
