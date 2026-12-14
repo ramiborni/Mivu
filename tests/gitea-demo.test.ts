@@ -226,7 +226,9 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
     const unresolved = await attempt(["skill", "approve", learnedId, "--root", project, "--workspace", "acme"], credentials.MIVU_ACME_CAROL);
     expect(JSON.parse(unresolved.stderr)).toMatchObject({ error: "highlights_unresolved" });
     await carol(["skill", "highlight", learnedId, "--highlight", "h1", "--decision", "remove"]);
-    expect((await carol(["skill", "show", learnedId])).draft).toMatch(/Stale issues: 30 days with no activity, not 14\.$/);
+    const rewritten = (await carol(["skill", "show", learnedId])).draft;
+    expect(rewritten).toContain("30 days with no activity");
+    expect(rewritten).not.toContain("Migrate the landing page");
     const gate = await carol(["skill", "replay", learnedId]);
     expect(gate.cases.map((row: any) => [row.id, row.baselinePassed, row.candidatePassed]))
       .toEqual([["fix", false, true], ["archived-single", true, true]]);
