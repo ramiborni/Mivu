@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "cases": [
+    {
+      "id": "archived-single",
+      "question": "Is acme/docs-site still in use?",
+      "fixtures": [
+        {
+          "tool": "repoGet",
+          "args": {
+            "owner": "acme",
+            "repo": "docs-site"
+          },
+          "result": {
+            "full_name": "acme/docs-site",
+            "description": "Product documentation",
+            "private": true,
+            "archived": true,
+            "open_issues_count": 0
+          }
+        }
+      ],
+      "expect": {
+        "calls": [
+          {
+            "tool": "repoGet",
+            "args": {
+              "owner": "acme",
+              "repo": "docs-site"
+            }
+          }
+        ],
+        "contains": [
+          "retired",
+          "#platform-team"
+        ]
+      }
+    }
+  ]
+}

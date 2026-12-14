@@ -10,6 +10,7 @@
  * Everything lives in .demo/gitea under the repository root and is recreated on each run.
  * The accounts, passwords, and tokens are throwaway values for a loopback-only Gitea.
  */
+import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -179,6 +180,21 @@ try {
     ["Add a dashboard for deploy times", soon]]) {
     await api("POST", "/repos/acme/infra/issues", alice.basic, { title, due_date: due });
   }
+  step("Seeding acme/web issues last active 60, 45, 20 and 3 days ago");
+  await repo("acme", alice, "web", "Marketing website");
+  await api("POST", "/repos/acme/web/labels", alice.basic, { name: "stale", color: "#9e9e9e", description: "No activity for 30 days" });
+  const web = [["Migrate the landing page", 60], ["Compress the hero images", 45], ["Fix the broken footer links", 20], ["Update the pricing page", 3]] as const;
+  for (const [title] of web) await api("POST", "/repos/acme/web/issues", alice.basic, { title });
+  // Gitea's API cannot backdate activity, so the demo sets each issue's timestamps in Gitea's own database.
+  const giteaDb = new Database(join(hostDir, "gitea.db"));
+  try {
+    giteaDb.run("PRAGMA busy_timeout = 10000");
+    const repoId = giteaDb.query<{ id: number }, []>("SELECT id FROM repository WHERE owner_name = 'acme' AND lower_name = 'web'").get()!.id;
+    web.forEach(([, days], index) => {
+      const at = Math.floor(Date.now() / 1000) - days * 86_400;
+      giteaDb.run("UPDATE issue SET created_unix = ?, updated_unix = ? WHERE repo_id = ? AND \"index\" = ?", [at, at, repoId, index + 1]);
+    });
+  } finally { giteaDb.close(); }
   await repo("acme", alice, "legacy-portal", "Old customer portal", { issues: 1, archived: true });
   await repo("globex", bob, "storefront", "Online store frontend", { issues: 1 });
   await repo("globex", bob, "old-site", "Previous marketing site", { archived: true });
@@ -224,6 +240,10 @@ try {
   await Bun.write(join(project, ".mivu", "runtime-policy.json"), JSON.stringify({
     schemaVersion: 1, workspaces: { acme: { tools: [...reads, ...writes] }, globex: { tools: [...reads] } },
   }, null, 2) + "\n");
+
+  // Held-out cases every skill drafted from a correction must not regress (replayed by `mivu skill replay <id>`).
+  await mkdir(join(project, ".mivu", "held-out"), { recursive: true });
+  await Bun.write(join(project, ".mivu", "held-out", "acme.json"), Bun.file(join(import.meta.dir, "held-out.json")));
 
   const evaluation = {
     MIVU_SKILLS_TOKEN: env.MIVU_ACME_ALICE, MIVU_EVAL_CONTROL_TOKEN: env.MIVU_GLOBEX_BOB, MIVU_EVAL_DENIED_TOKEN: env.MIVU_ACME_EVE,
