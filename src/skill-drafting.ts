@@ -369,7 +369,7 @@ export async function draftFromCorrection(root: string, workspace: string, actor
       break;
     }
     try {
-      const round = await draftRound(Object.assign(context, { variations }), { model, cost, accepted,
+      const round = await draftRound({ ...context, variations }, { model, cost, accepted,
         ...(previous ? { previous: previous.draft, failures: failingCases(previous) } : {}) });
       rounds.push(round);
       // A case that could not be replayed stops drafting: a new draft would meet the same host or refusal.

@@ -26,6 +26,9 @@ export type FixCase = { id: string; question: string; today?: string; requester?
 export type Highlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
 export type Learning = { proposalId: string; correctionId: string; fixCase: FixCase; highlights: Highlight[] };
 
+/** The operator's held-out case file for a workspace, unless another file is named. */
+const heldOutPath = (root: string, workspace: string) => join(root, ".mivu", "held-out", workspace + ".json");
+
 function withDb<T>(root: string, fn: (db: Database) => T): T {
   const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
   try {
@@ -153,7 +156,7 @@ export function checkApproval(root: string, workspace: string, store: Store, pro
 
 /** The workspace's held-out cases: the operator's file (`.mivu/held-out/<ws>.json` by default) plus retained fix cases. */
 export async function heldOutCases(root: string, workspace: string, file?: string): Promise<{ schemaVersion: 2; cases: unknown[] } | null> {
-  const path = file ?? join(root, ".mivu", "held-out", workspace + ".json");
+  const path = file ?? heldOutPath(root, workspace);
   let cases: unknown[] = [];
   if (file || existsSync(path)) {
     const data = await Bun.file(path).json().catch(() => {
@@ -184,7 +187,7 @@ export async function heldOutCases(root: string, workspace: string, file?: strin
 export async function saveHeldOutReads(root: string, workspace: string, fetched: FetchedReads, file?: string) {
   const ids = Object.keys(fetched);
   if (!ids.length) return;
-  const path = file ?? join(root, ".mivu", "held-out", workspace + ".json");
+  const path = file ?? heldOutPath(root, workspace);
   const inFile = new Set<string>();
   if (existsSync(path)) {
     const data = await Bun.file(path).json().catch(() => null);
