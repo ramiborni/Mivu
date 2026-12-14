@@ -229,7 +229,8 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
     const staleSkill = corrected.draft.skill;
     expect(corrected.draft.rounds.map((round: any) => [round.passed, round.cases.fix.baselinePassed, round.cases.fix.candidatePassed]))
       .toEqual([[false, false, false], [true, false, true]]);
-    expect(corrected.draft.rounds[1].cases.heldOut).toEqual([{ id: "archived-single", baselinePassed: true, candidatePassed: true, regressed: false }]);
+    expect(corrected.draft.rounds[1].cases.heldOut).toEqual([{ id: "archived-single", baselinePassed: true, candidatePassed: true, regressed: false,
+      failures: { before: [], after: [] } }]);
     const learnedId = corrected.draft.proposalId;
     const carol = (args: string[]) => acme(args, credentials.MIVU_ACME_CAROL);
     const shown = await carol(["skill", "show", learnedId]);

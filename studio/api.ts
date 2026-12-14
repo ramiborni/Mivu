@@ -97,7 +97,9 @@ export type CaseResult = { id: string; question: string; baselinePassed: boolean
 export type Round = {
   draft: string; passed: boolean; violations: string[];
   size: { before: number; after: number; change: number; growth: number | null };
-  cases: { fix: CaseResult | null; variations: CaseResult[]; heldOut: { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean }[] };
+  cases: { fix: CaseResult | null; variations: CaseResult[]; heldOut: { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean;
+    /** Absent on records drafted before held-out failure reasons were kept. */
+    failures?: { before: string[]; after: string[] }; error?: { error: string; message: string } }[] };
   cost: { inputTokens: number; outputTokens: number; usd: number | null };
 };
 /** The improve loop's record for one correction: every round, and the proposal it produced (or none). */

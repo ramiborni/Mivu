@@ -144,7 +144,7 @@ test("a run correction revises the skill the run used, replays accepted variatio
     await expect(draftFromCorrection(root, "team-a", peer, correction.id)).rejects.toMatchObject({ code: "draft_denied" });
     const heldOut = join(root, "held-out.json");
     await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [{ id: "secret-case", question: "HELD-OUT question about issue 9",
-      fixtures: [], expect: { notContains: ["error"] } }] }));
+      requester: "dev-a", fixtures: [], expect: { notContains: ["error"] } }] }));
     await expect(draftFromCorrection(root, "team-a", contributor, correction.id, { accept: ["v9"] })).rejects.toMatchObject({ code: "invalid_request" });
     const record = await draftFromCorrection(root, "team-a", contributor, correction.id, { accept: ["v1"], heldOut });
     expect(record.skill).toBe("issue-status");
@@ -154,7 +154,8 @@ test("a run correction revises the skill the run used, replays accepted variatio
     const [round] = record.rounds;
     expect(round.cases.fix).toMatchObject({ baselinePassed: false, candidatePassed: true, judged: { label: "judged", passed: true } });
     expect(round.cases.variations.map(({ id, question }) => [id, question])).toEqual([["v1", "Has issue 7 gone stale?"]]);
-    expect(round.cases.heldOut).toEqual([{ id: "secret-case", baselinePassed: true, candidatePassed: true, regressed: false }]);
+    expect(round.cases.heldOut).toEqual([{ id: "secret-case", baselinePassed: true, candidatePassed: true, regressed: false,
+      failures: { before: [], after: [] } }]);
     expect(round.size.before).toBe(seed.length);
     expect(record.status).toBe("proposed");
     const drafting = model.requests.filter((request) => request.messages[0].content.startsWith("You write a Mivu"));
@@ -168,6 +169,45 @@ test("a run correction revises the skill the run used, replays accepted variatio
     expect(shown).toMatchObject({ skill: "issue-status", drafting: { id: record.id, correctionId: correction.id } });
   });
 }, 60_000);
+
+test("held-out cases keep their failure reasons before and after, shown by skill show; a case without a requester that needs a new read errors, never regresses", async () => {
+  const seed = "Say whether the issue is stale. Issues idle for 30 days are stale.";
+  await withProject(route({ agent: reader, draft: () => "## other-skill\nSay whether the issue is stale. Idle 40 days means stale.",
+    judge: (turn) => turn.question.includes("Answer:\nIssue 7 is stale.") }), async (root, _model, env) => {
+    promoteSkill(root, "issue-status", seed);
+    const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
+    const correction = correctRun(root, "team-a", contributor, run.id, "Issue 7 has had no activity for 40 days, so it is stale.");
+    const heldOut = join(root, "held-out.json");
+    await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [
+      { id: "goes-stale", question: "Is issue 7 stale yet?", requester: "dev-a", fixtures: [], expect: { contains: ["stale"] } },
+      { id: "no-requester", question: "Is issue 7 stale now?", fixtures: [], expect: { notContains: ["stale"] } },
+    ] }));
+    const record = await draftFromCorrection(root, "team-a", contributor, correction.id, { heldOut });
+    const [stale, orphan] = record.rounds[0].cases.heldOut;
+    expect(stale).toEqual({ id: "goes-stale", baselinePassed: false, candidatePassed: true, regressed: false,
+      failures: { before: ["answer lacks: stale"], after: [] } });
+    expect(orphan).toMatchObject({ id: "no-requester", regressed: false, error: { error: "replay_requester_missing" } });
+    expect(orphan.error!.message).toContain("requester");
+    const shown: any = await runJson([process.execPath, "run", "--silent", "mivu", "skill", "show", record.proposalId!, "--root", root,
+      "--workspace", "team-a"], { ...env, MIVU_SKILLS_TOKEN: "sd-dev" }, project);
+    expect(shown.drafting.rounds[0].cases.heldOut[0].failures).toEqual({ before: ["answer lacks: stale"], after: [] });
+  });
+}, 60_000);
+
+test("a held-out requester must be a workspace member", async () => {
+  await withProject(route({ agent: reader }), async (root) => {
+    promoteSkill(root, "issue-status", "Say whether the issue is stale.");
+    const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
+    const correction = correctRun(root, "team-a", contributor, run.id, "It is stale.");
+    const heldOut = join(root, "held-out.json");
+    await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [
+      { id: "stranger", question: "Is issue 7 stale?", requester: "nobody", fixtures: [], expect: { contains: ["stale"] } }] }));
+    const error: any = await draftFromCorrection(root, "team-a", contributor, correction.id, { heldOut }).catch((e) => e);
+    expect(error).toMatchObject({ code: "invalid_replay_cases" });
+    expect(error.message).toContain("nobody");
+    expect(error.message).toContain("requester");
+  });
+}, 30_000);
 
 test("a draft over 20% growth does not pass and is not replayed", async () => {
   const seed = "x".repeat(100);

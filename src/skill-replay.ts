@@ -23,7 +23,7 @@ export type FetchedReads = Record<string, Fixture[]>;
 
 /** A case that cannot be replayed: the host is unreachable or the requester can no longer read. Not a failed draft. */
 export class ReplayCaseError extends Error {
-  constructor(readonly code: "replay_read_refused" | "replay_host_unreachable" | "replay_case_full", message: string) { super(message); }
+  constructor(readonly code: "replay_read_refused" | "replay_host_unreachable" | "replay_case_full" | "replay_requester_missing", message: string) { super(message); }
 }
 type Observation = LoopOutcome & { failures: string[]; judged?: Judged | null };
 /** Why a case could not be replayed: reported apart from a failed draft. */
@@ -156,7 +156,7 @@ export async function saveReadsToFile(file: string, fetched: FetchedReads) {
 }
 
 function fixtureDispatch(fixtures: Fixture[], fetch?: (name: string, args: ReadonlyMap<string, string>) => Promise<Fixture>,
-  saved?: Fixture[]) {
+  saved?: Fixture[], missingRequester = false) {
   return async (name: string, args: ReadonlyMap<string, string>) => {
     const matches = (item: Fixture) => item.tool === name
       && Object.entries(item.args ?? {}).every(([key, value]) => args.get(key) === value);
@@ -168,6 +168,10 @@ function fixtureDispatch(fixtures: Fixture[], fetch?: (name: string, args: Reado
       fixture = await fetch(name, args);
       fixtures.push(fixture); // The other side of the comparison (and later rounds) reuse it.
       saved?.push(fixture);
+    }
+    if (!fixture && missingRequester) {
+      throw new ReplayCaseError("replay_requester_missing", "Replay needed a read the case had not recorded (" + name + "), and the case "
+        + "names no `requester` to fetch it as. Add a `requester` field naming a workspace member to the case.");
     }
     if (!fixture) throw new ToolError("fixture_missing", "The replay case has no recorded response for this call.");
     if (fixture.status === 401 || fixture.status === 403) throw new ToolError("host_denied", "The host denied the tool call.", fixture.status);
@@ -193,15 +197,22 @@ export async function replaySkill(root: string, workspace: string, proposal: Rev
  * Replays an in-memory version 2 case set (see `parseCases`) through `model`, so a caller such as skill drafting can
  * count the replay's spending (and its cap) together with its own model calls.
  */
-export async function replayCaseSet(root: string, workspace: string, proposal: Revision, data: unknown, model: Model) {
+export async function replayCaseSet(root: string, workspace: string, proposal: Revision, data: unknown, model: Model,
+  options: ReplayOptions = {}) {
   const { definitions } = await openHttpToolSession(root);
   const cases = parseCases(data, new Set(definitions.map(({ function: definition }) => definition.name)));
   const digest = createHash("sha256").update(JSON.stringify(data)).digest("hex");
-  return replayParsed(root, workspace, proposal, definitions, cases, digest, model);
+  return replayParsed(root, workspace, proposal, definitions, cases, digest, model, options);
 }
 
+/**
+ * `requireRequester`: a case without a requester that needs a read it has not recorded errors (`replay_requester_missing`)
+ * instead of answering the agent with a missing fixture. Held-out cases use it, so such a case never counts as a regression.
+ */
+export type ReplayOptions = { requireRequester?: boolean };
+
 async function replayParsed(root: string, workspace: string, proposal: Revision, definitions: ToolDefinition[],
-  cases: ReplayCase[], digest: string, model: Model) {
+  cases: ReplayCase[], digest: string, model: Model, options: ReplayOptions = {}) {
   const active = activeSkills(root, workspace);
   const baselineSkills: AppliedSkill[] = active;
   const candidateSkills: AppliedSkill[] = [
@@ -225,7 +236,7 @@ async function replayParsed(root: string, workspace: string, proposal: Revision,
     let outcome: LoopOutcome;
     try {
       outcome = await runAgentLoop({
-        model, tools: definitions, writes, dispatch: fixtureDispatch(entry.fixtures, fetch, saved), workspace,
+        model, tools: definitions, writes, dispatch: fixtureDispatch(entry.fixtures, fetch, saved, !fetch && options.requireRequester === true), workspace,
         messages: agentMessages(entry.question, { workspace, skills, today: entry.today }),
       });
     } catch (error) {

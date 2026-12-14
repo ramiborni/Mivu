@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Step } from "./agent-loop";
 import { isRecord, ToolError } from "./http-tool";
 import { openModel, type Model } from "./model";
-import { requireReviewer, type SkillActor } from "./skill-policy";
+import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
 import { mergeFixtures, replayCaseSet, saveReadsToFile, type FetchedReads } from "./skill-replay";
 import type { openSkillStore } from "./skill-store";
 
@@ -161,6 +161,13 @@ export async function heldOutCases(root: string, workspace: string, file?: strin
     });
     if (!isRecord(data) || !Array.isArray(data.cases)) throw new ToolError("invalid_replay_cases", "Provide a version 2 held-out case file.");
     cases = data.cases;
+    for (const item of cases) {
+      const requester = isRecord(item) ? item.requester : undefined;
+      if (typeof requester !== "string") continue;
+      try { await loadWorkspaceActor(root, workspace, requester); }
+      catch { throw new ToolError("invalid_replay_cases", "Held-out case " + String((item as { id?: unknown }).id) + " names requester "
+        + requester + ", who is not a member of workspace " + workspace + "."); }
+    }
   }
   const ids = new Set(cases.map((item) => isRecord(item) ? item.id : null));
   const stored = withDb(root, (db) => db.query<{ record: string }, [string]>("SELECT record FROM held_out_cases WHERE workspace = ? ORDER BY rowid")
@@ -214,7 +221,8 @@ export async function replayLearned(root: string, workspace: string, store: Stor
   if (!record) throw new ToolError("invalid_command", "Supply --cases: this proposal was not drafted from a correction.");
   const proposal = store.show(proposalId);
   const held = await heldOutCases(root, workspace);
-  const report = await replayCaseSet(root, workspace, proposal, { schemaVersion: 2, cases: [record.fixCase, ...(held?.cases ?? [])] }, openModel());
+  const report = await replayCaseSet(root, workspace, proposal, { schemaVersion: 2, cases: [record.fixCase, ...(held?.cases ?? [])] }, openModel(),
+    { requireRequester: true });
   const { [record.fixCase.id]: fixReads, ...heldReads } = report.fetched;
   saveFixCaseReads(root, workspace, proposalId, fixReads);
   await saveHeldOutReads(root, workspace, heldReads);

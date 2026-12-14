@@ -49,7 +49,9 @@ export type CaseResult = {
   /** The case could not be replayed (a refused read, an unreachable host): neither passed nor failed. */
   error?: CaseError;
 };
-export type HeldOutResult = { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean; error?: CaseError };
+/** `failures`: why the case failed with the current skills (before) and with the draft (after); empty when it passed. */
+export type HeldOutResult = { id: string; baselinePassed: boolean; candidatePassed: boolean; regressed: boolean;
+  failures: { before: string[]; after: string[] }; error?: CaseError };
 export type Cost = { inputTokens: number; outputTokens: number; usd: number | null };
 export type Round = {
   draft: string; passed: boolean; violations: string[];
@@ -295,7 +297,7 @@ export async function draftRound(context: DraftContext, input: {
     cases.fix = result(replay.cases[0]);
     cases.variations = replay.cases.slice(1).map(result);
     if (context.heldOut) {
-      const held = await replayCaseSet(context.root, context.workspace, revision, context.heldOut, input.model);
+      const held = await replayCaseSet(context.root, context.workspace, revision, context.heldOut, input.model, { requireRequester: true });
       stopOnBudget(held);
       // Each held-out case keeps its own reads; none reach the fix case or the drafting prompt.
       const fetched = held.fetched as FetchedReads;
@@ -306,7 +308,8 @@ export async function draftRound(context: DraftContext, input: {
       }
       await saveHeldOutReads(context.root, context.workspace, fetched, context.heldOutFile);
       cases.heldOut = held.cases.map((row: any) => ({ id: row.id, baselinePassed: row.baselinePassed, candidatePassed: row.candidatePassed,
-        regressed: row.baselinePassed && !row.candidatePassed && !row.caseError, ...(row.caseError ? { error: row.caseError } : {}) }));
+        regressed: row.baselinePassed && !row.candidatePassed && !row.caseError,
+        failures: { before: row.baseline.failures ?? [], after: row.candidate.failures ?? [] }, ...(row.caseError ? { error: row.caseError } : {}) }));
     }
   }
   const passed = !violations.length && !!cases.fix?.candidatePassed && cases.variations.every((item) => item.candidatePassed);

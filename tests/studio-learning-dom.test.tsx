@@ -27,7 +27,8 @@ const round = { draft: "Idle 40 days means stale.", passed: true, violations: []
   cases: { fix: { id: "fix", question: "Is issue 7 stale?", baselinePassed: false, candidatePassed: true, failures: [], answer: "Issue 7 is stale.", judged: { pass: true } },
     variations: [{ id: "v1", question: "Has issue 7 gone stale?", baselinePassed: false, candidatePassed: false, failures: ["judged: still says open"], answer: null },
       { id: "v2", question: "Is issue 7 idle?", baselinePassed: false, candidatePassed: false, failures: ["inconclusive: No verdict: model_error."], answer: null, judged: {}, inconclusive: true }],
-    heldOut: [{ id: "h-1", baselinePassed: true, candidatePassed: true, regressed: false }] },
+    heldOut: [{ id: "h-1", baselinePassed: true, candidatePassed: true, regressed: false, failures: { before: [], after: [] } },
+      { id: "h-2", baselinePassed: false, candidatePassed: false, regressed: false, failures: { before: ["answer lacks: retired"], after: ["answer includes: open"] } }] },
   cost: { inputTokens: 1200, outputTokens: 300, usd: null } };
 const draftRecord = { id: "d-1", correctionId: "c-1", status: "proposed", proposalId: "p-1", skill: "issue-status",
   revises: { skill: "issue-status", proposalId: "p-0", revision: 1 }, createdBy: "dev-a", createdAt: now, model: "scripted", rounds: [round] };
@@ -205,7 +206,10 @@ describe("a skill proposal drafted from a correction", () => {
     expect(report.textContent).toContain("Round 1");
     expect(report.textContent).toContain("1,200 in / 300 out tokens");
     expect(report.textContent).toContain("80 → 84 characters (+4, +5%)");
-    expect([...report.querySelectorAll(".case-kind")].map((e) => e.textContent)).toEqual(["fix", "variation", "variation", "held-out"]);
+    expect([...report.querySelectorAll(".case-kind")].map((e) => e.textContent)).toEqual(["fix", "variation", "variation", "held-out", "held-out"]);
+    // A held-out case shows why it failed, before and after.
+    expect(report.textContent).toContain("before: answer lacks: retired");
+    expect(report.textContent).toContain("after: answer includes: open");
     expect(report.textContent).toContain("judged");
     expect(report.querySelector("[aria-label='after: inconclusive']")).not.toBeNull();
     expect([...report.querySelectorAll(".chip")].map((e) => e.textContent)).toContain("inconclusive");

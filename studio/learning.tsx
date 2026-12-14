@@ -195,6 +195,13 @@ export function DraftingReport({ record }: { record: DraftRecord }) {
                   <TickPair before={row.baselinePassed} after={row.candidatePassed} />
                   <span className="case-kind">held-out</span><span className="grow mono">{row.id}</span>
                   {row.regressed && <Pill value="regressed" />}
+                  {(row.failures?.before.length || row.failures?.after.length) ? (
+                    <span className="round-failures">{[
+                      ...(row.failures.before.length ? ["before: " + row.failures.before.join("; ")] : []),
+                      ...(row.failures.after.length ? ["after: " + row.failures.after.join("; ")] : []),
+                    ].join(" · ")}</span>
+                  ) : null}
+                  {row.error && <span className="round-failures">{row.error.message}</span>}
                 </li>
               ))}
             </ul>
