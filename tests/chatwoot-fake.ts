@@ -101,7 +101,8 @@ export function startFakeChatwoot(platformToken: string) {
         if (!contact || !inbox || contact.id !== body.contact_id) return json({ message: "source_id is invalid" }, 422);
         const display = conversations.filter((entry) => entry.account_id === accountId).length + 1;
         const conversation: Conversation = { id: conversations.length + 1, display_id: display, account_id: accountId, inbox_id: inbox.id,
-          status: "open", assignee_id: null, contact_id: contact.id, messages: body.message ? [{ content: body.message.content, message_type: 0, private: false, sender_id: null }] : [] };
+          // Chatwoot assigns a conversation an agent creates to that agent.
+          status: "open", assignee_id: user.id, contact_id: contact.id, messages: body.message ? [{ content: body.message.content, message_type: 0, private: false, sender_id: null }] : [] };
         conversations.push(conversation);
         return json({ id: display, account_id: accountId, inbox_id: inbox.id });
       }
@@ -120,7 +121,9 @@ export function startFakeChatwoot(platformToken: string) {
           const { messages, display_id, contact_id, ...entry } = conversation;
           // Like Chatwoot, the details carry the customer as meta.sender.
           const contact = contacts.find((item) => item.id === contact_id)!;
-          return json({ ...entry, id: display_id, messages, meta: { sender: { id: contact.id, name: contact.name, email: contact.email } } });
+          const assignee = users.find((item) => item.id === entry.assignee_id);
+          return json({ ...entry, id: display_id, messages, meta: { sender: { id: contact.id, name: contact.name, email: contact.email },
+            assignee: assignee ? { id: assignee.id, name: assignee.name, email: assignee.email } : null } });
         }
         if (request.method === "GET" && one[2] === "messages") return json({ payload: conversation.messages });
         if (request.method === "POST" && one[2] === "messages") {

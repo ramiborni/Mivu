@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Step } from "./agent-loop";
 import { isRecord, ToolError } from "./http-tool";
-import { openModel } from "./model";
+import { openModel, type Model } from "./model";
 import { requireReviewer, type SkillActor } from "./skill-policy";
 import { replayCaseSet } from "./skill-replay";
 import type { openSkillStore } from "./skill-store";
@@ -13,7 +13,8 @@ import type { openSkillStore } from "./skill-store";
  * Review gates for skill proposals drafted from a correction (the learning loop):
  *
  * - Highlighted values: scalar values from the run trace's tool results that appear verbatim in the draft. Approval is
- *   refused while any is unresolved; "remove" takes the value out of the draft and requires a fresh replay of the fix case.
+ *   refused while any is unresolved; "remove" has the workspace model rewrite only the sentences holding the value (one
+ *   call, under the spending cap), checks the value is gone, and requires a fresh replay of the fix case.
  * - Promotion gate: the latest replay of the exact draft must pass the fix case with no held-out regressions.
  * - Held-out store: after promotion the fix case joins the workspace's persistent held-out set, replayed by later proposals.
  *
@@ -86,9 +87,18 @@ function save(root: string, workspace: string, record: Learning) {
     [JSON.stringify(record), workspace, record.proposalId]));
 }
 
-/** A reviewer keeps or removes a highlighted value. Remove takes every occurrence out of the pending draft. */
-export function resolveHighlight(root: string, workspace: string, store: Store, actor: SkillActor, proposalId: string,
-  highlightId: string, decision: string) {
+/** The rewrite prompt for removing a value: only the sentences holding it change, so no debris like `"Dear ," ()` is left. */
+function redactionMessages(draft: string, value: string) {
+  return [
+    { role: "system", content: "You remove a customer value from a Mivu workspace skill. Rewrite only the sentences that contain the value "
+      + "so they read naturally without it, and keep every other line exactly as it is. Reply with only the full Markdown text of the skill." },
+    { role: "user", content: "Value to remove:\n" + value + "\n\nSkill:\n" + draft },
+  ];
+}
+
+/** A reviewer keeps or removes a highlighted value. Remove has the model rewrite the affected sentences without it. */
+export async function resolveHighlight(root: string, workspace: string, store: Store, actor: SkillActor, proposalId: string,
+  highlightId: string, decision: string, model?: Model) {
   requireReviewer(actor);
   if (decision !== "keep" && decision !== "remove") throw new ToolError("invalid_request", "Resolve a highlight with keep or remove.");
   const proposal = store.show(proposalId);
@@ -99,8 +109,13 @@ export function resolveHighlight(root: string, workspace: string, store: Store, 
   if (highlight.decision === decision) return record;
   if (highlight.decision === "remove") throw new ToolError("highlight_already_resolved", "The value was already removed from the draft.");
   if (decision === "remove") {
-    const draft = proposal.draft.split(highlight.value).join("").replace(/[ \t]{2,}/g, " ").trim();
+    const message = await (model ?? openModel()).complete({ messages: redactionMessages(proposal.draft, highlight.value) });
+    const draft = (typeof message.content === "string" ? message.content : "").trim().replace(/^```[a-z]*\s*\n?|\n?\s*```$/g, "").trim();
     if (!draft) throw new ToolError("invalid_skill_draft", "Removing the value would leave an empty draft.");
+    if (draft.length > 16_000) throw new ToolError("invalid_skill_draft", "The rewritten draft exceeds 16000 characters.");
+    if (draft.includes(highlight.value)) {
+      throw new ToolError("highlight_still_present", "The model's rewrite still contains the value; the draft is unchanged. Try again or edit the draft by hand.");
+    }
     store.reviseDraft(proposalId, draft);
   }
   highlight.decision = decision;

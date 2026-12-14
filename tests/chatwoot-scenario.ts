@@ -13,6 +13,11 @@ export function supportAgent(turn: Turn): Reply {
   // The 0.3 learning loop's own model calls: suggested variations, the skill drafter and the judge.
   if (turn.system.startsWith("You suggest test questions")) return { answer: JSON.stringify({ variations: [] }) };
   if (turn.system.startsWith("You write a Mivu workspace skill")) return { answer: toneDraft(turn.question) };
+  if (turn.system.startsWith("You remove")) {
+    // Rewrites the sentence holding the value; every other line is kept.
+    const [, value, skill] = turn.question.match(/^Value to remove:\n(.*)\n\nSkill:\n([\s\S]*)$/)!;
+    return { answer: skill.split("\n").map((line) => line.includes(value) ? "- Use a formal tone in every reply." : line).join("\n") };
+  }
   if (turn.system.startsWith("You grade")) {
     const informal = /\b(hey|lol|ur)\b/i.test(turn.question.split("Proposed write:")[1] ?? "");
     return { answer: JSON.stringify({ pass: !informal, reason: informal ? "The reply is slangy and casual." : "The reply is formal." }) };
@@ -131,17 +136,22 @@ export async function walkthrough(project: string, env: Record<string, string>) 
     expect(fix).toMatchObject({ id: "fix", baselinePassed: false, candidatePassed: true, judged: { label: "judged", passed: true } });
     const learned = rejected.draft.proposalId;
     const shown = await as(env.MIVU_ACME_OLIVIA, ["skill", "show", learned]);
-    expect(shown.highlights.map((item: any) => item.value).sort()).toEqual(["Customer 4", "customer4@example.invalid"]);
+    // The customer's name and email are highlighted. Other trace values that the skill already held (Chatwoot returns the
+    // assignee, "Olivia Admin") can be highlighted too; olivia keeps those and removes the customer's.
+    const customer = ["Customer 4", "customer4@example.invalid"];
+    expect(shown.highlights.map((item: any) => item.value)).toEqual(expect.arrayContaining(customer));
     expect((await as(env.MIVU_ACME_OLIVIA, ["skill", "approve", learned])).error).toBe("highlights_unresolved");
     for (const highlight of shown.highlights) {
-      await as(env.MIVU_ACME_OLIVIA, ["skill", "highlight", learned, "--highlight", highlight.id, "--decision", "remove"]);
+      await as(env.MIVU_ACME_OLIVIA, ["skill", "highlight", learned, "--highlight", highlight.id,
+        "--decision", customer.includes(highlight.value) ? "remove" : "keep"]);
     }
     const replayed = await as(env.MIVU_ACME_OLIVIA, ["skill", "replay", learned]);
     expect(replayed.cases.find((item: any) => item.id === "fix")).toMatchObject({ candidatePassed: true });
     await as(env.MIVU_ACME_OLIVIA, ["skill", "approve", learned]);
     expect(await as(env.MIVU_ACME_OLIVIA, ["skill", "promote", learned])).toMatchObject({ skill: "acme-conversations", revision: 2 });
     const promoted = (await as(env.MIVU_ACME_OLIVIA, ["skill", "show", learned])).draft as string;
-    expect(promoted).toContain("formal tone");
+    expect(promoted).toContain("- Use a formal tone in every reply.");
+    expect(promoted).not.toMatch(/"Dear ,"|\(\)/);
     for (const value of ["Customer 4", "customer4", "example.invalid"]) expect(promoted).not.toContain(value);
     // New runs follow the promoted skill.
     const formal = await as(env.MIVU_ACME_ALICE, ["run", "Answer the customer in acme conversation 4 about their refund."]);

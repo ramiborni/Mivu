@@ -233,7 +233,7 @@ export function startRuntimeServer(root: string, port = 0,
   return server;
 }
 
-const conflicts = ["highlight_already_resolved", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
+const conflicts = ["highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
 function failed(error: unknown) {
@@ -304,7 +304,7 @@ async function handleHighlight(root: string, request: Request, workspace: string
       throw new ToolError("invalid_request", "Supply a decision: keep or remove.");
     }
     const store = openSkillStore(root, workspace);
-    try { return json(resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision)); }
+    try { return json(await resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision)); }
     finally { store.close(); }
   } catch (error) {
     return failed(error);
