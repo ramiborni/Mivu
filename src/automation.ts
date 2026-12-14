@@ -205,13 +205,10 @@ export async function automationAction(root: string, workspace: string, actor: S
       if (outcome.state === "uncertain") return store.uncertain(job.id);
       throw new ToolError("destination_rejected", "The destination refused the delivery.", outcome.status ?? undefined);
     };
-    if (action === "reconcile" && route) {
-      if (!["approved", "uncertain"].includes(job.state)) throw new ToolError("job_not_reconcilable", "No delivery needs reconciliation.");
-      // A webhook reconcile re-sends under the same delivery ID, so a receiver that already has it discards the copy.
-      return await sendWebhook();
-    }
     if (action === "reconcile") {
       if (!["approved", "uncertain"].includes(job.state)) throw new ToolError("job_not_reconcilable", "No delivery needs reconciliation.");
+      // A webhook reconcile re-sends under the same delivery ID, so a receiver that already has it discards the copy.
+      if (route) return await sendWebhook();
       const receipt = destination(root, job.id);
       return receipt ? store.delivered(job.id, receipt) : store.uncertain(job.id);
     }

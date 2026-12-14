@@ -37,7 +37,7 @@ Mivu gives an existing application agents that act with each user's own permissi
 
 0.2 does not include multi-step write plans, OAuth or SSO-issued tokens, or a tagged release.
 
-## 0.3 — learning from corrections, automations that write (in progress on `v0.3`)
+## 0.3 — learning from corrections, automations that write (on `main`)
 
 - **Corrections.** `mivu run correct` (or **Correct this** in Studio) and a rejection's reason, suggested body and draft flag record a correction; every correction is kept as a possible case.
 - **The improve loop.** The workspace model drafts a new skill, or a revision of the active skill the run used, from the correction and the run's trace. Mivu replays it on a fix case and up to 2 variations, feeds failing traces back, and revises for at most 3 rounds. Held-out cases never reach the drafting model. Drafts stay under 16,000 characters and grow at most 20% per revision, and drafting counts toward the spending cap.
@@ -50,6 +50,11 @@ Mivu gives an existing application agents that act with each user's own permissi
 - **Runtime API, all nine SDKs, the CLI and Studio** expose corrections, drafting results, skill health, allowlists, pause state and destinations.
 - **Demos:** Gitea (a correction teaches the 30-day stale rule; a daily automation proposes labels and delivers to a local receiver) and Chatwoot (a reply rejected as too informal becomes a tone skill gated by a judged case).
 - **Still to record:** the live OpenRouter and Ollama runs, moved from 0.2.
+
+### 0.3.1 — fixes
+
+- A webhook attempt is claimed before it is sent, so two runtimes (or a scheduler and a reconcile) never send the same delivery at once, and the attempt count stays exact. A delivery whose sender stopped mid-send retries after a 30-second lease.
+- A public destination is sent to the address that passed the private-address check, so a host name cannot resolve to a public address at the check and a private one at the send.
 
 ## Next: 0.4
 

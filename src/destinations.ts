@@ -125,8 +125,13 @@ export function isPrivateAddress(address: string) {
   return ip === "::" || ip === "::1" || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
 }
 
-async function refusePrivate(url: URL, allowPrivate: boolean) {
-  if (allowPrivate) return;
+/**
+ * Resolves the destination's host once and refuses private, loopback and link-local answers. Returns the URL to connect
+ * to: for a public destination, the host is replaced by the address that was checked, so the connection cannot be
+ * steered elsewhere by a second lookup (DNS rebinding). The original host still goes in `Host` and the TLS server name.
+ */
+async function pinnedTarget(url: URL, allowPrivate: boolean): Promise<{ target: URL; host?: string; serverName?: string }> {
+  if (allowPrivate) return { target: url };
   const host = url.hostname.replace(/^\[|\]$/g, "");
   let addresses: string[];
   try { addresses = isIP(host) ? [host] : (await lookup(host, { all: true })).map(({ address }) => address); }
@@ -134,6 +139,14 @@ async function refusePrivate(url: URL, allowPrivate: boolean) {
   if (!addresses.length || addresses.some(isPrivateAddress)) {
     throw new ToolError("destination_private_denied", "The destination resolves to a private, loopback or link-local address.");
   }
+  return isIP(host) ? { target: url } : pinTo(url, addresses[0]);
+}
+
+/** The request target for `url` connected to `address`, with the original host kept for `Host` and TLS. */
+export function pinTo(url: URL, address: string) {
+  const target = new URL(url);
+  target.hostname = isIP(address) === 6 ? "[" + address + "]" : address;
+  return { target, host: url.host, serverName: url.hostname };
 }
 
 /** The `Mivu-Signature` header: `t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`, one v1 per secret still valid. */
@@ -153,6 +166,8 @@ export type DeliveryOutcome = {
  */
 export const deliveryBackoffMs = [60_000, 300_000, 900_000, 2_400_000] as const;
 export const maxDeliveryAttempts = deliveryBackoffMs.length + 1;
+/** How long a claimed attempt holds its delivery: longer than the 10 s request timeout. */
+const sendLeaseMs = 30_000;
 
 function retryAfterMs(value: string | null, now: number) {
   if (!value) return 0;
@@ -226,9 +241,19 @@ export async function deliverEvent(root: string, workspace: string, name: string
     if (!options.reconcile && delivery.state === "retrying" && (delivery.nextAttemptAt ?? 0) > clock.now()) {
       return { ...held, state: "retrying", nextAttemptAt: new Date(delivery.nextAttemptAt!).toISOString() };
     }
-    // Checked at every attempt: the URL rule, then what the host name resolves to now.
+    // Checked at every attempt: the URL rule, then what the host name resolves to now (pinned for the send).
     const url = checkUrl(row.url, row.allowPrivate === 1);
-    await refusePrivate(url, row.allowPrivate === 1);
+    const { target, host, serverName } = await pinnedTarget(url, row.allowPrivate === 1);
+    // Claim the attempt before sending, so two runtimes (or a scheduler and a reconcile) never send it at once. The
+    // claim moves the next-attempt time to a short lease: if this process dies mid-send, the delivery retries after it.
+    const leaseUntil = clock.now() + sendLeaseMs;
+    const claimed = db.run("UPDATE webhook_deliveries SET state = ?, nextAttemptAt = ? WHERE id = ? AND state = ? AND attempts = ? AND nextAttemptAt IS ?",
+      [delivery.state === "pending" ? "retrying" : delivery.state, leaseUntil, delivery.id, delivery.state, delivery.attempts, delivery.nextAttemptAt]);
+    if (claimed.changes === 0) {
+      const current = db.query<{ state: DeliveryOutcome["state"]; nextAttemptAt: number | null }, [string]>(
+        "SELECT state, nextAttemptAt FROM webhook_deliveries WHERE id = ?").get(delivery.id)!;
+      return { ...held, state: current.state, nextAttemptAt: current.nextAttemptAt === null ? null : new Date(current.nextAttemptAt).toISOString() };
+    }
     const now = clock.now();
     const secrets = [row.secret, ...(row.previousSecret && (row.previousSecretExpiresAt ?? 0) > now ? [row.previousSecret] : [])];
     const body = JSON.stringify(payload(delivery.id, new Date(now).toISOString()));
@@ -236,9 +261,10 @@ export async function deliverEvent(root: string, workspace: string, name: string
     let error: string | null = null;
     let retryAfter: string | null = null;
     try {
-      const response = await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(10_000), body, headers: {
-        "Content-Type": "application/json", "User-Agent": "Mivu-Webhooks/1", "Mivu-Delivery-Id": delivery.id,
-        "Mivu-Signature": signature(secrets, Math.floor(now / 1000), body) } });
+      const response = await fetch(target, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(10_000), body,
+        ...(serverName ? { tls: { serverName } } : {}), headers: {
+          ...(host ? { Host: host } : {}), "Content-Type": "application/json", "User-Agent": "Mivu-Webhooks/1", "Mivu-Delivery-Id": delivery.id,
+          "Mivu-Signature": signature(secrets, Math.floor(now / 1000), body) } });
       status = response.status;
       retryAfter = response.headers.get("retry-after");
       await response.body?.cancel();

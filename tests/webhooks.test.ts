@@ -7,7 +7,7 @@ import { automationAction, retryDueDeliveries } from "../src/automation";
 import { loadWorkspaceActor } from "../src/skill-policy";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { startWebhookReceiver } from "./webhook-receiver";
-import { deliverEvent, deliveryBackoffMs, destinationAction, isPrivateAddress } from "../src/destinations";
+import { deliverEvent, deliveryBackoffMs, destinationAction, isPrivateAddress, pinTo } from "../src/destinations";
 import { manualClock, useClock } from "../src/clock";
 
 const sha = "c".repeat(64);
@@ -387,3 +387,32 @@ test("tick sends a due delivery retry before running due jobs, without the serve
     });
   } finally { receiver.stop(); }
 }, 60_000);
+
+test("two runtimes sending the same delivery at once POST it only once", async () => {
+  let posts = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async () => { posts++; await Bun.sleep(200); return new Response(null, { status: 503 }); } });
+  const root = await mkdtemp(join(tmpdir(), "mivu-claim-"));
+  try {
+    await mkdir(join(root, ".mivu"));
+    destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "busy", url: server.url.origin + "/hook", allowPrivate: true });
+    const send = () => deliverEvent(root, "team-a", "busy", "notification.approved", "job-1", (deliveryId) => ({ deliveryId }));
+    const outcomes = await Promise.all([send(), send()]);
+    expect(posts).toBe(1);
+    expect(outcomes.map((outcome) => outcome.state)).toEqual(["retrying", "retrying"]);
+    // The attempt that sent records it; the count is not inflated by the one that lost the claim.
+    expect(Math.max(...outcomes.map((outcome) => outcome.attempts))).toBe(1);
+    expect(await send()).toMatchObject({ state: "retrying", attempts: 1 });
+    expect(posts).toBe(1);
+  } finally {
+    server.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a public destination is sent to the address that was checked, keeping its host for Host and TLS", () => {
+  expect(pinTo(new URL("https://hooks.example.com/mivu?x=1"), "93.184.215.14")).toEqual({
+    target: new URL("https://93.184.215.14/mivu?x=1"), host: "hooks.example.com", serverName: "hooks.example.com" });
+  const v6 = pinTo(new URL("https://hooks.example.com:8443/mivu"), "2606:2800:21f:cb07:6820:80da:af6b:8b2c");
+  expect(v6.target.href).toBe("https://[2606:2800:21f:cb07:6820:80da:af6b:8b2c]:8443/mivu");
+  expect(v6.host).toBe("hooks.example.com:8443");
+});
