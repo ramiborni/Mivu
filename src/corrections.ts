@@ -24,6 +24,8 @@ export type Correction = {
   correction: string | null; suggestedBody: unknown;
   author: string; createdAt: string; draftRequested: boolean;
   question: string | null; skill: CorrectedSkill | null; skills: CorrectedSkill[];
+  /** A rejection whose reason is a rubric for the write's content: the fix case expects the operation and a judged pass. */
+  judge?: boolean;
 };
 
 type RunTrace = { actor?: unknown; question?: unknown; skills?: unknown };
@@ -82,12 +84,13 @@ export function correctRun(root: string, workspace: string, actor: SkillActor, r
 /** Records the correction a reviewer gave while rejecting a pending action. Called by the reject path after validation. */
 export function recordRejectionCorrection(root: string, workspace: string, input: {
   author: string; runId: string; actionId: string; operation: string; reason: string | null; suggestedBody: unknown; draft: boolean;
+  judge?: boolean;
 }): Correction {
   const db = open(root);
   try {
     return insert(db, readRun(db, workspace, input.runId), { workspace, source: "rejection", runId: input.runId,
       actionId: input.actionId, operation: input.operation, correction: input.reason,
-      suggestedBody: input.suggestedBody ?? null, author: input.author, draftRequested: input.draft });
+      suggestedBody: input.suggestedBody ?? null, author: input.author, draftRequested: input.draft, ...(input.judge ? { judge: true } : {}) });
   } finally { db.close(); }
 }
 

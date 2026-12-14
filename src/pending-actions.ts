@@ -412,9 +412,12 @@ function denied(message: string): never {
 export async function decidePendingAction(root: string, workspace: string, actor: SkillActor, id: string,
   decision: "approved" | "rejected", options: RejectionOptions & { now?: number; note?: string } = {}): Promise<PendingAction> {
   const now = options.now ?? clock.now();
-  const correcting = options.suggestedBody !== undefined || options.draft !== undefined;
-  if (correcting && decision !== "rejected") throw new ToolError("invalid_correction", "Only a rejection takes a suggested body or the draft flag.");
+  const correcting = options.suggestedBody !== undefined || options.draft !== undefined || options.judge !== undefined;
+  if (correcting && decision !== "rejected") throw new ToolError("invalid_correction", "Only a rejection takes a suggested body, the draft flag or the judge flag.");
   if (options.draft && !options.note?.trim()) throw new ToolError("invalid_correction", "Drafting a skill from a rejection needs a reason.");
+  if (options.judge && (!options.note?.trim() || options.suggestedBody !== undefined)) {
+    throw new ToolError("invalid_correction", "The judge flag needs a reason and takes no suggested body: the reason becomes the rubric.");
+  }
   const action = showPendingAction(root, workspace, id, now);
   if (action.state === "expired") throw new ToolError("pending_action_expired", "The pending action expired before it was decided.");
   if (action.state !== "pending") throw new ToolError("pending_action_not_pending", "The pending action has already been decided.");
@@ -449,13 +452,14 @@ export async function decidePendingAction(root: string, workspace: string, actor
   // A rejection with a reason or a corrected body is kept as a correction (a candidate case); a bare rejection is not.
   if (reason !== null || options.suggestedBody !== undefined) {
     recordRejectionCorrection(root, workspace, { author: actor.id, runId: action.runId, actionId: action.id, operation: action.operation,
-      reason, suggestedBody: options.suggestedBody, draft: options.draft === true });
+      reason, suggestedBody: options.suggestedBody, draft: options.draft === true, ...(options.judge ? { judge: true } : {}) });
   }
   return rejected;
 }
 
 /** What a reviewer may add when rejecting: a corrected body (checked against the operation's body schema) and whether to draft a skill. */
-export type RejectionOptions = { suggestedBody?: unknown; draft?: boolean };
+/** `judge`: the write was the right kind but its content was wrong; its fix case expects the same operation, judged by the reason. */
+export type RejectionOptions = { suggestedBody?: unknown; draft?: boolean; judge?: boolean };
 
 /**
  * Records the approval as the ledger entry (state executing) in one conditional update, then sends the request once.

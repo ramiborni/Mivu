@@ -29,15 +29,20 @@ const contributor = { id: "dev-a", role: "contributor" as const, hostTokenEnv: "
 const peer = { id: "dev-c", role: "contributor" as const, hostTokenEnv: "TEST_SD_HOST_TOKEN" };
 const reviewer = { id: "lead-a", role: "reviewer" as const, hostTokenEnv: "TEST_SD_HOST_TOKEN" };
 
-type Script = { variations?: string[]; draft?: (turn: Turn) => string; agent: (turn: Turn) => Reply; judge?: (turn: Turn) => boolean };
+type Script = { redact?: (turn: Turn) => string; variations?: string[]; draft?: (turn: Turn) => string; agent: (turn: Turn) => Reply; judge?: (turn: Turn) => boolean };
 const kind = (turn: Turn) => turn.system.startsWith("You suggest") ? "suggest" : turn.system.startsWith("You write a Mivu") ? "draft"
-  : turn.system.startsWith("You grade") ? "judge" : "agent";
+  : turn.system.startsWith("You grade") ? "judge" : turn.system.startsWith("You remove") ? "redact" : "agent";
 
 function route(script: Script) {
   return (turn: Turn): Reply => {
     const k = kind(turn);
     if (k === "suggest") return { answer: JSON.stringify({ variations: script.variations ?? [] }) };
     if (k === "draft") return { answer: script.draft ? script.draft(turn) : "Draft." };
+    if (k === "redact") {
+      if (script.redact) return { answer: script.redact(turn) };
+      const [, value, draft] = turn.question.match(/^Value to remove:\n(.*)\n\nSkill:\n([\s\S]*)$/)!;
+      return { answer: draft.split(value).join("") };
+    }
     if (k === "judge") return { answer: JSON.stringify({ pass: script.judge?.(turn) ?? true, reason: "Checked." }) };
     return script.agent(turn);
   };
@@ -121,7 +126,8 @@ test("the highlight rule skips booleans, small numbers and short single words, a
 });
 
 test("a copied customer value blocks approval until resolved; remove edits the draft and requires a fresh fix-case replay", async () => {
-  await withProject(route({ agent: reader, draft: () => "Issue 7 updated 2026-10-01 is stale. Idle 40 days means stale.", judge: staleJudge }), async (root, model) => {
+  await withProject(route({ agent: reader, draft: () => "Issue 7 updated 2026-10-01 is stale. Idle 40 days means stale.", judge: staleJudge,
+    redact: (turn) => turn.question.includes("Value to remove:\n2026-10-01") ? "Issue 7 is stale. Idle 40 days means stale." : "?" }), async (root, model) => {
     const record = await draftStale(root, model);
     const id = record.proposalId!;
     const shown = await cli("sd-lead", "show", id, ...at(root));
@@ -130,7 +136,8 @@ test("a copied customer value blocks approval until resolved; remove edits the d
     await expect(cli("sd-dev", "highlight", id, "--highlight", "h1", "--decision", "remove", ...at(root))).rejects.toMatchObject({ code: "skill_review_denied" });
     await cli("sd-lead", "highlight", id, "--highlight", "h1", "--decision", "remove", ...at(root));
     const edited = await cli("sd-lead", "show", id, ...at(root));
-    expect(edited.draft).toBe("Issue 7 updated is stale. Idle 40 days means stale.");
+    // The model rewrote the sentence: no debris such as a dangling "updated" is left.
+    expect(edited.draft).toBe("Issue 7 is stale. Idle 40 days means stale.");
     expect(edited.highlights[0]).toMatchObject({ decision: "remove", decidedBy: "lead-a" });
     await expect(cli("sd-lead", "approve", id, ...at(root))).rejects.toMatchObject({ code: "skill_replay_required" });
     const replay = await cli("sd-lead", "replay", id, ...at(root));
@@ -188,6 +195,18 @@ test("a skill promoted during a run applies only to runs that start after promot
     expect(after).toMatchObject({ answer: "Issue 7 is stale.", skills: [{ skill: "issue-status", revision: 1 }] });
   });
 }, 30_000);
+
+test("a remove whose rewrite still holds the value is refused and leaves the draft and the highlight unchanged", async () => {
+  const draft = 'Greet formally: "Dear Jane," (2026-10-01). Idle 40 days means stale.';
+  await withProject(route({ agent: reader, draft: () => draft, judge: staleJudge, redact: () => draft + " Again 2026-10-01." }), async (root, model) => {
+    const id = (await draftStale(root, model)).proposalId!;
+    const before = model.requests.length;
+    await expect(cli("sd-lead", "highlight", id, "--highlight", "h1", "--decision", "remove", ...at(root))).rejects.toMatchObject({ code: "highlight_still_present" });
+    expect(model.requests.length).toBe(before + 1);
+    const shown = await cli("sd-lead", "show", id, ...at(root));
+    expect(shown).toMatchObject({ draft, highlights: [{ id: "h1", decision: null }] });
+  });
+}, 60_000);
 
 test("runtime route resolves a highlight", async () => {
   await withProject(route({ agent: reader, draft: () => "Since 2026-10-01, idle 40 days means stale.", judge: staleJudge }), async (root, model) => {
