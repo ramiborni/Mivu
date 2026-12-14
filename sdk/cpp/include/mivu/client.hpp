@@ -94,9 +94,11 @@ public:
                                     const std::optional<std::string>& check = std::nullopt) const;
 
     /// Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
+    /// With judge (a note and no corrected body) the note becomes the rubric for the write's content.
     nlohmann::json reject_action_with(const std::string& workspace, const std::string& id,
                                       const std::optional<std::string>& note,
-                                      const std::optional<nlohmann::json>& suggested_body, bool draft = false) const;
+                                      const std::optional<nlohmann::json>& suggested_body, bool draft = false,
+                                      bool judge = false) const;
 
     /// Proposes "<question> every <n> minutes" with the writes it may propose.
     nlohmann::json propose_automation(const std::string& workspace, const std::string& input,
@@ -104,6 +106,9 @@ public:
     /// Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it.
     nlohmann::json allow_automation(const std::string& workspace, const std::string& id,
                                     const std::vector<std::string>& writes) const;
+    /// Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused
+    /// with automation_not_active.
+    nlohmann::json run_automation(const std::string& workspace, const std::string& id) const;
     /// Proposes a schedule's destination; nullopt means the local fixture. It applies when a reviewer activates.
     nlohmann::json route_automation(const std::string& workspace, const std::string& id,
                                     const std::optional<std::string>& destination) const;

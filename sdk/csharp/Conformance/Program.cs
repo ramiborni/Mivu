@@ -49,6 +49,7 @@ var actions = new Dictionary<string, object?>
     ["rejected"] = await client.RejectActionAsync(workspace, rejectId, "Mention the caller.",
         new Dictionary<string, string> { ["text"] = "Customer called about ord-100." }),
     ["conflict"] = await Failure(() => client.ApproveActionAsync(workspace, rejectId)),
+    ["judged"] = await Failure(() => client.RejectActionAsync(workspace, rejectId, null, null, judge: true)),
     ["reconciled"] = await reviewer.ReconcileActionAsync(workspace, Env("MIVU_SDK_UNCERTAIN_ACTION"), "done"),
 };
 string Id(JsonElement item) => item.GetProperty("id").GetString()!;
@@ -81,8 +82,10 @@ var automation = new Dictionary<string, object?>
     ["proposed"] = proposed,
     ["routed"] = await client.RouteAutomationAsync(workspace, proposedId, name),
     ["allowed"] = await reviewer.AllowAutomationAsync(workspace, proposedId, new[] { "noteCreate" }),
+    ["notActive"] = await Failure(() => client.RunAutomationAsync(workspace, proposedId)),
     ["activated"] = await reviewer.AutomationAsync(workspace, "activate", proposedId),
     ["notPaused"] = await Failure(() => reviewer.AutomationAsync(workspace, "resume", proposedId)),
+    ["ran"] = await client.RunAutomationAsync(workspace, proposedId),
     ["listed"] = (await client.AutomationAsync(workspace, "list")).EnumerateArray().First(item => Id(item) == proposedId),
 };
 var destinations = new Dictionary<string, object?>

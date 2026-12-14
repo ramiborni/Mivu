@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "rejected": client.reject_action_with(&workspace, &reject_id, Some("Mention the caller."),
             Some(json!({ "text": "Customer called about ord-100." })), false)?,
         "conflict": failure(client.approve_action(&workspace, &reject_id, None)),
+        "judged": failure(client.reject_action_judged(&workspace, &reject_id, "")),
         "reconciled": reviewer.reconcile_action(&workspace, &env("MIVU_SDK_UNCERTAIN_ACTION"), "done", None)?,
     });
     let corrected = client.correct_run(
@@ -101,8 +102,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proposed_id = proposed["id"].as_str().unwrap_or_default().to_owned();
     let routed = client.route_automation(&workspace, &proposed_id, Some(&name))?;
     let allowed = reviewer.allow_automation(&workspace, &proposed_id, &["noteCreate"])?;
+    let not_active = failure(client.run_automation(&workspace, &proposed_id));
     let activated = reviewer.automation(&workspace, "activate", Some(&proposed_id))?;
     let not_paused = failure(reviewer.automation(&workspace, "resume", Some(&proposed_id)));
+    let ran = client.run_automation(&workspace, &proposed_id)?;
     let schedules = client.automation(&workspace, "list", None)?;
     let listed_schedule = schedules
         .as_array()
@@ -115,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(Value::Null);
     let automation = json!({
         "proposed": proposed, "routed": routed, "allowed": allowed, "activated": activated,
-        "notPaused": not_paused, "listed": listed_schedule,
+        "notPaused": not_paused, "notActive": not_active, "ran": ran, "listed": listed_schedule,
     });
     let destinations = json!({
         "added": added, "exists": exists, "listed": listed, "rotated": rotated,

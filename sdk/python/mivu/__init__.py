@@ -75,13 +75,16 @@ class MivuClient:
         return self._request(self._action_path(workspace, action_id) + "/approve", {} if note is None else {"note": note})
 
     def reject_action(self, workspace: str, action_id: str, note: str | None = None, *,
-                      suggested_body=_UNSET, draft: bool | None = None) -> dict:
-        """A note or suggested_body records a correction; draft=True also drafts a skill from it at once."""
+                      suggested_body=_UNSET, draft: bool | None = None, judge: bool | None = None) -> dict:
+        """A note or suggested_body records a correction; draft=True also drafts a skill from it at once.
+        judge=True (needs a note, no suggested_body) makes the note the rubric for the write's content."""
         request = {} if note is None else {"note": note}
         if suggested_body is not _UNSET:
             request["suggestedBody"] = suggested_body
         if draft is not None:
             request["draft"] = draft
+        if judge is not None:
+            request["judge"] = judge
         return self._request(self._action_path(workspace, action_id) + "/reject", request)
 
     def reconcile_action(self, workspace: str, action_id: str, outcome: str, check: str | None = None) -> dict:
@@ -104,6 +107,10 @@ class MivuClient:
         """Proposes where notifications go; None means the local fixture. Applies when a reviewer activates."""
         return self._request(self._workspace_path(workspace, "automation"),
                              {"action": "route", "input": automation_id, "destination": destination})
+
+    def run_automation(self, workspace: str, automation_id: str):
+        """Runs one job of an active schedule now; refused with automation_not_active when it is a draft or paused."""
+        return self._request(self._workspace_path(workspace, "automation"), {"action": "run", "input": automation_id})
 
     def correct_run(self, workspace: str, run_id: str, correction: str, draft: bool | None = None) -> dict:
         request = {"correction": correction}

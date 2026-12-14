@@ -66,8 +66,10 @@ func main() {
 	rejected := must(client.RejectActionWith(ctx, workspace, rejectID, "Mention the caller.",
 		mivu.RejectOptions{SuggestedBody: map[string]string{"text": "Customer called about ord-100."}}))
 	_, conflictErr := client.ApproveAction(ctx, workspace, rejectID, "")
+	_, judgedErr := client.RejectActionWith(ctx, workspace, rejectID, "", mivu.RejectOptions{Judge: true})
 	actions := map[string]any{
 		"pending": pending, "shown": shown, "approved": approved, "rejected": rejected, "conflict": failure(conflictErr),
+		"judged":     failure(judgedErr),
 		"reconciled": must(reviewer.ReconcileAction(ctx, workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done", "")),
 	}
 	noDraft := false
@@ -108,8 +110,10 @@ func main() {
 	must(0, json.Unmarshal(proposedRaw, &proposed))
 	routed := must(client.RouteAutomation(ctx, workspace, proposed.ID, &name))
 	allowed := must(reviewer.AllowAutomation(ctx, workspace, proposed.ID, []string{"noteCreate"}))
+	_, notActiveErr := client.RunAutomation(ctx, workspace, proposed.ID)
 	activated := must(reviewer.Automation(ctx, workspace, "activate", proposed.ID))
 	_, resumeErr := reviewer.Automation(ctx, workspace, "resume", proposed.ID)
+	ran := must(client.RunAutomation(ctx, workspace, proposed.ID))
 	var schedules []map[string]any
 	must(0, json.Unmarshal(must(client.Automation(ctx, workspace, "list", "")), &schedules))
 	var listedSchedule map[string]any
@@ -120,7 +124,7 @@ func main() {
 	}
 	automation := map[string]any{
 		"proposed": proposedRaw, "routed": routed, "allowed": allowed, "activated": activated,
-		"notPaused": failure(resumeErr), "listed": listedSchedule,
+		"notPaused": failure(resumeErr), "notActive": failure(notActiveErr), "ran": ran, "listed": listedSchedule,
 	}
 	destinations := map[string]any{
 		"added": added, "exists": failure(existsErr), "listed": listed, "rotated": rotated,

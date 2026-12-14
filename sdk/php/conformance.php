@@ -62,6 +62,7 @@ $actions = [
     'approved' => $client->approveAction($workspace, $approveId, 'Approved by the SDK.'),
     'rejected' => $client->rejectActionWith($workspace, $rejectId, 'Mention the caller.', ['text' => 'Customer called about ord-100.']),
     'conflict' => failure(fn () => $client->approveAction($workspace, $rejectId)),
+    'judged' => failure(fn () => $client->rejectActionWith($workspace, $rejectId, null, judge: true)),
     'reconciled' => $reviewer->reconcileAction($workspace, env('MIVU_SDK_UNCERTAIN_ACTION'), 'done'),
 ];
 $corrected = $client->correctRun($workspace, $workflow['id'], 'Mention the carrier.', false);
@@ -89,8 +90,10 @@ $automation = [
     'proposed' => $proposed,
     'routed' => $client->routeAutomation($workspace, $proposed['id'], $name),
     'allowed' => $reviewer->allowAutomation($workspace, $proposed['id'], ['noteCreate']),
+    'notActive' => failure(fn () => $client->runAutomation($workspace, $proposed['id'])),
     'activated' => $reviewer->automation($workspace, 'activate', $proposed['id']),
     'notPaused' => failure(fn () => $reviewer->automation($workspace, 'resume', $proposed['id'])),
+    'ran' => $client->runAutomation($workspace, $proposed['id']),
     'listed' => array_values(array_filter($client->automation($workspace, 'list'), fn (array $item) => $item['id'] === $proposed['id']))[0],
 ];
 $destinations = [

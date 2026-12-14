@@ -31,6 +31,7 @@ const actions = {
   approved: await client.approveAction(workspace, approveId, "Approved by the SDK."),
   rejected: await client.rejectAction(workspace, rejectId, "Mention the caller.", { suggestedBody: { text: "Customer called about ord-100." } }),
   conflict: await failure(() => client.approveAction(workspace, rejectId)),
+  judged: await failure(() => client.rejectAction(workspace, rejectId, undefined, { judge: true })),
   reconciled: await reviewer.reconcileAction(workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done"),
 };
 const corrected = await client.correctRun(workspace, workflow.id, "Mention the carrier.", false);
@@ -56,8 +57,10 @@ const automation = {
   proposed,
   routed: await client.routeAutomation(workspace, proposed.id, name),
   allowed: await reviewer.allowAutomation(workspace, proposed.id, ["noteCreate"]),
+  notActive: await failure(() => client.runAutomation(workspace, proposed.id)),
   activated: await reviewer.automation(workspace, { action: "activate", input: proposed.id }),
   notPaused: await failure(() => reviewer.automation(workspace, { action: "resume", input: proposed.id })),
+  ran: await client.runAutomation(workspace, proposed.id),
   listed: (await client.automation(workspace, { action: "list" }) as { id: string }[]).find((item) => item.id === proposed.id),
 };
 const destinations = { added, exists, listed, rotated, removed: await reviewer.removeDestination(workspace, name) };

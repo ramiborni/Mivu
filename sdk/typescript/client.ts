@@ -33,6 +33,7 @@ export type RunTrace = {
 export type Capabilities = {
   version: number; modes: RunRequest["mode"][]; automation: boolean; actions?: boolean; corrections?: boolean; skillDrafting?: boolean;
   skillHighlights?: boolean; automationWrites?: boolean; automationLimits?: boolean; destinations?: boolean;
+  automationRunNow?: boolean;
 };
 
 /** A correction recorded from "correct this" on a run or from a rejection with a reason or corrected body. */
@@ -71,7 +72,7 @@ export type PendingAction = {
 
 export type AutomationRequest =
   | { action: "list" | "jobs" | "tick" }
-  | { action: "activate" | "approve" | "reject" | "deliver" | "reconcile" | "resume"; input: string }
+  | { action: "activate" | "approve" | "reject" | "deliver" | "reconcile" | "resume" | "run"; input: string }
   | { action: "propose"; input: string; writes?: string[] }
   | { action: "allow"; input: string; writes: string[] }
   | { action: "route"; input: string; destination: string | null };
@@ -129,8 +130,12 @@ export class MivuClient {
     return this.request(this.actionPath(workspace, id) + "/approve", note === undefined ? {} : { note });
   }
 
-  /** A note or suggestedBody records a correction; draft also drafts a skill from it at once. */
-  rejectAction(workspace: string, id: string, note?: string, options: { suggestedBody?: unknown; draft?: boolean } = {}): Promise<PendingAction> {
+  /**
+   * A note or suggestedBody records a correction; draft also drafts a skill from it at once. judge (needs a note, no
+   * suggestedBody) makes the note the rubric for the write's content.
+   */
+  rejectAction(workspace: string, id: string, note?: string,
+    options: { suggestedBody?: unknown; draft?: boolean; judge?: boolean } = {}): Promise<PendingAction> {
     return this.request(this.actionPath(workspace, id) + "/reject", { ...(note === undefined ? {} : { note }), ...options });
   }
 
@@ -149,6 +154,11 @@ export class MivuClient {
   /** Proposes where the schedule's notifications go; null means the local fixture. Applies when a reviewer activates. */
   routeAutomation(workspace: string, id: string, destination: string | null): Promise<unknown> {
     return this.automation(workspace, { action: "route", input: id, destination });
+  }
+
+  /** Runs one job of an active schedule now; refused with automation_not_active when it is a draft or paused. Owner or reviewer. */
+  runAutomation(workspace: string, id: string): Promise<unknown> {
+    return this.automation(workspace, { action: "run", input: id });
   }
 
   /** "Correct this" on a run; drafts a skill unless draft is false. */

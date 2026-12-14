@@ -94,6 +94,7 @@ public sealed record Capabilities
     [JsonPropertyName("automationWrites")] public bool AutomationWrites { get; init; }
     [JsonPropertyName("automationLimits")] public bool AutomationLimits { get; init; }
     [JsonPropertyName("destinations")] public bool Destinations { get; init; }
+    [JsonPropertyName("automationRunNow")] public bool AutomationRunNow { get; init; }
 }
 
 /// <summary>Talks to one Mivu server with one workspace bearer token.</summary>
@@ -195,14 +196,18 @@ public sealed class MivuClient : IDisposable
         return SendAsync<JsonElement>(HttpMethod.Post, path, body, true, cancellationToken);
     }
 
-    /// <summary>Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.</summary>
+    /// <summary>
+    /// Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
+    /// With judge (a note and no corrected body) the note becomes the rubric for the write's content.
+    /// </summary>
     public Task<JsonElement> RejectActionAsync(string workspace, string id, string? note, object? suggestedBody, bool draft = false,
-        CancellationToken cancellationToken = default)
+        bool judge = false, CancellationToken cancellationToken = default)
     {
         var body = new Dictionary<string, object?>();
         if (note is not null) body["note"] = note;
         if (suggestedBody is not null) body["suggestedBody"] = suggestedBody;
         if (draft) body["draft"] = true;
+        if (judge) body["judge"] = true;
         return SendAsync<JsonElement>(HttpMethod.Post, ActionPath(workspace, id) + "/reject", body, true, cancellationToken);
     }
 
@@ -226,6 +231,11 @@ public sealed class MivuClient : IDisposable
         CancellationToken cancellationToken = default) =>
         SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "automation"),
             new Dictionary<string, object?> { ["action"] = "route", ["input"] = id, ["destination"] = destination }, true, cancellationToken);
+
+    /// <summary>Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused with automation_not_active.</summary>
+    public Task<JsonElement> RunAutomationAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "automation"),
+            new Dictionary<string, object?> { ["action"] = "run", ["input"] = id }, true, cancellationToken);
 
     /// <summary>Records "correct this" on a run. Unless draft is false, the server also drafts a skill.</summary>
     public Task<JsonElement> CorrectRunAsync(string workspace, string runId, string correction, bool? draft = null,

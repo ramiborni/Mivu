@@ -63,6 +63,7 @@ int main() {
         actions["rejected"] = client.reject_action_with(workspace, reject_id, std::string("Mention the caller."),
                                                         nlohmann::json{{"text", "Customer called about ord-100."}});
         actions["conflict"] = failure([&] { client.approve_action(workspace, reject_id); });
+        actions["judged"] = failure([&] { client.reject_action_with(workspace, reject_id, std::nullopt, std::nullopt, false, true); });
         actions["reconciled"] = reviewer.reconcile_action(workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done");
         const auto corrected = client.correct_run(workspace, workflow.id, "Mention the carrier.", false);
         const std::string corrected_id = corrected.at("id").get<std::string>();
@@ -100,8 +101,10 @@ int main() {
         automation["proposed"] = proposed;
         automation["routed"] = client.route_automation(workspace, proposed_id, name);
         automation["allowed"] = reviewer.allow_automation(workspace, proposed_id, {"noteCreate"});
+        automation["notActive"] = failure([&] { client.run_automation(workspace, proposed_id); });
         automation["activated"] = reviewer.automation(workspace, "activate", proposed_id);
         automation["notPaused"] = failure([&] { reviewer.automation(workspace, "resume", proposed_id); });
+        automation["ran"] = client.run_automation(workspace, proposed_id);
         for (const auto& item : client.automation(workspace, "list")) {
             if (item.at("id") == proposed_id) automation["listed"] = item;
         }

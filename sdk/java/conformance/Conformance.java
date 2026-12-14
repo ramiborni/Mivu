@@ -65,6 +65,7 @@ public final class Conformance {
         actions.put("rejected", client.rejectAction(workspace, rejectId, "Mention the caller.",
                 Map.of("text", "Customer called about ord-100."), false));
         actions.put("conflict", failure(() -> client.approveAction(workspace, rejectId)));
+        actions.put("judged", failure(() -> client.rejectAction(workspace, rejectId, null, null, false, true)));
         actions.put("reconciled", reviewer.reconcileAction(workspace, env("MIVU_SDK_UNCERTAIN_ACTION"), "done"));
         Map<String, Object> corrected = client.correctRun(workspace, (String) workflow.get("id"), "Mention the carrier.", false);
         String correctedId = (String) corrected.get("id");
@@ -100,8 +101,10 @@ public final class Conformance {
         automation.put("proposed", proposed);
         automation.put("routed", client.routeAutomation(workspace, proposedId, name));
         automation.put("allowed", reviewer.allowAutomation(workspace, proposedId, List.of("noteCreate")));
+        automation.put("notActive", failure(() -> client.runAutomation(workspace, proposedId)));
         automation.put("activated", reviewer.automation(workspace, "activate", proposedId));
         automation.put("notPaused", failure(() -> reviewer.automation(workspace, "resume", proposedId)));
+        automation.put("ran", client.runAutomation(workspace, proposedId));
         for (Object item : (List<Object>) client.automation(workspace, "list")) {
             if (proposedId.equals(((Map<String, Object>) item).get("id"))) automation.put("listed", item);
         }

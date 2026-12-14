@@ -146,6 +146,8 @@ pub struct Capabilities {
     pub automation_limits: bool,
     #[serde(default)]
     pub destinations: bool,
+    #[serde(default, rename = "automationRunNow")]
+    pub automation_run_now: bool,
 }
 
 /// Talks to one Mivu server with one workspace bearer token.
@@ -308,6 +310,30 @@ impl Client {
         }
         let path = format!("{}/reject", action_path(workspace, id)?);
         self.request("POST", &path, Some(body), true)
+    }
+
+    /// Rejects a pending action with the judge flag: the note becomes the rubric for the write's content.
+    pub fn reject_action_judged(
+        &self,
+        workspace: &str,
+        id: &str,
+        note: &str,
+    ) -> Result<Value, Error> {
+        let body = json!({ "note": note, "judge": true });
+        let path = format!("{}/reject", action_path(workspace, id)?);
+        self.request("POST", &path, Some(body), true)
+    }
+
+    /// Runs one job of an active schedule now, for its owner or a reviewer.
+    /// A draft or paused schedule is refused with `automation_not_active`.
+    pub fn run_automation(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        let body = json!({ "action": "run", "input": id });
+        self.request(
+            "POST",
+            &workspace_path(workspace, "automation")?,
+            Some(body),
+            true,
+        )
     }
 
     /// Proposes `<question> every <n> minutes` with the writes it may propose.
