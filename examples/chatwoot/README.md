@@ -124,6 +124,8 @@ bun run --silent mivu skill promote <proposalId> --root .demo/chatwoot/project -
 
 Other trace values the skill already held, such as the assignee "Olivia Admin", may be highlighted too; keep those with `--decision keep`. Removing a value has the workspace model rewrite only the sentences that hold it (one model call, counted toward `MIVU_MODEL_MAX_USD`); if the value is still there the removal is refused and the draft is unchanged. The edited draft must be replayed before approval. Promotion needs the fix case passing and no held-out regressions; afterwards the fix case joins acme's held-out set, and new runs answer formally.
 
+This section has not been run with a live model yet; the numbers in the main README come from the [Gitea run](../gitea/README.md#recorded-03-run). CI runs it with a scripted model, as below.
+
 ## Tests
 
 `tests/chatwoot-demo.test.ts` always runs the seed, the token setup and this walkthrough against a fake Chatwoot (`tests/chatwoot-fake.ts`) with a scripted model, which also plays the drafter and the judge in section 7. With `MIVU_DOCKER_DEMOS=1` on Linux with Docker, it also runs `demo.ts` against the real Chatwoot and repeats the walkthrough there; the `chatwoot-demo` CI job does that.

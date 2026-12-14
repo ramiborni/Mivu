@@ -2,7 +2,7 @@
 
 Mivu gives an existing application its own agents. Point it at your app's OpenAPI document, approve the operations it may use, and each workspace gets an agent that acts with the requesting user's own permissions and learns how that workspace works, one reviewed change at a time.
 
-> **Status: early.** 0.2 is in progress on the `v0.2-writes` branch: agents can propose writes, and a person approves each one. Interfaces marked experimental may change. There is no tagged release yet. See the [roadmap](docs/ROADMAP.md).
+> **Status: early.** 0.3 is in progress on the `v0.3` branch: agents learn from corrections, and scheduled automations propose writes and send signed webhooks. Writes with approval (0.2) are merged. Interfaces marked experimental may change. There is no tagged release yet. See the [roadmap](docs/ROADMAP.md).
 
 ![Mivu Studio on the Gitea demo: acme asks whether acme/legacy-portal is still in use, the agent calls repoGet and says it is archived; a reviewer reads the repo-status skill beside its passed replay, approves and promotes it; the same question is now answered "Retired" with a pointer to #platform-team; globex, which has no skills, still says archived.](docs/media/studio-demo.gif)
 
@@ -14,6 +14,8 @@ Mivu gives an existing application its own agents. Point it at your app's OpenAP
 - **Leaves access control to the app.** Every tool call goes to your app with the acting user's credential, so your app decides what they can see. Credentials never reach the model.
 - **Learns per workspace, with review.** A workspace member proposes a skill, such as house terminology or a procedure. A reviewer replays it against held-out cases, approves it, and promotes it. Other workspaces are unaffected, and every revision can be rolled back.
 - **Writes only with approval.** The agent can propose a POST, PUT, PATCH or DELETE. A person approves it before anything is sent, and every outcome is recorded. See [Writes with approval](#writes-with-approval).
+- **Learns from corrections.** Say what a run got wrong, or give a reason when you reject an action, and Mivu drafts the skill itself, replays it, and revises it for up to 3 rounds. A person still approves and promotes it. See [Learning from corrections](#learning-from-corrections).
+- **Runs on a schedule.** An automation can propose writes from a reviewed allowlist, and Mivu tells your systems through signed webhooks. See [Automations and webhooks](#automations-and-webhooks).
 - **Shows its evidence.** Every run records the question, the skills applied, each tool call, and the answer. An evaluation compares the same agent with and without a learned skill and reports improvements, regressions, access denials, and cost.
 
 ## Try it with Gitea
@@ -28,6 +30,8 @@ bun run --silent mivu run --root .demo/gitea/project --workspace acme "Is acme/l
 
 You need [Bun](https://bun.sh) 1.4+ and a model: any Chat Completions-compatible provider with tool calls, hosted or local, or a signed-in Claude Code or Codex CLI (`MIVU_MODEL_PROVIDER=claude-code` or `codex`). The quickstart includes [recorded live runs](examples/gitea/README.md#recorded-runs) through both CLIs. With `claude-sonnet-5-5`, the 7-case evaluation went from 5 of 7 without the skill to 7 of 7 with it, with no regressions, for $0.27 (one repetition, not a benchmark).
 
+The [0.3 live run](examples/gitea/README.md#recorded-03-run) on the same quickstart, also with `claude-sonnet-5-5`, measured the new parts honestly, including what did not work. Its correction drafted for 3 rounds at $0.58 with no regressions on the held-out case, but **no draft passed**: the fix case replays only the original run's recorded tool calls, and each draft made the agent query Gitea differently. The daily automation proposed 2 labels, skipped 2 duplicates on its second run, and delivered a verified `notification.approved` webhook.
+
 ## Writes with approval
 
 The agent never sends a write by itself. These are the parts:
@@ -41,6 +45,79 @@ The agent never sends a write by itself. These are the parts:
 - **Duplicates.** If an action repeats a request that is pending or was done in the last 24 hours, it is flagged as a duplicate. It is not refused, so read each request before you approve it.
 
 Replays and evaluations never send writes. Their cases assert what the agent proposed instead. Studio has a Pending actions inbox and a view for uncertain actions; `mivu action` and the runtime API do the same from a terminal or your app.
+
+## Learning from corrections
+
+A correction is the whole request. These are the parts:
+
+- **Correcting a run.** The requester or a workspace reviewer runs `mivu run correct <runId> --correction "..."`, or presses **Correct this** in Studio. Mivu records the correction and drafts a skill from it; `--no-draft` only records it. Every correction is kept as a possible case either way.
+- **Correcting through a rejection.** A reviewer rejecting a pending action can give a reason (`--note`), the body it should have had (`--suggested-body`), and ask for a draft (`--draft`, off by default). With `--judge`, the reason becomes the fix case's rubric.
+- **The improve loop.** The workspace model writes a draft, or a revision of the active skill the run used. The model reports the skills it applied in a final `Skills used:` line, and Mivu keeps only the names of active skills, so the drafting model never chooses which skill to revise. The corrected question becomes a fix case, with up to 2 suggested variations. Mivu replays each draft on them, feeds the failing traces back, and revises: one draft per round, at most 3 rounds.
+- **Held-out cases stay hidden.** The drafting model never sees the workspace's held-out cases or their results. They are replayed for the final gate and the reviewer's report only.
+- **Limits.** In every round, a draft must stay within 16,000 characters and grow at most 20% over the skill it revises. Drafting and its replays count toward the model spending cap.
+- **Highlighted values.** Any value from the run's tool results that the draft copies word for word is highlighted, and approval is refused until a reviewer keeps or removes each one. Remove asks the model to rewrite the affected sentences, checks that the value is gone, and requires a new replay of the fix case.
+- **Promotion gate.** The fix case must pass with zero held-out regressions; the fix case then joins the held-out set. Nothing is promoted automatically, a promoted skill applies to new runs only, and it rolls back like any other.
+- **Judged expectations.** A case can expect `judge: <rubric>`, scored pass or fail by the workspace model with its reason and labelled "judged" in replay and evaluation output. A write expectation is never decided by a judge alone.
+
+`mivu skill health` shows how many runs used each active skill and how many corrections it received.
+
+## Automations and webhooks
+
+- **Write allowlist.** A schedule can list the write operations it may propose (`mivu automation propose ... --writes issueAddLabel`). A reviewer approves the list when activating the schedule. A write outside it is refused and recorded on the job; an empty list keeps the schedule read-only.
+- **The owner's credentials and the 0.2 rules.** The job runs as the schedule's owner. Each write it proposes becomes a pending action linked to the schedule, job and run, and is approved under the [0.2 rules](#writes-with-approval). A job that proposed actions still ends with a notification to approve, carrying their IDs.
+- **Duplicates, caps and pausing.** An action identical to one pending or done in the last 24 hours is skipped and recorded as `skipped_duplicate`. A run proposes at most 5 actions. A schedule pauses itself, with a reason, when 20 of its actions are waiting; its owner or a reviewer resumes it.
+- **Scheduling.** The runtime server runs due schedules on its own clock, and job leases keep two servers from running the same job. `mivu automation tick` still works for cron, and `mivu automation run <id>` runs a schedule once now (its owner or a reviewer).
+- **Destinations.** A reviewer adds named HTTPS destinations (`mivu destination add|list|remove|rotate`) subscribed to `notification.approved`, `action.waiting` or both. Choosing or changing a schedule's destination needs approval. Addresses that resolve to private, loopback or link-local networks are refused unless the destination allows them (`--allow-private`). The secret is shown once, stays on the server and never reaches the model. After a rotation the old secret stays valid for 24 hours.
+- **Payloads.** Every delivery carries its ID, event, workspace and time. `notification.approved` adds the automation, job, approved text, approver and proposed action IDs; the job's read calls are repeated first, so a revoked permission still blocks it. `action.waiting` carries the action's ID, operation and risk, never its body. Neither carries the trace or tool results.
+
+**Delivery is the only place Mivu retries on its own.** (A read waits and tries again only when the host asks with `Retry-After`.) A webhook is a notice, so sending it twice is harmless: every delivery carries a `Mivu-Delivery-Id` that receivers use to discard repeats. Network errors, 5xx and 429 are retried, 5 attempts over about an hour (after 1, 5, 15 and 40 minutes); other 4xx fail at once. A delivery whose attempts run out is marked `uncertain` and settled by the reconcile step. Host writes are different: sending one twice can change data twice, so Mivu never retries them, and a reviewer reconciles an uncertain write instead.
+
+### Verify a delivery
+
+Each delivery has a `Mivu-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">` header, with one `v1` for each secret still valid. Verify the raw request body before parsing it, and reject anything older than 5 minutes. During the 24 hours after a rotation, pass both secrets.
+
+TypeScript (Node or Bun):
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+/** True when the Mivu-Signature header signs this raw body with one of the secrets, at most 5 minutes ago. */
+export function verifyMivuSignature(header: string, body: string, secrets: string[], nowSeconds = Date.now() / 1000) {
+  const parts = header.split(",").map((part) => part.trim().split("="));
+  const t = Number(parts.find(([key]) => key === "t")?.[1]);
+  if (!Number.isInteger(t) || Math.abs(nowSeconds - t) > 300) return false;
+  const given = parts.filter(([key]) => key === "v1").map(([, value]) => Buffer.from(value ?? ""));
+  return secrets.some((secret) => {
+    const expected = Buffer.from(createHmac("sha256", secret).update(t + "." + body).digest("hex"));
+    return given.some((value) => value.length === expected.length && timingSafeEqual(value, expected));
+  });
+}
+```
+
+Python 3.10+:
+
+```python
+import hashlib
+import hmac
+import time
+
+
+def verify_mivu_signature(header: str, body: bytes, secrets: list[str], now: float | None = None) -> bool:
+    """True when the Mivu-Signature header signs this raw body with one of the secrets, at most 5 minutes ago."""
+    pairs = [part.strip().partition("=") for part in header.split(",")]
+    t = next((value for key, _, value in pairs if key == "t"), "")
+    if not t.isdigit() or abs((time.time() if now is None else now) - int(t)) > 300:
+        return False
+    signed = t.encode() + b"." + body
+    given = [value for key, _, value in pairs if key == "v1"]
+    return any(
+        hmac.compare_digest(hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest(), value)
+        for secret in secrets
+        for value in given
+    )
+```
+
+Then discard any `Mivu-Delivery-Id` you have already handled. Both snippets are tested against Mivu's signing code (`tests/webhook-snippets.test.ts`), and the Gitea demo's [receiver](examples/gitea/receiver.ts) is a complete example.
 
 ## Demos
 
@@ -90,8 +167,11 @@ To let the agent propose writes, `--allow` a POST, PUT, PATCH or DELETE operatio
 | `mivu tool call` | Call one registered tool directly |
 | `mivu run [--workspace]` | Ask the agent; with a workspace, use its actor and promoted skills |
 | `mivu action list\|show\|approve\|reject\|reconcile` | Review pending actions, send approved writes, reconcile uncertain ones |
-| `mivu skill propose\|replay\|approve\|reject\|promote\|rollback\|show\|list\|active` | Review and deploy workspace skills |
-| `mivu automation …` | Schedule a question and approve each result before delivery *(experimental)* |
+| `mivu run correct <runId>` | Correct a run; Mivu drafts a skill from it |
+| `mivu correction list\|drafts` | Show corrections and their drafting rounds |
+| `mivu skill propose\|replay\|highlight\|approve\|reject\|promote\|rollback\|show\|list\|active\|health` | Review and deploy workspace skills |
+| `mivu automation …` | Schedule a question, let it propose allowed writes, approve each result before delivery *(experimental)* |
+| `mivu destination add\|list\|remove\|rotate` | Signed webhook destinations *(experimental)* |
 | `mivu studio` | Local page to try the agent and review proposals and actions |
 | `bun src/server-cli.ts` | HTTP runtime API with [clients](sdk/README.md) for TypeScript, Python, Go, Rust, C#, Java, PHP, Ruby and C++ *(experimental)* |
 | `bun src/evaluation-cli.ts` | Compare the agent with and without its skills on held-out cases |

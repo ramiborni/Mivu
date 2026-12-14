@@ -21,7 +21,7 @@ Mivu gives an existing application agents that act with each user's own permissi
 
 0.1 registers read-only (GET) operations only.
 
-## 0.2 — writes with approval (in progress on `v0.2-writes`)
+## 0.2 — writes with approval
 
 - **Writes.** `mivu init` registers POST, PUT, PATCH and DELETE operations with a risk level (DELETE high, the others medium, or `x-mivu-risk`), an optional reviewer-required flag, and a JSON request body built from the operation's schema. A reviewer's risk change is recorded with who made it.
 - **Pending actions.** A write ends the run with the exact request, checked against the body schema. Approval follows the risk rules, re-checks the contract and policy, and expires after 24 hours. Repeated requests are flagged as duplicates.
@@ -37,13 +37,24 @@ Mivu gives an existing application agents that act with each user's own permissi
 
 0.2 does not include multi-step write plans, OAuth or SSO-issued tokens, or a tagged release.
 
-## Next: 0.3
+## 0.3 — learning from corrections, automations that write (in progress on `v0.3`)
 
-- **Learning from corrections.** Draft a skill proposal from a user's correction in a run, with its supporting trace and suggested replay cases.
-- **Automations that propose writes.** A scheduled question can end in a pending action, approved like any other.
+- **Corrections.** `mivu run correct` (or **Correct this** in Studio) and a rejection's reason, suggested body and draft flag record a correction; every correction is kept as a possible case.
+- **The improve loop.** The workspace model drafts a new skill, or a revision of the active skill the run used, from the correction and the run's trace. Mivu replays it on a fix case and up to 2 variations, feeds failing traces back, and revises for at most 3 rounds. Held-out cases never reach the drafting model. Drafts stay under 16,000 characters and grow at most 20% per revision, and drafting counts toward the spending cap.
+- **Review.** Each round's cost and per-case before/after results, a diff for revisions, and highlighted customer values that a reviewer keeps or removes before approval. Promotion needs the fix case passing and zero held-out regressions; the fix case then joins the held-out set.
+- **Judged expectations** (`judge: <rubric>`), labelled "judged"; write expectations stay exact. A rejection's reason can become the rubric (`--judge`).
+- **Skill health:** runs that used each active skill, reported by the model's `Skills used:` line, and corrections received.
+- **Automations that propose writes.** A reviewed allowlist per schedule; actions run with the owner's credentials under the 0.2 rules; duplicates skipped, 5 actions per run, pause at 20 waiting, resume. `mivu automation run` runs a schedule now.
+- **Scheduling.** The runtime server runs due schedules on its own clock, with job leases across servers. `mivu automation tick` stays.
+- **Signed webhooks.** Named HTTPS destinations per workspace for `notification.approved` and `action.waiting`, HMAC-signed with a 5-minute window, secret rotation with 24 hours of overlap, private addresses refused by default, and a delivery ID. Delivery retries 5 times over about an hour, then becomes `uncertain`: the only place Mivu retries on its own.
+- **Runtime API, all nine SDKs, the CLI and Studio** expose corrections, drafting results, skill health, allowlists, pause state and destinations.
+- **Demos:** Gitea (a correction teaches the 30-day stale rule; a daily automation proposes labels and delivers to a local receiver) and Chatwoot (a reply rejected as too informal becomes a tone skill gated by a judged case).
+- **Still to record:** the live OpenRouter and Ollama runs, moved from 0.2.
 
-## Then: 0.4
+## Next: 0.4
 
+- **Memory.** A store of per-user and per-workspace facts, separate from skills.
+- **Drafting on a threshold.** Start a draft automatically when a skill's corrections pass a threshold, still reviewed before promotion.
 - **The Odoo adapter.** Support hosts without OpenAPI, such as Odoo's RPC API, through the source adapter seam.
 
 ## Before 1.0
