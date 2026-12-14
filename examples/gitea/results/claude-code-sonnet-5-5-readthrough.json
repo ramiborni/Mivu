@@ -1,0 +1,212 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-14",
+  "model": "claude-code:claude-sonnet-5-5",
+  "procedure": "Re-run of the Gitea quickstart correction-drafting step (step 9) after read-through replay (#65), on a fresh demo (steps 1 and 2 only; steps 5 to 8 were not run, so the repo-status skill was not promoted). Run as alice, corrected as alice, then the drafted proposal replayed as carol with mivu skill replay. Model calls went through the Claude Code CLI. Costs are as Claude Code reported them. Times are wall-clock on Windows.",
+  "correction": {
+    "question": "Which issues in acme/web are stale?",
+    "before": {
+      "answer": "No issues in acme/web are stale under a 90-day cutoff. A search for open issues last updated before 2026-09-15 returned nothing. \"Stale\" has no fixed definition here, so I used 90 days.\n\nThere are 4 open issues. None has comments, labels, an assignee or a milestone. Each one's last update is the same as its creation date.\n\n- #1 Migrate the landing page: last updated 2026-10-15 (about 60 days ago)\n- #2 Compress the hero images: last updated 2026-10-30 (about 45 days ago)\n- #3 Fix the broken footer links: last updated 2026-11-24 (about 20 days ago)\n- #4 Update the pricing page: last updated 2026-12-11 (about 3 days ago)\n\nWith a 30-day cutoff, #1 and #2 would count as stale. They have had no activity since they were opened. I can propose a comment or a label on them if you want.",
+      "skills": [],
+      "toolCalls": [
+        {
+          "tool": "issueListIssues",
+          "args": {
+            "owner": "acme",
+            "repo": "web",
+            "state": "open",
+            "type": "issues",
+            "before": "2026-09-15T00:00:00Z",
+            "limit": 50
+          },
+          "status": "completed"
+        },
+        {
+          "tool": "issueListIssues",
+          "args": {
+            "owner": "acme",
+            "repo": "web",
+            "state": "open",
+            "type": "issues",
+            "limit": 50
+          },
+          "status": "completed"
+        }
+      ]
+    },
+    "text": "Stale means 30 days with no activity, not 14. Only #1 and #2 are stale; #3 was active 20 days ago.",
+    "draft": {
+      "status": "proposed",
+      "proposalId": "3734c66f-a93c-4058-8ee3-957f9dc9f76e",
+      "skill": "correction-5d37d0088993",
+      "revises": null,
+      "variationsSuggested": [
+        "Which issues in the acme/web repository have had no activity for 30 days or more?",
+        "List the acme/web issues that are stale, meaning inactive for at least 30 days."
+      ],
+      "variationsAccepted": 0,
+      "seconds": 215,
+      "rounds": [
+        {
+          "round": 1,
+          "passed": false,
+          "violations": [],
+          "size": {
+            "before": 0,
+            "after": 2021,
+            "change": 2021,
+            "growth": null
+          },
+          "fix": {
+            "baselinePassed": false,
+            "candidatePassed": false,
+            "failures": [
+              "inconclusive: No verdict: the model did not return pass and reason."
+            ],
+            "toolCalls": [
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "type": "issues",
+                  "limit": 100
+                },
+                "status": "completed"
+              }
+            ]
+          },
+          "variations": 0,
+          "heldOut": [
+            {
+              "id": "archived-single",
+              "baselinePassed": false,
+              "candidatePassed": false,
+              "regressed": false
+            }
+          ],
+          "cumulativeCost": {
+            "inputTokens": 63337,
+            "outputTokens": 6608,
+            "usd": 0.1878825
+          }
+        },
+        {
+          "round": 2,
+          "passed": true,
+          "violations": [],
+          "size": {
+            "before": 0,
+            "after": 2216,
+            "change": 2216,
+            "growth": null
+          },
+          "fix": {
+            "baselinePassed": false,
+            "candidatePassed": true,
+            "failures": [],
+            "toolCalls": [
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "limit": 100
+                },
+                "status": "completed"
+              }
+            ]
+          },
+          "variations": 0,
+          "heldOut": [
+            {
+              "id": "archived-single",
+              "baselinePassed": false,
+              "candidatePassed": false,
+              "regressed": false
+            }
+          ],
+          "cumulativeCost": {
+            "inputTokens": 146203,
+            "outputTokens": 13563,
+            "usd": 0.40972129999999995
+          }
+        }
+      ],
+      "readsSavedIntoFixCase": 4,
+      "highlights": 0
+    },
+    "replayAfter": {
+      "seconds": 91,
+      "verdict": "inconclusive",
+      "host": "replay-fixtures",
+      "summary": {
+        "caseCount": 2,
+        "baselinePassed": 0,
+        "candidatePassed": 1,
+        "improved": [
+          "fix"
+        ],
+        "regressed": [],
+        "errors": [],
+        "candidateFailures": [
+          "archived-single"
+        ],
+        "inconclusive": []
+      },
+      "cases": [
+        {
+          "id": "fix",
+          "baselinePassed": false,
+          "candidatePassed": true,
+          "candidateFailures": [],
+          "candidateToolCalls": [
+            {
+              "tool": "issueListIssues",
+              "args": {
+                "owner": "acme",
+                "repo": "web",
+                "state": "open",
+                "type": "issues",
+                "limit": 100
+              },
+              "status": "completed"
+            }
+          ]
+        },
+        {
+          "id": "archived-single",
+          "baselinePassed": false,
+          "candidatePassed": false,
+          "candidateFailures": [
+            "answer lacks: #platform-team"
+          ],
+          "candidateToolCalls": [
+            {
+              "tool": "repoGet",
+              "args": {
+                "owner": "acme",
+                "repo": "docs-site"
+              },
+              "status": "completed"
+            },
+            {
+              "tool": "issueListIssues",
+              "args": {
+                "owner": "acme",
+                "repo": "docs-site",
+                "state": "open",
+                "limit": 100
+              },
+              "status": "failed",
+              "error": "fixture_missing"
+            }
+          ]
+        }
+      ]
+    },
+    "heldOutNote": "archived-single failed with and without the draft in every replay: it expects the promoted repo-status skill wording (#platform-team), and this re-run did not promote that skill (steps 5 to 8 were skipped). It has no requester, so its extra issueListIssues read was not fetched (fixture_missing). Not a regression."
+  }
+}

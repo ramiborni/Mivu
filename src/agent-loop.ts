@@ -16,13 +16,22 @@ export type WriteOffer = {
    * Validates and stores the proposal, returning the pending action's ID, or null when the run only records the
    * proposal (replay and evaluation). Throws a ToolError for an invalid call.
    */
-  propose: (name: string, args: Record<string, unknown>) => Promise<string | null>;
+  propose: (name: string, args: Record<string, unknown>) => Promise<string | null | WriteSkipped>;
+  /**
+   * Set for automation runs: a proposal is returned to the model as a tool result and the run goes on, so one run may
+   * propose several writes. Otherwise the first proposal ends the run.
+   */
+  continueAfterProposal?: boolean;
 };
+/** A write the caller declined to store; the model is told why and the run goes on. */
+export type WriteSkipped = { skipped: string; message: string };
+/** Upper bound on write proposals in one continuing run, so a model that keeps proposing cannot loop forever. */
+export const maxWriteCalls = 20;
 
 export type LoopOutcome =
-  | { status: "completed"; answer: string; steps: Step[] }
+  | { status: "completed"; answer: string; steps: Step[]; reportedSkills?: string[] }
   | { status: "failed"; error: string; httpStatus?: number; message?: string; steps: Step[] }
-  | { status: "pending_action"; actionId: string | null; steps: Step[] };
+  | { status: "pending_action"; actionId: string | null; steps: Step[]; reportedSkills?: string[] };
 
 export const maxToolCalls = 5;
 const maxResultCharacters = 16_000;
@@ -30,6 +39,21 @@ const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 export function isDate(value: unknown): value is string {
   return typeof value === "string" && datePattern.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+const skillsLinePrefix = "Skills used:";
+
+/**
+ * Splits the model's closing "Skills used:" line from its answer (#58). The line is how the model reports the skills it
+ * applied, so no extra model call is needed; it never reaches the user. No line, or "none", reports no skills.
+ */
+export function splitReportedSkills(text: string) {
+  const lines = text.trimEnd().split("\n");
+  const last = lines.at(-1)!.trim().replace(/^[*_`]+|[*_`]+$/g, "");
+  if (!last.toLowerCase().startsWith(skillsLinePrefix.toLowerCase())) return { answer: text.trim(), reportedSkills: [] };
+  const names = last.slice(skillsLinePrefix.length).split(",").map((name) => name.trim().replace(/^[`"']+|[`"'.]+$/g, ""))
+    .filter((name) => name && name.toLowerCase() !== "none");
+  return { answer: lines.slice(0, -1).join("\n").trim(), reportedSkills: [...new Set(names)] };
 }
 
 export function agentMessages(question: string, options: { workspace?: string; skills?: AppliedSkill[]; today?: string } = {}) {
@@ -46,6 +70,8 @@ export function agentMessages(question: string, options: { workspace?: string; s
   const system = skills.length
     ? lines.join("\n") + "\n\nApproved workspace skills. Follow them when they apply:\n\n"
       + skills.map(({ skill, draft }) => "## " + skill + "\n" + draft).join("\n\n")
+      + "\n\nEnd your final message (your answer, or the text sent with a write that you propose) with one last line naming the skills above that you applied, by their exact names, "
+      + "as \"" + skillsLinePrefix + " name-one, name-two\", or \"" + skillsLinePrefix + " none\" if you applied none."
     : lines.join("\n");
   return [
     { role: "system", content: system },
@@ -99,8 +125,12 @@ export async function runAgentLoop(input: {
   const steps: Step[] = [];
   try {
     const result = await loop(input, steps);
-    if (typeof result !== "string") return { status: "pending_action", actionId: result.actionId, steps };
-    return { status: "completed", answer: result, steps };
+    if (typeof result !== "string") {
+      const { reportedSkills } = splitReportedSkills(result.text);
+      return { status: "pending_action", actionId: result.actionId, steps, ...(reportedSkills.length ? { reportedSkills } : {}) };
+    }
+    const { answer, reportedSkills } = splitReportedSkills(result);
+    return { status: "completed", answer, steps, ...(reportedSkills.length ? { reportedSkills } : {}) };
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
     // A model failure carries the provider's reason (a usage limit, a bad model name), which the user needs to act on.
@@ -110,7 +140,7 @@ export async function runAgentLoop(input: {
   }
 }
 
-async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]): Promise<string | { actionId: string | null }> {
+async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]): Promise<string | { actionId: string | null; text: string }> {
   const { model, dispatch, workspace } = input;
   const writes = input.writes?.definitions ?? [];
   const tools = [...input.tools, ...writes];
@@ -128,17 +158,26 @@ async function loop(input: Parameters<typeof runAgentLoop>[0], steps: Step[]): P
           || typeof call.function.name !== "string" || typeof call.function.arguments !== "string") {
           throw new ToolError("invalid_model_response", "The model returned an invalid tool call.");
         }
-        if (steps.length >= maxToolCalls) {
-          throw new ToolError("tool_call_limit", "The agent exceeded " + maxToolCalls + " tool calls for one request.");
-        }
         const name = call.function.name;
         const values = readArguments(call.function.arguments);
         const args = values ?? {};
-        if (input.writes && values && writes.some((tool) => tool.function.name === name)) {
-          // A write ends the run: nothing after the proposal reaches the host or the model.
-          const actionId = await input.writes.propose(name, values);
-          record({ tool: name, args, status: "proposed", actionId });
-          return { actionId };
+        const isWrite = !!(input.writes && values && writes.some((tool) => tool.function.name === name));
+        const writeSteps = steps.filter((step) => step.status === "proposed" || (step.status === "failed" && step.error === "write_skipped")).length;
+        if (isWrite ? writeSteps >= maxWriteCalls : steps.length - writeSteps >= maxToolCalls) {
+          throw new ToolError("tool_call_limit", "The agent exceeded " + maxToolCalls + " tool calls for one request.");
+        }
+        if (isWrite) {
+          const result = await input.writes!.propose(name, values!);
+          if (result !== null && typeof result === "object") {
+            const step = record({ tool: name, args, status: "failed", error: "write_skipped", message: result.skipped + ": " + result.message });
+            messages.push({ role: "tool", tool_call_id: call.id, content: toolContent(step) });
+            continue;
+          }
+          const step = record({ tool: name, args, status: "proposed", actionId: result });
+          // Outside automation a write ends the run: nothing after the proposal reaches the host or the model.
+          if (!input.writes!.continueAfterProposal) return { actionId: result, text: typeof message.content === "string" ? message.content : "" };
+          messages.push({ role: "tool", tool_call_id: call.id, content: toolContent(step) });
+          continue;
         }
         const definition = input.tools.find((tool) => tool.function.name === name)?.function;
         const parameters = values && stringArguments(values);

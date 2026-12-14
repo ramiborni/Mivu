@@ -134,6 +134,20 @@ pub struct Capabilities {
     pub automation: bool,
     #[serde(default)]
     pub actions: bool,
+    #[serde(default)]
+    pub corrections: bool,
+    #[serde(default, rename = "skillDrafting")]
+    pub skill_drafting: bool,
+    #[serde(default, rename = "skillHighlights")]
+    pub skill_highlights: bool,
+    #[serde(default, rename = "automationWrites")]
+    pub automation_writes: bool,
+    #[serde(default, rename = "automationLimits")]
+    pub automation_limits: bool,
+    #[serde(default)]
+    pub destinations: bool,
+    #[serde(default, rename = "automationRunNow")]
+    pub automation_run_now: bool,
 }
 
 /// Talks to one Mivu server with one workspace bearer token.
@@ -275,6 +289,238 @@ impl Client {
         self.request("POST", &path, Some(body), true)
     }
 
+    /// Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
+    pub fn reject_action_with(
+        &self,
+        workspace: &str,
+        id: &str,
+        note: Option<&str>,
+        suggested_body: Option<Value>,
+        draft: bool,
+    ) -> Result<Value, Error> {
+        let mut body = json!({});
+        if let Some(note) = note {
+            body["note"] = Value::from(note);
+        }
+        if let Some(suggested_body) = suggested_body {
+            body["suggestedBody"] = suggested_body;
+        }
+        if draft {
+            body["draft"] = Value::from(true);
+        }
+        let path = format!("{}/reject", action_path(workspace, id)?);
+        self.request("POST", &path, Some(body), true)
+    }
+
+    /// Rejects a pending action with the judge flag: the note becomes the rubric for the write's content.
+    pub fn reject_action_judged(
+        &self,
+        workspace: &str,
+        id: &str,
+        note: &str,
+    ) -> Result<Value, Error> {
+        let body = json!({ "note": note, "judge": true });
+        let path = format!("{}/reject", action_path(workspace, id)?);
+        self.request("POST", &path, Some(body), true)
+    }
+
+    /// Runs one job of an active schedule now, for its owner or a reviewer.
+    /// A draft or paused schedule is refused with `automation_not_active`.
+    pub fn run_automation(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        let body = json!({ "action": "run", "input": id });
+        self.request(
+            "POST",
+            &workspace_path(workspace, "automation")?,
+            Some(body),
+            true,
+        )
+    }
+
+    /// Proposes `<question> every <n> minutes` with the writes it may propose.
+    pub fn propose_automation(
+        &self,
+        workspace: &str,
+        input: &str,
+        writes: Option<&[&str]>,
+    ) -> Result<Value, Error> {
+        let mut body = json!({ "action": "propose", "input": input });
+        if let Some(writes) = writes {
+            body["writes"] = json!(writes);
+        }
+        self.request(
+            "POST",
+            &workspace_path(workspace, "automation")?,
+            Some(body),
+            true,
+        )
+    }
+
+    /// Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it.
+    pub fn allow_automation(
+        &self,
+        workspace: &str,
+        id: &str,
+        writes: &[&str],
+    ) -> Result<Value, Error> {
+        let body = json!({ "action": "allow", "input": id, "writes": writes });
+        self.request(
+            "POST",
+            &workspace_path(workspace, "automation")?,
+            Some(body),
+            true,
+        )
+    }
+
+    /// Proposes a schedule's destination; `None` means the local fixture. It applies when a reviewer activates.
+    pub fn route_automation(
+        &self,
+        workspace: &str,
+        id: &str,
+        destination: Option<&str>,
+    ) -> Result<Value, Error> {
+        let body = json!({ "action": "route", "input": id, "destination": destination });
+        self.request(
+            "POST",
+            &workspace_path(workspace, "automation")?,
+            Some(body),
+            true,
+        )
+    }
+
+    /// Records "correct this" on a run. Unless `draft` is `Some(false)`, the server also drafts a skill.
+    pub fn correct_run(
+        &self,
+        workspace: &str,
+        run_id: &str,
+        correction: &str,
+        draft: Option<bool>,
+    ) -> Result<Value, Error> {
+        let mut body = json!({ "correction": correction });
+        if let Some(draft) = draft {
+            body["draft"] = Value::from(draft);
+        }
+        let path = format!("{}/correct", sub_path(workspace, "runs", run_id)?);
+        self.request("POST", &path, Some(body), true)
+    }
+
+    /// Lists the workspace's corrections.
+    pub fn corrections(&self, workspace: &str) -> Result<Vec<Value>, Error> {
+        self.request(
+            "GET",
+            &workspace_path(workspace, "corrections")?,
+            None,
+            true,
+        )
+    }
+
+    /// Shows one correction.
+    pub fn correction(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        self.request("GET", &sub_path(workspace, "corrections", id)?, None, true)
+    }
+
+    /// Suggests variations of a correction's case.
+    pub fn suggest_correction(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        let path = format!("{}/suggest", sub_path(workspace, "corrections", id)?);
+        self.request("POST", &path, Some(json!({})), true)
+    }
+
+    /// Drafts a skill from a correction, keeping the accepted variation IDs.
+    pub fn draft_correction(
+        &self,
+        workspace: &str,
+        id: &str,
+        accept: Option<&[&str]>,
+    ) -> Result<Value, Error> {
+        let mut body = json!({});
+        if let Some(accept) = accept {
+            body["accept"] = json!(accept);
+        }
+        let path = format!("{}/draft", sub_path(workspace, "corrections", id)?);
+        self.request("POST", &path, Some(body), true)
+    }
+
+    /// Lists the drafts made from a correction.
+    pub fn correction_drafts(&self, workspace: &str, id: &str) -> Result<Vec<Value>, Error> {
+        let path = format!("{}/drafts", sub_path(workspace, "corrections", id)?);
+        self.request("GET", &path, None, true)
+    }
+
+    /// Reports each promoted skill's recent corrections and rejections.
+    pub fn skill_health(&self, workspace: &str) -> Result<Vec<Value>, Error> {
+        self.request(
+            "GET",
+            &workspace_path(workspace, "skills/health")?,
+            None,
+            true,
+        )
+    }
+
+    /// Keeps or removes a highlighted value on a skill proposal. Reviewers only.
+    pub fn resolve_highlight(
+        &self,
+        workspace: &str,
+        proposal_id: &str,
+        highlight_id: &str,
+        decision: &str,
+    ) -> Result<Value, Error> {
+        let path = format!(
+            "{}/highlights/{}",
+            sub_path(workspace, "skills", proposal_id)?,
+            encode(highlight_id)
+        );
+        self.request("POST", &path, Some(json!({ "decision": decision })), true)
+    }
+
+    /// Lists the workspace's webhook destinations. Reviewers only.
+    pub fn destinations(&self, workspace: &str) -> Result<Vec<Value>, Error> {
+        self.request(
+            "GET",
+            &workspace_path(workspace, "destinations")?,
+            None,
+            true,
+        )
+    }
+
+    /// Adds a webhook destination; the reply carries its signing secret.
+    pub fn add_destination(
+        &self,
+        workspace: &str,
+        name: &str,
+        url: &str,
+        events: Option<&[&str]>,
+        allow_private: bool,
+    ) -> Result<Value, Error> {
+        let mut body = json!({ "name": name, "url": url });
+        if let Some(events) = events {
+            body["events"] = json!(events);
+        }
+        if allow_private {
+            body["allowPrivate"] = Value::from(true);
+        }
+        self.request(
+            "POST",
+            &workspace_path(workspace, "destinations")?,
+            Some(body),
+            true,
+        )
+    }
+
+    /// Removes a webhook destination.
+    pub fn remove_destination(&self, workspace: &str, name: &str) -> Result<Value, Error> {
+        self.request(
+            "DELETE",
+            &sub_path(workspace, "destinations", name)?,
+            None,
+            true,
+        )
+    }
+
+    /// Replaces a destination's signing secret; the old one keeps signing for 24 hours.
+    pub fn rotate_destination(&self, workspace: &str, name: &str) -> Result<Value, Error> {
+        let path = format!("{}/rotate", sub_path(workspace, "destinations", name)?);
+        self.request("POST", &path, Some(json!({})), true)
+    }
+
     fn decide(
         &self,
         workspace: &str,
@@ -357,6 +603,14 @@ fn encode(value: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+fn sub_path(workspace: &str, resource: &str, id: &str) -> Result<String, Error> {
+    Ok(format!(
+        "{}/{}",
+        workspace_path(workspace, resource)?,
+        encode(id)
+    ))
 }
 
 fn action_path(workspace: &str, id: &str) -> Result<String, Error> {

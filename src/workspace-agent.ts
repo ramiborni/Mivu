@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { agentMessages, runAgentLoop, type LoopOutcome, type Step } from "./agent-loop";
+import { agentMessages, runAgentLoop, type LoopOutcome, type Step, type WriteSkipped } from "./agent-loop";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openModel, type ModelUsage } from "./model";
 import { openOperations } from "./operations";
 import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import type { SkillActor } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
+import { clock } from "./clock";
 
 export type SkillReference = { skill: string; proposalId: string; revision: number };
 
@@ -17,6 +18,15 @@ export type WorkspaceRunOptions = {
   onStep?: (step: Step) => void;
   /** Pins the date given to the model, for reproducible evaluation. */
   today?: string;
+  /**
+   * Set for an automation run: the schedule decides what each proposed write becomes (see `automation.ts`), returning
+   * the pending action's ID, or a skip the model is told about while the run goes on. An empty allowlist offers no
+   * write tools at all.
+   */
+  automation?: {
+    allowedWrites: ReadonlySet<string>;
+    propose: (runId: string, operation: string, args: Record<string, unknown>) => Promise<string | WriteSkipped>;
+  };
   review?: {
     skillEnabled: boolean;
     expectedSkills: SkillReference[];
@@ -30,6 +40,14 @@ export function activeSkills(root: string, workspace: string) {
   finally { store.close(); }
 }
 
+/**
+ * The skills a run used are the ones the model reported in its final answer (#58), kept only when they name a skill
+ * that was active for the run. Reporting none means none were used. A correction revises the first skill used.
+ */
+export function usedSkills<T extends { skill: string }>(skills: T[], reported: readonly string[]) {
+  return reported.flatMap((name) => skills.filter(({ skill }) => skill === name));
+}
+
 export async function runWorkspaceAgent(
   root: string, workspace: string, actor: SkillActor, question: string, options: WorkspaceRunOptions = {},
 ) {
@@ -38,7 +56,6 @@ export async function runWorkspaceAgent(
   const deployed = activeSkills(root, workspace);
   const { review } = options;
   const applied = review?.skillEnabled === false ? [] : deployed;
-  const skills: SkillReference[] = applied.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
   let outcome: LoopOutcome;
   try {
     if (review && !isDeepStrictEqual(review.expectedSkills,
@@ -52,13 +69,15 @@ export async function runWorkspaceAgent(
     const tools = options.allowedTools
       ? session.definitions.filter(({ function: definition }) => options.allowedTools!.has(definition.name))
       : session.definitions;
-    const writeTools = (await writeToolDefinitions(root))
+    const { automation } = options;
+    const writeTools = automation && !automation.allowedWrites.size ? [] : (await writeToolDefinitions(root))
       .filter(({ function: definition }) => !options.allowedTools || options.allowedTools.has(definition.name));
     const writes = writeTools.length ? {
-      definitions: writeTools,
+      definitions: writeTools, continueAfterProposal: !!automation,
       // An evaluation run records the proposal in its trace only: nothing is stored to approve, so nothing is sent.
       propose: async (name: string, args: Record<string, unknown>) => {
-        const action = await proposeAction(root, workspace, actor, id, name, args, Date.now(), { persist: !review });
+        if (automation) return automation.propose(id, name, args);
+        const action = await proposeAction(root, workspace, actor, id, name, args, clock.now(), { persist: !review });
         return review ? null : action.id;
       },
     } : undefined;
@@ -70,8 +89,11 @@ export async function runWorkspaceAgent(
     if (!(error instanceof ToolError)) throw error;
     outcome = { status: "failed", error: error.code, ...(error.status ? { httpStatus: error.status } : {}), steps: [] };
   }
+  const { reportedSkills, ...result } = { reportedSkills: [] as string[], ...outcome };
+  const skills: SkillReference[] = usedSkills(applied, reportedSkills)
+    .map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
   const trace = { id, workspace, actor: actor.id, mode: "native" as const, startedAt, finishedAt: new Date().toISOString(),
-    question, skills, ...outcome };
+    question, skills, ...result };
   const operations = openOperations(root, workspace);
   try { operations.saveRun(id, trace); }
   finally { operations.close(); }

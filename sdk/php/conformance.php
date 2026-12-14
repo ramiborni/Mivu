@@ -60,9 +60,45 @@ $actions = [
     'pending' => array_map(fn (array $action) => $action['id'], $client->actions($workspace, 'pending')),
     'shown' => $client->action($workspace, $approveId),
     'approved' => $client->approveAction($workspace, $approveId, 'Approved by the SDK.'),
-    'rejected' => $client->rejectAction($workspace, $rejectId),
+    'rejected' => $client->rejectActionWith($workspace, $rejectId, 'Mention the caller.', ['text' => 'Customer called about ord-100.']),
     'conflict' => failure(fn () => $client->approveAction($workspace, $rejectId)),
+    'judged' => failure(fn () => $client->rejectActionWith($workspace, $rejectId, null, judge: true)),
     'reconciled' => $reviewer->reconcileAction($workspace, env('MIVU_SDK_UNCERTAIN_ACTION'), 'done'),
+];
+$corrected = $client->correctRun($workspace, $workflow['id'], 'Mention the carrier.', false);
+$all = $client->corrections($workspace);
+$rejection = array_values(array_filter($all, fn (array $item) => ($item['actionId'] ?? null) === $rejectId))[0];
+$learning = [
+    'corrected' => $corrected,
+    'corrections' => array_map(fn (array $item) => $item['id'], $all),
+    'shown' => $client->correction($workspace, $corrected['id']),
+    'drafts' => $client->correctionDrafts($workspace, $corrected['id']),
+    'rejection' => $rejection,
+    'suggest' => failure(fn () => $client->suggestCorrection($workspace, $rejection['id'])),
+    'draft' => failure(fn () => $client->draftCorrection($workspace, $rejection['id'])),
+    'health' => $client->skillHealth($workspace),
+    'highlight' => failure(fn () => $reviewer->resolveHighlight($workspace, 'missing', 'h1', 'keep')),
+];
+$name = env('MIVU_SDK_DESTINATION');
+$hook = 'https://hooks.example.com/mivu';
+$added = $reviewer->addDestination($workspace, $name, $hook, ['notification.approved', 'action.waiting']);
+$exists = failure(fn () => $reviewer->addDestination($workspace, $name, $hook));
+$listed = array_map(fn (array $item) => $item['name'], $reviewer->destinations($workspace));
+$rotated = $reviewer->rotateDestination($workspace, $name);
+$proposed = $client->proposeAutomation($workspace, 'What is the status of order ord-100? every 60 minutes', ['noteCreate']);
+$automation = [
+    'proposed' => $proposed,
+    'routed' => $client->routeAutomation($workspace, $proposed['id'], $name),
+    'allowed' => $reviewer->allowAutomation($workspace, $proposed['id'], ['noteCreate']),
+    'notActive' => failure(fn () => $client->runAutomation($workspace, $proposed['id'])),
+    'activated' => $reviewer->automation($workspace, 'activate', $proposed['id']),
+    'notPaused' => failure(fn () => $reviewer->automation($workspace, 'resume', $proposed['id'])),
+    'ran' => $client->runAutomation($workspace, $proposed['id']),
+    'listed' => array_values(array_filter($client->automation($workspace, 'list'), fn (array $item) => $item['id'] === $proposed['id']))[0],
+];
+$destinations = [
+    'added' => $added, 'exists' => $exists, 'listed' => $listed, 'rotated' => $rotated,
+    'removed' => $reviewer->removeDestination($workspace, $name),
 ];
 $native = $client->run($workspace, MivuClient::native(env('MIVU_SDK_QUESTION')));
 $runs = array_map(fn (array $run) => $run['id'], $client->runs($workspace));
@@ -78,4 +114,7 @@ echo json_encode([
     'runs' => $runs,
     'automations' => $client->automation($workspace, 'list'),
     'actions' => $actions,
+    'learning' => $learning,
+    'automation' => $automation,
+    'destinations' => $destinations,
 ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), "\n";

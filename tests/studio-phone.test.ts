@@ -6,6 +6,11 @@ import { tmpdir } from "node:os";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { proposeAction } from "../src/pending-actions";
+import { Database } from "bun:sqlite";
+import { openOperations } from "../src/operations";
+import { openSkillStore } from "../src/skill-store";
+import { recordLearning } from "../src/skill-learning";
+import { destinationAction } from "../src/destinations";
 
 const repo = resolve(import.meta.dir, "..");
 const candidates = [process.env.MIVU_BROWSER,
@@ -56,7 +61,7 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
     dirs.push(root, profile);
     await seedInbox(root);
     const studio = Bun.spawn(["bun", "src/cli.ts", "studio", "--root", root, "--port", "0"],
-      { cwd: repo, stdout: "pipe", stderr: "ignore", env: { ...process.env, MIVU_PHONE_DEV: inboxToken, MIVU_PHONE_DEV_HOST: "unused" } });
+      { cwd: repo, stdout: "pipe", stderr: "ignore", env: { ...process.env, MIVU_PHONE_DEV: inboxToken, MIVU_PHONE_DEV_HOST: "unused", MIVU_PHONE_LEAD: leadToken, MIVU_PHONE_LEAD_HOST: "unused" } });
     children.push(studio);
     const reader = studio.stdout.getReader();
     let out = "";
@@ -123,6 +128,85 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
       expect({ overflow: m.scrollWidth > m.innerWidth, small: m.small }).toEqual({ overflow: false, small: [] });
     }, 30_000);
 
+  /** Connects as a member, opens a screen through the drawer, and waits for it. */
+  const open = async (width: number, height: number, who: "dev-a" | "lead", screen: string, ready: string) => {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+    await send("Page.navigate", { url: base });
+    await until(`document.readyState === "complete" && !!document.querySelector(".menu-button")`, "Studio");
+    const connection = JSON.stringify([who === "lead" ? { workspace: "acme", token: leadToken, actor: "lead", role: "reviewer" }
+      : { workspace: "acme", token: inboxToken, actor: "dev-a", role: "contributor" }]);
+    await ev(`sessionStorage.clear(); sessionStorage.setItem("mivu.studio.connections", ${JSON.stringify(connection)}); location.reload(); true`);
+    await Bun.sleep(300);
+    await until(`document.readyState === "complete" && !!document.querySelector(".menu-button")`, "Studio after reload");
+    await ev(`document.querySelector(".menu-button").click(); true`);
+    await until(`[...document.querySelectorAll(".nav-item")].some((b) => b.textContent.includes(${JSON.stringify(screen)}))`, "the drawer");
+    await until(`!!document.querySelector(".history-item:not(.current)") || ${JSON.stringify(screen)} !== "Runs"`, "the run history");
+    if (screen === "Runs") await ev(`document.querySelector(".history-list button.history-item").click(); true`);
+    else await ev(`[...document.querySelectorAll(".nav-item")].find((b) => b.textContent.includes(${JSON.stringify(screen)})).click(); true`);
+    await until(ready, screen);
+    await Bun.sleep(400);
+  };
+  const fits = async () => {
+    const m = await ev(measure);
+    expect({ overflow: m.scrollWidth > m.innerWidth, small: m.small }).toEqual({ overflow: false, small: [] });
+  };
+
+  for (const [width, height] of [[390, 844], [320, 640]]) {
+    test(`${width}×${height} skill proposal: drafting report, highlights to resolve, approval blocked with the reason`, async () => {
+      await open(width, height, "lead", "Skills", `!!document.querySelector(".table-row")`);
+      await ev(`document.querySelector(".table-row").click(); true`);
+      await until(`!!document.querySelector("[aria-label='Drafting report']") && !!document.querySelector(".highlight")`, "the proposal");
+      await Bun.sleep(300);
+      const page = await ev(`(() => ({
+        rounds: document.querySelectorAll(".round").length,
+        approve: [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Approve skill")).disabled,
+        reason: document.querySelector(".blocked-note")?.textContent.startsWith("Resolve each highlighted value"),
+        keep: !![...document.querySelectorAll(".highlight button")].find((b) => b.textContent === "Keep"),
+        columns: [...document.querySelectorAll(".round-cols")[0].children].map((e) => e.textContent),
+        grewOver20: [...document.querySelectorAll(".round")].filter((r) => r.querySelector(".round-head").textContent.includes("passes"))
+          .some((r) => Number(/([+-]\\d+)%\\)/.exec(r.textContent)?.[1] ?? 0) > 20),
+      }))()`);
+      expect(page).toEqual({ rounds: 2, approve: true, reason: true, keep: true, columns: ["before", "after"], grewOver20: false });
+      await fits();
+      const shots = process.env.MIVU_STUDIO_SCREENSHOTS;
+      if (shots && width === 390) {
+        await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
+        await Bun.sleep(500);
+        const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+        writeFileSync(join(shots, "studio-proposal-drafting-report.png"), Buffer.from(data, "base64"));
+      }
+    }, 30_000);
+
+    test(`${width}×${height} automations: paused schedule with Resume, Run now, refused writes, destinations with the add form`, async () => {
+      await open(width, height, "lead", "Automations", `document.querySelectorAll(".schedule").length === 2 && !!document.querySelector(".dest-form")`);
+      const page = await ev(`(() => ({
+        paused: document.querySelector(".paused")?.textContent.includes("waiting for a decision"),
+        resume: !![...document.querySelectorAll(".paused button")].find((b) => b.textContent === "Resume" && !b.disabled),
+        runNow: [...document.querySelectorAll(".run-now button")].map((b) => b.disabled).sort(),
+        runReason: [...document.querySelectorAll(".run-now .blocked-reason")].map((p) => p.textContent),
+        destination: document.querySelector(".destination .mono")?.textContent,
+      }))()`);
+      expect(page).toEqual({ paused: true, resume: true, runNow: [false, true],
+        runReason: ["Only an active schedule can run; this one is a draft or paused."], destination: "ops" });
+      await fits();
+    }, 30_000);
+
+    test(`${width}×${height} run with the Correct this form open`, async () => {
+      await open(width, height, "dev-a", "Runs", `[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Correct this"))`);
+      await ev(`[...document.querySelectorAll("button")].find((b) => b.textContent.includes("Correct this")).click(); true`);
+      await until(`!!document.querySelector(".correct-form textarea")`, "the correction form");
+      await fits();
+    }, 30_000);
+
+    test(`${width}×${height} pending action with the reject form open`, async () => {
+      await open(width, height, "dev-a", "Pending actions", `document.querySelectorAll(".action-card").length === 2`);
+      await ev(`[...document.querySelector(".action-card .risk-medium").closest(".action-card").querySelectorAll("button")].find((b) => b.textContent.includes("Reject")).click(); true`);
+      await until(`!!document.querySelector(".reject-form input[type=checkbox]")`, "the reject form");
+      expect(await ev(`document.querySelector(".reject-form input[type=checkbox]").disabled`)).toBe(true);
+      await fits();
+    }, 30_000);
+  }
+
   for (const [width, height] of [[390, 844], [320, 640]])
     for (const state of ["no workspace", "a workspace"] as const)
       test(`${width}×${height} with ${state}: no sideways scroll and 44px targets, drawer closed and open`, async () => {
@@ -146,12 +230,14 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
 });
 
 const inboxToken = "phone-inbox-token";
+const leadToken = "phone-lead-token";
 
 /** A workspace with two pending actions requested by dev-a: a medium-risk comment and a high-risk delete. */
 async function seedInbox(root: string) {
   mkdirSync(join(root, ".mivu"), { recursive: true });
   writeFileSync(join(root, ".mivu", "skill-policy.json"), JSON.stringify({ schemaVersion: 1, workspaces: { acme: [
-    { id: "dev-a", role: "contributor", tokenEnv: "MIVU_PHONE_DEV", hostTokenEnv: "MIVU_PHONE_DEV_HOST" }] } }));
+    { id: "dev-a", role: "contributor", tokenEnv: "MIVU_PHONE_DEV", hostTokenEnv: "MIVU_PHONE_DEV_HOST" },
+    { id: "lead", role: "reviewer", tokenEnv: "MIVU_PHONE_LEAD", hostTokenEnv: "MIVU_PHONE_LEAD_HOST" }] } }));
   const sha = "d".repeat(64);
   const base = { baseUrlEnv: "MIVU_PHONE_HOST_URL", bearerTokenEnv: "MIVU_PHONE_BINDING" };
   const body = { type: "object", required: ["text"], additionalProperties: false, properties: { text: { type: "string" } } };
@@ -167,4 +253,53 @@ async function seedInbox(root: string) {
   const actor = { id: "dev-a", role: "contributor" as const, hostTokenEnv: "MIVU_PHONE_DEV_HOST" };
   await proposeAction(root, "acme", actor, "run-phone-1", "commentCreate", { repo: "mivu", id: "7", body: { text: "Stale." } });
   await proposeAction(root, "acme", actor, "run-phone-2", "repoDelete", { repo: "mivu" });
+  seedLearning(root);
+}
+
+/**
+ * A finished run, a skill proposal drafted from its correction (two rounds, a revision of an active skill, one copied
+ * value to resolve), a paused schedule whose last job had refused writes, an active read-only schedule, and one destination.
+ */
+function seedLearning(root: string) {
+  const lead = { id: "lead", role: "reviewer" as const };
+  const ops = openOperations(root, "acme");
+  let scheduleId: string;
+  try {
+    const at = new Date().toISOString();
+    ops.saveRun("run-phone-3", { id: "run-phone-3", workspace: "acme", actor: "dev-a", question: "Which issues in mivu have been idle for more than a month?",
+      status: "completed", answer: "Issue 7 is open and was last updated by alice@example.com.", startedAt: at, finishedAt: at, steps: [],
+      skills: [{ skill: "issue-status", proposalId: "seed", revision: 1 }] });
+    scheduleId = ops.propose("dev-a", "Label issues idle for 40 days as stale", 1440, ["commentCreate"]).id;
+    ops.activate(scheduleId, "lead");
+    ops.pause(scheduleId, "20 of this schedule's actions are waiting for a decision (limit 20).");
+    ops.activate(ops.propose("dev-a", "Summarise issues opened today", 60, []).id, "lead");
+  } finally { ops.close(); }
+  destinationAction(root, "acme", lead, "add", { name: "ops", url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
+
+  // A passing draft stays within the 20% growth limit, so the report never shows a passing round that grew more.
+  const seed = "# issue-status\nSay whether an issue is stale. Issues idle for 30 days are stale. Name the person who last updated it.";
+  const draft = "# issue-status\nSay whether an issue is stale. Issues idle for 40 days are stale. Name the assignee, alice@example.com.";
+  const store = openSkillStore(root, "acme");
+  let baseId: string, proposalId: string;
+  try {
+    baseId = store.propose("issue-status", seed, "Seed.", "lead").id;
+    store.decide(baseId, "approved", "lead", null);
+    proposalId = store.propose("issue-status", draft, "Issues idle for 40 days are stale, not 30.", "dev-a").id;
+  } finally { store.close(); }
+  recordLearning(root, "acme", { proposalId, correctionId: "c-phone", draft, fixCase: { id: "fix", question: "Is issue 7 stale?", fixtures: [], expect: { judge: "40 days" } },
+    steps: [{ tool: "getIssue", args: {}, status: "completed", result: { assignee: "alice@example.com" } }] as never });
+  const fix = (before: boolean, after: boolean) => ({ id: "fix", question: "Which issues in mivu have been idle for more than a month?", baselinePassed: before, candidatePassed: after,
+    failures: after ? [] : ["judged: still uses 30 days"], judged: { pass: after, reason: "Checked." }, answer: null, steps: [] });
+  const variation = (after: boolean) => ({ id: "v1", question: "Is issue 7 stale yet?", baselinePassed: false, candidatePassed: after, failures: after ? [] : ["judged: no"], answer: null, steps: [] });
+  const heldOut = [{ id: "closed-issue", baselinePassed: true, candidatePassed: true, regressed: false }];
+  const round = (after: boolean, size: number) => ({ draft, passed: after, violations: [], size: { before: seed.length, after: size, change: size - seed.length, growth: (size - seed.length) / seed.length },
+    cases: { fix: fix(false, after), variations: [variation(after)], heldOut }, cost: { inputTokens: 2140, outputTokens: 310, usd: 0.0041 } });
+  const record = { id: "d-phone", workspace: "acme", correctionId: "c-phone", status: "proposed", proposalId, skill: "issue-status",
+    revises: { skill: "issue-status", proposalId: baseId, revision: 1 }, variations: { suggested: [], accepted: ["v1"] }, createdBy: "dev-a",
+    createdAt: new Date().toISOString(), model: "scripted", rounds: [round(false, seed.length + 4), round(true, draft.length)] };
+  const db = new Database(join(root, ".mivu", "operations.sqlite"));
+  try {
+    db.run("CREATE TABLE IF NOT EXISTS skill_drafts (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, correctionId TEXT NOT NULL, proposalId TEXT, record TEXT NOT NULL)");
+    db.run("INSERT INTO skill_drafts (id, workspace, correctionId, proposalId, record) VALUES (?, ?, ?, ?, ?)", [record.id, "acme", "c-phone", proposalId, JSON.stringify(record)]);
+  } finally { db.close(); }
 }

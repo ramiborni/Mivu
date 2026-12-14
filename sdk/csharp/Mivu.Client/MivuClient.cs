@@ -88,6 +88,13 @@ public sealed record Capabilities
     [JsonPropertyName("modes")] public List<string> Modes { get; init; } = new();
     [JsonPropertyName("automation")] public bool Automation { get; init; }
     [JsonPropertyName("actions")] public bool Actions { get; init; }
+    [JsonPropertyName("corrections")] public bool Corrections { get; init; }
+    [JsonPropertyName("skillDrafting")] public bool SkillDrafting { get; init; }
+    [JsonPropertyName("skillHighlights")] public bool SkillHighlights { get; init; }
+    [JsonPropertyName("automationWrites")] public bool AutomationWrites { get; init; }
+    [JsonPropertyName("automationLimits")] public bool AutomationLimits { get; init; }
+    [JsonPropertyName("destinations")] public bool Destinations { get; init; }
+    [JsonPropertyName("automationRunNow")] public bool AutomationRunNow { get; init; }
 }
 
 /// <summary>Talks to one Mivu server with one workspace bearer token.</summary>
@@ -188,6 +195,118 @@ public sealed class MivuClient : IDisposable
         if (check is not null) body["check"] = check;
         return SendAsync<JsonElement>(HttpMethod.Post, path, body, true, cancellationToken);
     }
+
+    /// <summary>
+    /// Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
+    /// With judge (a note and no corrected body) the note becomes the rubric for the write's content.
+    /// </summary>
+    public Task<JsonElement> RejectActionAsync(string workspace, string id, string? note, object? suggestedBody, bool draft = false,
+        bool judge = false, CancellationToken cancellationToken = default)
+    {
+        var body = new Dictionary<string, object?>();
+        if (note is not null) body["note"] = note;
+        if (suggestedBody is not null) body["suggestedBody"] = suggestedBody;
+        if (draft) body["draft"] = true;
+        if (judge) body["judge"] = true;
+        return SendAsync<JsonElement>(HttpMethod.Post, ActionPath(workspace, id) + "/reject", body, true, cancellationToken);
+    }
+
+    /// <summary>Proposes "&lt;question&gt; every &lt;n&gt; minutes" with the writes it may propose.</summary>
+    public Task<JsonElement> ProposeAutomationAsync(string workspace, string input, IReadOnlyList<string>? writes = null,
+        CancellationToken cancellationToken = default)
+    {
+        var body = new Dictionary<string, object?> { ["action"] = "propose", ["input"] = input };
+        if (writes is not null) body["writes"] = writes;
+        return SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "automation"), body, true, cancellationToken);
+    }
+
+    /// <summary>Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it.</summary>
+    public Task<JsonElement> AllowAutomationAsync(string workspace, string id, IReadOnlyList<string> writes,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "automation"),
+            new Dictionary<string, object?> { ["action"] = "allow", ["input"] = id, ["writes"] = writes }, true, cancellationToken);
+
+    /// <summary>Proposes a schedule's destination; null means the local fixture. It applies when a reviewer activates.</summary>
+    public Task<JsonElement> RouteAutomationAsync(string workspace, string id, string? destination,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "automation"),
+            new Dictionary<string, object?> { ["action"] = "route", ["input"] = id, ["destination"] = destination }, true, cancellationToken);
+
+    /// <summary>Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused with automation_not_active.</summary>
+    public Task<JsonElement> RunAutomationAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "automation"),
+            new Dictionary<string, object?> { ["action"] = "run", ["input"] = id }, true, cancellationToken);
+
+    /// <summary>Records "correct this" on a run. Unless draft is false, the server also drafts a skill.</summary>
+    public Task<JsonElement> CorrectRunAsync(string workspace, string runId, string correction, bool? draft = null,
+        CancellationToken cancellationToken = default)
+    {
+        var body = new Dictionary<string, object?> { ["correction"] = correction };
+        if (draft is not null) body["draft"] = draft.Value;
+        return SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "runs", runId) + "/correct", body, true, cancellationToken);
+    }
+
+    /// <summary>Lists the workspace's corrections.</summary>
+    public Task<JsonElement> CorrectionsAsync(string workspace, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, WorkspacePath(workspace, "corrections"), null, true, cancellationToken);
+
+    /// <summary>Shows one correction.</summary>
+    public Task<JsonElement> CorrectionAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, SubPath(workspace, "corrections", id), null, true, cancellationToken);
+
+    /// <summary>Suggests variations of a correction's case.</summary>
+    public Task<JsonElement> SuggestCorrectionAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "corrections", id) + "/suggest",
+            new Dictionary<string, object?>(), true, cancellationToken);
+
+    /// <summary>Drafts a skill from a correction, keeping the accepted variation IDs.</summary>
+    public Task<JsonElement> DraftCorrectionAsync(string workspace, string id, IReadOnlyList<string>? accept = null,
+        CancellationToken cancellationToken = default)
+    {
+        var body = new Dictionary<string, object?>();
+        if (accept is not null) body["accept"] = accept;
+        return SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "corrections", id) + "/draft", body, true, cancellationToken);
+    }
+
+    /// <summary>Lists the drafts made from a correction.</summary>
+    public Task<JsonElement> CorrectionDraftsAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, SubPath(workspace, "corrections", id) + "/drafts", null, true, cancellationToken);
+
+    /// <summary>Reports each promoted skill's recent corrections and rejections.</summary>
+    public Task<JsonElement> SkillHealthAsync(string workspace, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, WorkspacePath(workspace, "skills") + "/health", null, true, cancellationToken);
+
+    /// <summary>Keeps or removes a highlighted value on a skill proposal. Reviewers only.</summary>
+    public Task<JsonElement> ResolveHighlightAsync(string workspace, string proposalId, string highlightId, string decision,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "skills", proposalId) + "/highlights/" + Uri.EscapeDataString(highlightId),
+            new Dictionary<string, string> { ["decision"] = decision }, true, cancellationToken);
+
+    /// <summary>Lists the workspace's webhook destinations. Reviewers only.</summary>
+    public Task<JsonElement> DestinationsAsync(string workspace, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, WorkspacePath(workspace, "destinations"), null, true, cancellationToken);
+
+    /// <summary>Adds a webhook destination; the reply carries its signing secret.</summary>
+    public Task<JsonElement> AddDestinationAsync(string workspace, string name, string url, IReadOnlyList<string>? events = null,
+        bool allowPrivate = false, CancellationToken cancellationToken = default)
+    {
+        var body = new Dictionary<string, object?> { ["name"] = name, ["url"] = url };
+        if (events is not null) body["events"] = events;
+        if (allowPrivate) body["allowPrivate"] = true;
+        return SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "destinations"), body, true, cancellationToken);
+    }
+
+    /// <summary>Removes a webhook destination.</summary>
+    public Task<JsonElement> RemoveDestinationAsync(string workspace, string name, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Delete, SubPath(workspace, "destinations", name), null, true, cancellationToken);
+
+    /// <summary>Replaces a destination's signing secret; the old one keeps signing for 24 hours.</summary>
+    public Task<JsonElement> RotateDestinationAsync(string workspace, string name, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "destinations", name) + "/rotate",
+            new Dictionary<string, object?>(), true, cancellationToken);
+
+    private static string SubPath(string workspace, string resource, string id) =>
+        WorkspacePath(workspace, resource) + "/" + Uri.EscapeDataString(id ?? throw new ArgumentNullException(nameof(id)));
 
     private Task<JsonElement> DecideAsync(string workspace, string id, string verb, string? note, CancellationToken cancellationToken)
     {

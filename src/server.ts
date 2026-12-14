@@ -1,19 +1,28 @@
+import { openSkillStore } from "./skill-store";
+import { resolveHighlight } from "./skill-learning";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { automationAction, type AutomationAction } from "./automation";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
+import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
+import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingActionState } from "./pending-actions";
 import { authorizeSkillActor, type SkillActor } from "./skill-policy";
+import { startScheduler } from "./scheduler";
 import { runWorkspaceAgent } from "./workspace-agent";
+import { destinationAction } from "./destinations";
 
 const version = 1;
 const runModes = ["workflow", "native", "external"] as const;
 const workspaceRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(runs|automation)$/;
-const automationInputs = new Set(["propose", "activate", "approve", "reject", "deliver", "reconcile"]);
+const automationInputs = new Set(["propose", "allow", "activate", "approve", "reject", "deliver", "reconcile", "route", "resume", "run"]);
+const destinationRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/destinations(?:\/([a-z0-9][a-z0-9_-]{0,63})(\/rotate)?)?$/;
 const automationActions = new Set([...automationInputs, "list", "jobs", "tick"]);
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 const actionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/actions(?:\/([A-Za-z0-9_-]{1,64})(?:\/(approve|reject|reconcile))?)?$/;
+const correctionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(?:corrections(?:\/([A-Za-z0-9_-]{1,64})(?:\/(suggest|draft|drafts))?)?|(skills\/health)|runs\/([A-Za-z0-9_-]{1,64})\/correct)$/;
+const highlightRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/skills\/([A-Za-z0-9_-]{1,64})\/highlights\/([A-Za-z0-9_-]{1,64})$/;
 const actionStates = new Set<PendingActionState>(["pending", "approved", "rejected", "expired", "executing", "done", "failed", "uncertain"]);
 
 type ToolDefinition = Awaited<ReturnType<typeof openHttpToolSession>>["definitions"][number];
@@ -146,8 +155,13 @@ async function runTool(root: string, workspace: string, actor: SkillActor,
   return trace;
 }
 
-export function startRuntimeServer(root: string, port = 0, options: { externalAgent?: ExternalAgent } = {}) {
-  return Bun.serve({
+/**
+ * Starts the runtime. Unless `schedulerIntervalMs` is 0 it also runs due schedules on its own every interval
+ * (default 15 s); `stop()` stops the scheduler, waiting for a job in progress, before stopping the server.
+ */
+export function startRuntimeServer(root: string, port = 0,
+  options: { externalAgent?: ExternalAgent; schedulerIntervalMs?: number } = {}) {
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
     maxRequestBodySize: 32_768,
@@ -156,10 +170,16 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return json({ status: "ok", version });
       if (request.method === "GET" && path === "/v1/capabilities") {
-        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true });
+        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true, automationRunNow: true, skillDrafting: true, skillHighlights: true });
       }
       const actionMatch = path.match(actionRoute);
       if (actionMatch) return handleAction(root, request, actionMatch[1], actionMatch[2], actionMatch[3]);
+      const highlightMatch = path.match(highlightRoute);
+      if (highlightMatch) return handleHighlight(root, request, highlightMatch[1], highlightMatch[2], highlightMatch[3]);
+      const correctionMatch = path.match(correctionRoute);
+      if (correctionMatch) return handleCorrection(root, request, correctionMatch[1], correctionMatch[2], correctionMatch[4], correctionMatch[5], correctionMatch[3]);
+      const destinationMatch = path.match(destinationRoute);
+      if (destinationMatch) return handleDestination(root, request, destinationMatch[1], destinationMatch[2], destinationMatch[3]);
       const route = path.match(workspaceRoute);
       if (!route) return json({ error: "not_found", message: "The route is unavailable in protocol v1." }, 404);
       const [, workspace, resource] = route;
@@ -179,12 +199,17 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
         const body: unknown = await request.json().catch(() => undefined);
         if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
         if (resource === "automation") {
-          const { action, input } = body;
+          const { action, input, writes, destination } = body;
+          const validWrites = Array.isArray(writes) && writes.length <= 64
+            && writes.every((name) => typeof name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(name));
           if (typeof action !== "string" || !automationActions.has(action)
-            || (automationInputs.has(action) ? typeof input !== "string" || !input.trim() || input.length > 512 : input !== undefined)) {
-            throw new ToolError("invalid_automation", "Supply an automation action and input when the action requires it.");
+            || (automationInputs.has(action) ? typeof input !== "string" || !input.trim() || input.length > 512 : input !== undefined)
+            || (action === "allow" ? !validWrites : action === "propose" ? writes !== undefined && !validWrites : writes !== undefined)
+            || (action === "route" ? destination !== null && (typeof destination !== "string" || !destination) : destination !== undefined)) {
+            throw new ToolError("invalid_automation", "Supply an automation action, input when the action requires it, and writes only to propose or allow.");
           }
-          return json(await automationAction(root, workspace, actor, action as AutomationAction, input as string | undefined));
+          return json(await automationAction(root, workspace, actor, action as AutomationAction, input as string | undefined, false,
+            { writes: writes as string[] | undefined, routeTo: action === "route" ? destination as string | null : undefined }));
         }
         const input = readRunInput(body);
         const allowed = await allowedTools(root, workspace);
@@ -198,16 +223,24 @@ export function startRuntimeServer(root: string, port = 0, options: { externalAg
       }
     },
   });
+  if (options.schedulerIntervalMs === 0) return server;
+  const scheduler = startScheduler(root, options.schedulerIntervalMs);
+  const stopServer = server.stop.bind(server);
+  server.stop = async (closeActiveConnections?: boolean) => {
+    await scheduler.stop();
+    return stopServer(closeActiveConnections);
+  };
+  return server;
 }
 
-const conflicts = ["job_not_waiting", "job_not_reconcilable", "job_lease_lost",
+export const conflicts = ["highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "automation_not_active", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
 function failed(error: unknown) {
   const failure = error instanceof ToolError ? error : new ToolError("runtime_error", "The runtime could not finish the request.");
   const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
     : conflicts.includes(failure.code) ? 409
-    : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule"].includes(failure.code) ? 400 : 500;
+    : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule", "invalid_correction", "invalid_destination", "invalid_replay_cases"].includes(failure.code) ? 400 : 500;
   return json({ error: failure.code, message: failure.message }, status);
 }
 
@@ -239,12 +272,100 @@ async function handleAction(root: string, request: Request, workspace: string, i
       }
       return json(await reconcilePendingAction(root, workspace, actor, id, outcome, check === undefined ? {} : { check }));
     }
-    const { note } = body;
-    if ((note !== undefined && (typeof note !== "string" || note.length > 4_000)) || Object.keys(body).some((key) => key !== "note")) {
-      throw new ToolError("invalid_request", "Supply an optional note of at most 4000 characters.");
+    const { note, suggestedBody, draft, judge } = body;
+    const allowed = verb === "reject" ? ["note", "suggestedBody", "draft", "judge"] : ["note"];
+    if ((note !== undefined && (typeof note !== "string" || note.length > 4_000)) || (draft !== undefined && typeof draft !== "boolean")
+      || (judge !== undefined && typeof judge !== "boolean")
+      || Object.keys(body).some((key) => !allowed.includes(key))) {
+      throw new ToolError("invalid_request", verb === "reject"
+        ? "Supply an optional note of at most 4000 characters, an optional suggestedBody, an optional boolean draft and an optional boolean judge."
+        : "Supply an optional note of at most 4000 characters.");
     }
-    return json(await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected",
-      note === undefined ? {} : { note }));
+    const decided = await decidePendingAction(root, workspace, actor, id, verb === "approve" ? "approved" : "rejected", {
+      ...(note === undefined ? {} : { note: note as string }), ...(suggestedBody === undefined ? {} : { suggestedBody }),
+      ...(draft === undefined ? {} : { draft: draft as boolean }), ...(judge === undefined ? {} : { judge: judge as boolean }) });
+    // A rejection with the draft flag drafts at once; a drafting failure is reported next to the recorded rejection.
+    const correction = draft === true ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
+    return json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+/** Resolves a highlighted value on a skill proposal: the same function as `mivu skill highlight`, reviewers only. */
+async function handleHighlight(root: string, request: Request, workspace: string, proposalId: string, highlightId: string) {
+  if (request.method !== "POST") return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const actor = await authorizeSkillActor(root, workspace, token);
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body) || typeof body.decision !== "string" || Object.keys(body).some((key) => key !== "decision")) {
+      throw new ToolError("invalid_request", "Supply a decision: keep or remove.");
+    }
+    const store = openSkillStore(root, workspace);
+    try { return json(await resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision)); }
+    finally { store.close(); }
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+/** Corrections, skill health and run corrections: the same functions as `mivu correction`, `mivu skill health` and `mivu run correct`. */
+async function handleCorrection(root: string, request: Request, workspace: string, id?: string, health?: string, runId?: string, verb?: string) {
+  if (request.method !== (runId || verb === "suggest" || verb === "draft" ? "POST" : "GET")) {
+    return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  }
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const actor = await authorizeSkillActor(root, workspace, token);
+    if (health) return json(skillHealth(root, workspace));
+    if (id && verb === "drafts") return json(listDrafts(root, workspace, { correctionId: id }));
+    if (id && verb) {
+      const body: unknown = await request.json().catch(() => undefined);
+      const accept = isRecord(body) ? body.accept : undefined;
+      if (!isRecord(body) || Object.keys(body).some((key) => verb !== "draft" || key !== "accept")
+        || (accept !== undefined && (!Array.isArray(accept) || accept.length > 2 || accept.some((item) => typeof item !== "string")))) {
+        throw new ToolError("invalid_request", verb === "draft" ? "Supply an optional accept list of variation IDs." : "Expected an empty JSON object.");
+      }
+      return json(verb === "suggest" ? await suggestVariations(root, workspace, actor, id)
+        : await draftFromCorrection(root, workspace, actor, id, accept ? { accept: accept as string[] } : {}));
+    }
+    if (!runId) return json(id ? showCorrection(root, workspace, id) : listCorrections(root, workspace));
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body) || typeof body.correction !== "string" || (body.draft !== undefined && typeof body.draft !== "boolean")
+      || Object.keys(body).some((key) => key !== "correction" && key !== "draft")) {
+      throw new ToolError("invalid_request", "Supply a correction and an optional boolean draft (default true).");
+    }
+    const correction = correctRun(root, workspace, actor, runId, body.correction);
+    // "Correct this" always drafts unless the body says {draft: false}; the correction stays recorded if drafting fails.
+    return json(body.draft === false ? correction : { ...correction, ...await draftAfterCorrection(root, workspace, actor, correction.id) });
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+/** The destinations resource: the same function as `mivu destination`, reviewers only. Secrets appear only in add and rotate replies. */
+async function handleDestination(root: string, request: Request, workspace: string, name?: string, rotate?: string) {
+  const expected = rotate ? "POST" : name ? "DELETE" : request.method === "POST" ? "POST" : "GET";
+  if (request.method !== expected) return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const actor = await authorizeSkillActor(root, workspace, token);
+    if (rotate) return json(destinationAction(root, workspace, actor, "rotate", { name }));
+    if (name) return json(destinationAction(root, workspace, actor, "remove", { name }));
+    if (request.method === "GET") return json(destinationAction(root, workspace, actor, "list"));
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body) || typeof body.name !== "string" || typeof body.url !== "string"
+      || (body.events !== undefined && (!Array.isArray(body.events) || body.events.some((event) => typeof event !== "string")))
+      || (body.allowPrivate !== undefined && typeof body.allowPrivate !== "boolean")
+      || Object.keys(body).some((key) => !["name", "url", "events", "allowPrivate"].includes(key))) {
+      throw new ToolError("invalid_request", "Supply a name, an HTTPS url, and optionally events and allowPrivate.");
+    }
+    return json(destinationAction(root, workspace, actor, "add",
+      { name: body.name, url: body.url, events: body.events as string[] | undefined, allowPrivate: body.allowPrivate as boolean | undefined }), 201);
   } catch (error) {
     return failed(error);
   }

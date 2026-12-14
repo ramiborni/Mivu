@@ -5,6 +5,9 @@ import { digest, readRegistry, type ContractApproval, type RiskLevel } from "./b
 import { validateBody } from "./body-schema";
 import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, pathProperty, readPathTypes, sendHostRequest, ToolError } from "./http-tool";
 import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
+import { recordRejectionCorrection } from "./corrections";
+import { clock } from "./clock";
+import { deliverEvent, dropDelivery, dueDeliveries, subscribedDestinations } from "./destinations";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
 
@@ -48,9 +51,13 @@ export type PendingAction = {
    * in the last 24 hours, when this one was proposed. A duplicate is flagged, never collapsed or refused.
    */
   duplicateOf: string[];
+  /** The schedule and job whose automation run proposed this action, or null when a person's run did. */
+  origin: ActionOrigin | null;
   /** Derived when read: the current state of each action in `duplicateOf`, with when it was done (or proposed, if not done). */
   duplicates: ActionDuplicate[];
 };
+
+export type ActionOrigin = { automationId: string; jobId: string };
 
 export type ActionDuplicate = { id: string; state: PendingActionState; at: string };
 
@@ -90,6 +97,7 @@ const columns: { [K in keyof Stored]: { sql: string; put: (value: PendingAction[
   receipt: { sql: "TEXT", ...json },
   reconciliation: { sql: "TEXT", ...json },
   duplicateOf: { sql: "TEXT", put: (value) => JSON.stringify(value), get: (value) => value === null ? [] : JSON.parse(value as string) },
+  origin: { sql: "TEXT", ...json },
 };
 const columnNames = Object.keys(columns) as (keyof typeof columns)[];
 
@@ -149,7 +157,7 @@ function ago(at: string, now: number) {
 }
 
 /** A one-line note naming the actions this one repeats, or null when it is not a duplicate. */
-export function describeDuplicates(action: PendingAction, now = Date.now()): string | null {
+export function describeDuplicates(action: PendingAction, now = clock.now()): string | null {
   if (!action.duplicates.length) return null;
   const each = action.duplicates.map((item) => item.id + " (" + (item.state === "done" ? "done " + ago(item.at, now)
     : item.state === "pending" ? "pending, proposed " + ago(item.at, now) : item.state) + ")");
@@ -168,7 +176,7 @@ function find(db: Database, workspace: string, id: string) {
   return withDuplicates(db, parse(row));
 }
 
-export function listPendingActions(root: string, workspace: string, now = Date.now()) {
+export function listPendingActions(root: string, workspace: string, now = clock.now()) {
   const db = open(root);
   try {
     expire(db, workspace, now);
@@ -177,7 +185,7 @@ export function listPendingActions(root: string, workspace: string, now = Date.n
   } finally { db.close(); }
 }
 
-export function showPendingAction(root: string, workspace: string, id: string, now = Date.now()) {
+export function showPendingAction(root: string, workspace: string, id: string, now = clock.now()) {
   const db = open(root);
   try {
     expire(db, workspace, now);
@@ -235,9 +243,10 @@ export async function writeToolDefinitions(root: string) {
  * Validates a write tool call and stores it as a pending action. Nothing is sent to the host.
  * Throws `invalid_action_body` (with the failures as detail) when the arguments do not match the approved operation.
  * With `persist: false` (replay and evaluation) the validated action is returned without being stored.
+ * With `skipDuplicates` (automation runs) a duplicate is not stored: `skipped_duplicate` is thrown instead of flagging it.
  */
 export async function proposeAction(root: string, workspace: string, requester: SkillActor, runId: string,
-  operation: string, args: Record<string, unknown>, now = Date.now(), options: { persist?: boolean } = {}): Promise<PendingAction> {
+  operation: string, args: Record<string, unknown>, now = clock.now(), options: { persist?: boolean; origin?: ActionOrigin; skipDuplicates?: boolean } = {}): Promise<PendingAction> {
   const { manifest } = await readRegistry(root);
   const approved = approvalFor(manifest, operation);
   if (!approved) throw new ToolError("tool_not_found", "The requested write is not registered.");
@@ -266,6 +275,7 @@ export async function proposeAction(root: string, workspace: string, requester: 
     approvalDigest: approvalDigest(approved), state: "pending",
     createdAt: new Date(now).toISOString(), expiresAt: new Date(now + pendingActionLifetimeMs).toISOString(),
     decidedBy: null, decidedAt: null, note: null, receipt: null, reconciliation: null, duplicateOf: [],
+    origin: options.origin ?? null,
   };
   if (options.persist === false) {
     const row = toRow(action);
@@ -274,10 +284,78 @@ export async function proposeAction(root: string, workspace: string, requester: 
   const db = open(root);
   try {
     action.duplicateOf = findDuplicates(db, action, now);
+    if (options.skipDuplicates && action.duplicateOf.length) {
+      throw new ToolError("skipped_duplicate", "The same request is already pending or was done in the last 24 hours: " + action.duplicateOf.join(", ") + ".");
+    }
     const row = toRow(action);
     db.run("INSERT INTO pending_actions (" + columnNames.join(", ") + ") VALUES (" + columnNames.map(() => "?").join(", ") + ")", row);
-    return find(db, workspace, action.id);
+    const stored = find(db, workspace, action.id);
+    noticeWaiting(root, stored);
+    return stored;
   } finally { db.close(); }
+}
+
+const actionNotices = new Set<Promise<unknown>>();
+
+/**
+ * Tells every destination subscribed to `action.waiting` that a stored action needs a decision: its ID, operation,
+ * risk, requester and origin, never the body. Sent in the background so creating the action never waits on or fails
+ * with a destination; each delivery row is written before sending, so a failed send stays recorded for reconcile and retry.
+ */
+function noticeWaiting(root: string, action: PendingAction) {
+  let names: string[];
+  try { names = subscribedDestinations(root, action.workspace, "action.waiting"); } catch { return; }
+  for (const name of names) {
+    const sent = sendWaiting(root, action, name).catch(() => null).finally(() => actionNotices.delete(sent));
+    actionNotices.add(sent);
+  }
+}
+
+/**
+ * One `action.waiting` send. A `retrying` outcome is left as stored: the delivery row holds its next-attempt time and
+ * `retryWaitingNotices` sends it then; after the last attempt the delivery itself is uncertain (there is no job).
+ */
+async function sendWaiting(root: string, action: PendingAction, name: string) {
+  const outcome = await deliverEvent(root, action.workspace, name, "action.waiting", action.id, (deliveryId, at) => ({
+    deliveryId, event: "action.waiting", workspace: action.workspace, at,
+    action: { id: action.id, operation: action.operation, risk: action.risk, requestedBy: action.requestedBy,
+      createdAt: action.createdAt, expiresAt: action.expiresAt, origin: action.origin },
+  }));
+  if (outcome.state === "retrying") return { ...outcome, retry: true as const };
+  return outcome;
+}
+
+/**
+ * Resends due `action.waiting` deliveries (same delivery ID, backoff and attempt limit as job notifications). A
+ * delivery whose action is no longer pending is dropped without sending.
+ */
+export async function retryWaitingNotices(root: string, workspace: string) {
+  const results: Record<string, unknown>[] = [];
+  for (const { destination, subject } of dueDeliveries(root, workspace, "action.waiting")) {
+    let action: PendingAction;
+    try { action = showPendingAction(root, workspace, subject); }
+    catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
+      continue;
+    }
+    if (action.state !== "pending") {
+      dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
+      results.push({ actionId: subject, destination, state: "dropped" });
+      continue;
+    }
+    try { results.push({ actionId: subject, destination, ...(await sendWaiting(root, action, destination)) }); }
+    catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      results.push({ actionId: subject, destination, error: error.code });
+    }
+  }
+  return results;
+}
+
+/** Resolves once every `action.waiting` send started so far has finished (tests and short-lived processes). */
+export async function settleActionNotices() {
+  while (actionNotices.size) await Promise.all([...actionNotices]);
 }
 
 /**
@@ -332,8 +410,14 @@ function denied(message: string): never {
  * action against the current contract and workspace policy and refuses it (`pending_action_stale`) if anything changed.
  */
 export async function decidePendingAction(root: string, workspace: string, actor: SkillActor, id: string,
-  decision: "approved" | "rejected", options: { now?: number; note?: string } = {}): Promise<PendingAction> {
-  const now = options.now ?? Date.now();
+  decision: "approved" | "rejected", options: RejectionOptions & { now?: number; note?: string } = {}): Promise<PendingAction> {
+  const now = options.now ?? clock.now();
+  const correcting = options.suggestedBody !== undefined || options.draft !== undefined || options.judge !== undefined;
+  if (correcting && decision !== "rejected") throw new ToolError("invalid_correction", "Only a rejection takes a suggested body, the draft flag or the judge flag.");
+  if (options.draft && !options.note?.trim()) throw new ToolError("invalid_correction", "Drafting a skill from a rejection needs a reason.");
+  if (options.judge && (!options.note?.trim() || options.suggestedBody !== undefined)) {
+    throw new ToolError("invalid_correction", "The judge flag needs a reason and takes no suggested body: the reason becomes the rubric.");
+  }
   const action = showPendingAction(root, workspace, id, now);
   if (action.state === "expired") throw new ToolError("pending_action_expired", "The pending action expired before it was decided.");
   if (action.state !== "pending") throw new ToolError("pending_action_not_pending", "The pending action has already been decided.");
@@ -349,15 +433,33 @@ export async function decidePendingAction(root: string, workspace: string, actor
     const url = hostUrl(approved.binding.baseUrlEnv, action.path);
     return execute(root, workspace, actor, action, { url, token, idempotent: approved.binding.idempotencyKey === true, now, note: options.note });
   }
+  if (options.suggestedBody !== undefined) {
+    const approved = approvalFor((await readRegistry(root)).manifest, action.operation);
+    if (!approved?.binding.body) throw new ToolError("invalid_correction", "This operation takes no JSON body, so it takes no suggested body.");
+    const problems = validateBody(approved.binding.body, options.suggestedBody);
+    if (problems.length) throw new ToolError("invalid_correction", "The suggested body does not match the operation's body schema: " + problems.join("; "));
+  }
+  const reason = options.note?.trim() || null;
   const db = open(root);
+  let rejected: PendingAction;
   try {
     const change = db.run("UPDATE pending_actions SET state = ?, decidedBy = ?, decidedAt = ?, note = ? " +
       "WHERE workspace = ? AND id = ? AND state = 'pending' AND expiresAt > ?",
     [decision, actor.id, new Date(now).toISOString(), options.note ?? null, workspace, id, new Date(now).toISOString()]);
     if (!change.changes) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
-    return find(db, workspace, id);
+    rejected = find(db, workspace, id);
   } finally { db.close(); }
+  // A rejection with a reason or a corrected body is kept as a correction (a candidate case); a bare rejection is not.
+  if (reason !== null || options.suggestedBody !== undefined) {
+    recordRejectionCorrection(root, workspace, { author: actor.id, runId: action.runId, actionId: action.id, operation: action.operation,
+      reason, suggestedBody: options.suggestedBody, draft: options.draft === true, ...(options.judge ? { judge: true } : {}) });
+  }
+  return rejected;
 }
+
+/** What a reviewer may add when rejecting: a corrected body (checked against the operation's body schema) and whether to draft a skill. */
+/** `judge`: the write was the right kind but its content was wrong; its fix case expects the same operation, judged by the reason. */
+export type RejectionOptions = { suggestedBody?: unknown; draft?: boolean; judge?: boolean };
 
 /**
  * Records the approval as the ledger entry (state executing) in one conditional update, then sends the request once.
@@ -380,7 +482,7 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
   try {
     const { body, response } = await sendHostRequest({ method: action.method, url: input.url, token: input.token,
       ...(action.body !== null ? { body: action.body } : {}), ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}) });
-    receipt = { status: response.status, response: body, error: null, approvedBy: actor.id, at: new Date().toISOString(), idempotencyKey };
+    receipt = { status: response.status, response: body, error: null, approvedBy: actor.id, at: new Date(clock.now()).toISOString(), idempotencyKey };
     state = "done";
   } catch (error) {
     // Only a host answer of 4xx or 5xx proves the write did not happen. A timeout, abort, reset, DNS failure, redirect,
@@ -388,7 +490,7 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
     const failure = error instanceof ToolError ? error : new ToolError("host_unreachable", "The host did not return a response.");
     const refused = failure.code !== "host_unreachable" && failure.status !== undefined && failure.status >= 400;
     receipt = { status: failure.code === "host_unreachable" ? null : failure.status ?? null, response: failure.detail ?? failure.message,
-      error: failure.code, approvedBy: actor.id, at: new Date().toISOString(), idempotencyKey };
+      error: failure.code, approvedBy: actor.id, at: new Date(clock.now()).toISOString(), idempotencyKey };
     state = refused ? "failed" : "uncertain";
   }
   db = open(root);
@@ -422,7 +524,7 @@ export async function reconcilePendingAction(root: string, workspace: string, ac
       check = { operation: options.check, response: failure.detail ?? failure.message, error: failure.code };
     }
   }
-  const reconciliation: ActionReconciliation = { outcome, by: actor.id, at: new Date(options.now ?? Date.now()).toISOString(), check };
+  const reconciliation: ActionReconciliation = { outcome, by: actor.id, at: new Date(options.now ?? clock.now()).toISOString(), check };
   const db = open(root);
   try {
     const change = db.run("UPDATE pending_actions SET state = ?, reconciliation = ? WHERE workspace = ? AND id = ? AND state = 'uncertain'",

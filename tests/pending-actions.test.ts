@@ -6,6 +6,11 @@ import { runJson, withEnv, project } from "./runtime-harness";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
 import { decidePendingAction, listPendingActions, proposeAction, showPendingAction } from "../src/pending-actions";
+import { manualClock, useClock } from "../src/clock";
+import { destinationAction } from "../src/destinations";
+import { settleActionNotices } from "../src/pending-actions";
+import { startWebhookReceiver } from "./webhook-receiver";
+import { openOperations } from "../src/operations";
 import { readRegistry, withRegistryLock, type ContractApproval } from "../src/binding-registry";
 
 const sha = "a".repeat(64);
@@ -150,6 +155,42 @@ test("reviewer-required applies at any risk level", async () => {
   });
 }, 30_000);
 
+test("advancing the injected clock past an action's expiry expires it without sleeping", async () => {
+  const clock = manualClock(Date.parse("2026-12-01T09:00:00Z"));
+  const restore = useClock(clock);
+  try {
+    await withProject(proposeIssue, async (root) => {
+      const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
+      expect(showPendingAction(root, "team-a", run.actionId)).toMatchObject({ state: "pending", createdAt: "2026-12-01T09:00:00.000Z" });
+      clock.advance(24 * 3600_000 + 1);
+      expect(listPendingActions(root, "team-a")[0].state).toBe("expired");
+      await expect(decidePendingAction(root, "team-a", contributor, run.actionId, "approved"))
+        .rejects.toMatchObject({ code: "pending_action_expired" });
+    });
+  } finally { restore(); }
+}, 30_000);
+
+test("automation due times and job leases follow the injected clock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mivu-clock-"));
+  const clock = manualClock(Date.parse("2026-12-01T09:00:00Z"));
+  const restore = useClock(clock);
+  await mkdir(join(root, ".mivu"));
+  const ops = openOperations(root, "team-a");
+  try {
+    const schedule = ops.activate(ops.propose("dev-a", "Anything stale?", 60).id);
+    expect(schedule.nextDueAt).toBe(clock.now());
+    const first = ops.claim()!;
+    expect(first.leaseUntil).toBe(clock.now() + 120_000);
+    expect(ops.claim()).toBeNull();
+    clock.advance(120_000);
+    const reclaimed = ops.claim()!;
+    expect(reclaimed.id).toBe(first.id);
+    ops.finish(reclaimed, null, null);
+    clock.advance(3600_000);
+    expect(ops.claim()!.dueAt).toBe(Date.parse("2026-12-01T10:00:00Z"));
+  } finally { ops.close(); restore(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("a pending action expires after 24 hours", async () => {
   await withProject(proposeIssue, async (root) => {
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
@@ -250,4 +291,63 @@ test("the CLI's action show and list print a note for a duplicate", async () => 
     expect(listed.stderr.trim().split("\n")).toEqual(["Note: action " + second.actionId + " is the same request as " + first.actionId + " (pending, proposed just now)."]);
     expect((await cli("show", first.actionId)).stderr).toBe("");
   });
+}, 30_000);
+
+test("a failed action.waiting is resent with the same delivery ID once its retry is due, and dropped once the action is decided", async () => {
+  const receiver = startWebhookReceiver();
+  const time = manualClock(Date.now());
+  const restore = useClock(time);
+  try {
+    await withProject(proposeIssue, async (root) => {
+      const { retryDueDeliveries } = await import("../src/automation");
+      const lead = { id: "lead-a", role: "reviewer" as const };
+      const waiting: any = destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
+      receiver.setSecrets([waiting.secret]);
+      receiver.failNext(503);
+      const action = await proposeAction(root, "team-a", contributor, "run-1", "issueCreate", { repo: "mivu", body: { title: "T" } }, time.now());
+      await settleActionNotices();
+      expect(receiver.received.map((item) => item.status)).toEqual([503]);
+      expect(await retryDueDeliveries(root, "team-a")).toEqual([]);
+      time.advance(60_000);
+      const [retried]: any[] = await retryDueDeliveries(root, "team-a");
+      expect(retried).toMatchObject({ actionId: action.id, state: "delivered", attempts: 2 });
+      expect(receiver.deliveries).toHaveLength(1);
+      expect(receiver.received.map((item) => item.deliveryId)).toEqual([retried.deliveryId, retried.deliveryId]);
+      // A later failure for a decided action is dropped, not resent.
+      receiver.failNext(503);
+      const other = await proposeAction(root, "team-a", contributor, "run-2", "issueCreate", { repo: "mivu", body: { title: "U" } }, time.now());
+      await settleActionNotices();
+      await decidePendingAction(root, "team-a", lead, other.id, "rejected");
+      time.advance(60_000);
+      expect(await retryDueDeliveries(root, "team-a")).toEqual([{ actionId: other.id, destination: "ops", state: "dropped" }]);
+      expect(receiver.received).toHaveLength(3);
+    });
+  } finally { restore(); receiver.stop(); }
+}, 30_000);
+
+test("a stored pending action sends action.waiting to subscribed destinations, without the body; previews send nothing", async () => {
+  const receiver = startWebhookReceiver();
+  try {
+    await withProject(proposeIssue, async (root) => {
+      const lead = { id: "lead-a", role: "reviewer" as const };
+      const waiting: any = destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
+      destinationAction(root, "team-a", lead, "add", { name: "approved-only", url: receiver.url, events: ["notification.approved"], allowPrivate: true });
+      receiver.setSecrets([waiting.secret]);
+      await proposeAction(root, "team-a", contributor, "replay", "issueCreate", { repo: "mivu", body: { title: "Secret title" } }, Date.now(), { persist: false });
+      await expect(proposeAction(root, "team-a", contributor, "run-0", "issueCreate", { repo: "mivu", body: { nope: 1 } })).rejects.toMatchObject({ code: "invalid_action_body" });
+      const action = await proposeAction(root, "team-a", contributor, "run-1", "issueCreate", { repo: "mivu", body: { title: "Secret title" } },
+        Date.now(), { origin: { automationId: "auto-1", jobId: "job-1" } });
+      await settleActionNotices();
+      expect(receiver.deliveries).toHaveLength(1);
+      expect(receiver.received).toHaveLength(1);
+      expect(receiver.deliveries[0].payload).toMatchObject({ event: "action.waiting", action: { id: action.id, operation: "issueCreate",
+        risk: action.risk, requestedBy: "dev-a", origin: { automationId: "auto-1", jobId: "job-1" } } });
+      expect(receiver.deliveries[0].body).not.toContain("Secret title");
+      receiver.failNext(500);
+      const second = await proposeAction(root, "team-a", contributor, "run-2", "issueCreate", { repo: "mivu", body: { title: "Other" } });
+      expect(second.state).toBe("pending");
+      await settleActionNotices();
+      expect(receiver.received.at(-1)!.payload.action.id).toBe(second.id);
+    });
+  } finally { receiver.stop(); }
 }, 30_000);

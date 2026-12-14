@@ -1,0 +1,348 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-14",
+  "model": "claude-code:claude-sonnet-5-5",
+  "procedure": "One live run of the Gitea quickstart, steps 9 and 10, from a fresh clone of v0.3, following examples/gitea/README.md in PowerShell after steps 1 to 8. Model calls went through the Claude Code CLI. Costs are as Claude Code reported them.",
+  "correction": {
+    "question": "Which issues in acme/web are stale?",
+    "before": {
+      "answer": "I found no stale issues in acme/web. I treated \"stale\" as open issues with no update in the last 90 days, meaning nothing since 2026-09-14. The query for open issues last updated before that date returned an empty list.\n\nYou didn't give a definition of stale, so 90 days was my assumption. If you want a shorter cutoff, such as 30 or 60 days, I can run the query again.",
+      "skills": [],
+      "toolCalls": [
+        {
+          "tool": "issueListIssues",
+          "args": {
+            "owner": "acme",
+            "repo": "web",
+            "state": "open",
+            "before": "2026-09-14T00:00:00Z",
+            "limit": 50
+          },
+          "status": "completed"
+        }
+      ]
+    },
+    "text": "Stale means 30 days with no activity, not 14. Only #1 and #2 are stale; #3 was active 20 days ago.",
+    "draftRequested": true,
+    "draft": {
+      "status": "no_pass",
+      "proposalId": null,
+      "skill": "correction-6fe632d0c5a4",
+      "revises": null,
+      "variationsSuggested": [
+        "Which issues in the acme/web repo have had no activity for 30 days or more?",
+        "List the stale issues in acme/web, where stale means 30+ days of inactivity."
+      ],
+      "variationsAccepted": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "passed": false,
+          "violations": [],
+          "size": {
+            "before": 0,
+            "after": 2104,
+            "change": 2104,
+            "growth": null
+          },
+          "fix": {
+            "baselinePassed": false,
+            "candidatePassed": false,
+            "failures": [
+              "judged: The answer uses the correct 30-day rule but doesn't identify #1 and #2 as the stale issues, and says it couldn't determine any."
+            ],
+            "toolCalls": [
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "before": "2026-11-14T00:00:00Z",
+                  "limit": 50
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "limit": 50
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "repoGet",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web"
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              }
+            ]
+          },
+          "variations": 0,
+          "heldOut": [
+            {
+              "id": "archived-single",
+              "baselinePassed": true,
+              "candidatePassed": true,
+              "regressed": false
+            }
+          ],
+          "cumulativeCost": {
+            "inputTokens": 62964,
+            "outputTokens": 4991,
+            "usd": 0.1593
+          }
+        },
+        {
+          "round": 2,
+          "passed": false,
+          "violations": [],
+          "size": {
+            "before": 0,
+            "after": 3001,
+            "change": 3001,
+            "growth": null
+          },
+          "fix": {
+            "baselinePassed": false,
+            "candidatePassed": false,
+            "failures": [
+              "run failed: tool_call_limit"
+            ],
+            "toolCalls": [
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "before": "2026-11-14T00:00:00Z",
+                  "limit": 50
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "before": "2026-11-14T00:00:00Z"
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "before": "2026-11-14"
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open"
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "all"
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              }
+            ]
+          },
+          "variations": 0,
+          "heldOut": [
+            {
+              "id": "archived-single",
+              "baselinePassed": true,
+              "candidatePassed": true,
+              "regressed": false
+            }
+          ],
+          "cumulativeCost": {
+            "inputTokens": 151718,
+            "outputTokens": 14632,
+            "usd": 0.3902
+          }
+        },
+        {
+          "round": 3,
+          "passed": false,
+          "violations": [],
+          "size": {
+            "before": 0,
+            "after": 2908,
+            "change": 2908,
+            "growth": null
+          },
+          "fix": {
+            "baselinePassed": false,
+            "candidatePassed": false,
+            "failures": [
+              "judged: No verdict: the model did not return pass and reason."
+            ],
+            "toolCalls": [
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "limit": 50
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open"
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              },
+              {
+                "tool": "issueListIssues",
+                "args": {
+                  "owner": "acme",
+                  "repo": "web",
+                  "state": "open",
+                  "before": "2026-11-14T00:00:00Z"
+                },
+                "status": "failed",
+                "error": "fixture_missing"
+              }
+            ]
+          },
+          "variations": 0,
+          "heldOut": [
+            {
+              "id": "archived-single",
+              "baselinePassed": true,
+              "candidatePassed": true,
+              "regressed": false
+            }
+          ],
+          "cumulativeCost": {
+            "inputTokens": 216473,
+            "outputTokens": 22390,
+            "usd": 0.5802
+          }
+        }
+      ],
+      "totalCost": {
+        "usd": 0.5802,
+        "note": "Costs are cumulative: each round's figure includes the rounds before it."
+      }
+    },
+    "after": null,
+    "afterNote": "No draft passed, so there was no proposal to review, highlight, replay, approve or promote, and no after run.",
+    "highlights": null,
+    "heldOutRegressions": 0
+  },
+  "automation": {
+    "question": "Add the stale label to each stale issue in acme/web",
+    "everyMinutes": 1440,
+    "writes": [
+      "issueAddLabel"
+    ],
+    "jobs": [
+      {
+        "how": "mivu automation tick",
+        "state": "waiting_approval",
+        "proposed": 2,
+        "refusals": []
+      },
+      {
+        "how": "mivu automation run",
+        "state": "waiting_approval",
+        "proposed": 0,
+        "refusals": [
+          {
+            "operation": "issueAddLabel",
+            "reason": "skipped_duplicate"
+          },
+          {
+            "operation": "issueAddLabel",
+            "reason": "skipped_duplicate"
+          }
+        ]
+      }
+    ],
+    "counts": {
+      "runs": 2,
+      "proposed": 2,
+      "skippedDuplicates": 2,
+      "overCap": 0,
+      "refused": 0
+    },
+    "approvedActions": [
+      {
+        "issue": 1,
+        "receiptStatus": 200,
+        "approvedBy": "carol"
+      },
+      {
+        "issue": 2,
+        "receiptStatus": 200,
+        "approvedBy": "carol"
+      }
+    ],
+    "notificationApprovedBy": "carol",
+    "notificationState": "delivered"
+  },
+  "deliveries": [
+    {
+      "event": "action.waiting",
+      "subject": "issue #1 label action",
+      "state": "retrying",
+      "attempts": 1,
+      "lastError": "destination_unreachable"
+    },
+    {
+      "event": "action.waiting",
+      "subject": "issue #2 label action",
+      "state": "retrying",
+      "attempts": 1,
+      "lastError": "destination_unreachable"
+    },
+    {
+      "event": "notification.approved",
+      "subject": "first job",
+      "state": "delivered",
+      "attempts": 1,
+      "status": 200,
+      "receiverVerified": true
+    }
+  ],
+  "deliveriesNote": "The receiver was not running when the first job proposed its actions (a mistake in the rehearsal script, not in Mivu), so both action.waiting deliveries got destination_unreachable and were stored as retrying. mivu automation tick does not send due retries (only the runtime server's scheduler does), so they were still retrying at the end. The notification.approved delivery was verified by examples/gitea/receiver.ts.",
+  "evaluation": {
+    "file": "claude-code-sonnet-5-5-v03-eval.json"
+  }
+}

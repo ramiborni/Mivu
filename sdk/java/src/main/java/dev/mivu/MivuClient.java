@@ -180,6 +180,163 @@ public final class MivuClient {
         return decide(workspace, id, "reject", note);
     }
 
+    /**
+     * Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
+     * Pass null for no note or no suggested body.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> rejectAction(String workspace, String id, String note, Object suggestedBody, boolean draft) {
+        return rejectAction(workspace, id, note, suggestedBody, draft, false);
+    }
+
+    /**
+     * Rejects a pending action as above; with judge (a note and no suggested body) the note becomes the rubric for
+     * the write's content.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> rejectAction(String workspace, String id, String note, Object suggestedBody, boolean draft,
+                                            boolean judge) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (note != null) body.put("note", note);
+        if (suggestedBody != null) body.put("suggestedBody", suggestedBody);
+        if (draft) body.put("draft", true);
+        if (judge) body.put("judge", true);
+        return (Map<String, Object>) object(send("POST", actionPath(workspace, id) + "/reject", body, true));
+    }
+
+    /** Proposes "&lt;question&gt; every &lt;n&gt; minutes" with the writes it may propose, or none when writes is null. */
+    public Object proposeAutomation(String workspace, String input, List<String> writes) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("action", "propose");
+        body.put("input", input);
+        if (writes != null) body.put("writes", writes);
+        return send("POST", workspacePath(workspace, "automation"), body, true);
+    }
+
+    /** Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it. */
+    public Object allowAutomation(String workspace, String id, List<String> writes) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("action", "allow");
+        body.put("input", id);
+        body.put("writes", writes == null ? List.of() : writes);
+        return send("POST", workspacePath(workspace, "automation"), body, true);
+    }
+
+    /** Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused with automation_not_active. */
+    public Object runAutomation(String workspace, String id) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("action", "run");
+        body.put("input", id);
+        return send("POST", workspacePath(workspace, "automation"), body, true);
+    }
+
+    /** Proposes a schedule's destination; null means the local fixture. It applies when a reviewer activates. */
+    public Object routeAutomation(String workspace, String id, String destination) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("action", "route");
+        body.put("input", id);
+        body.put("destination", destination);
+        return send("POST", workspacePath(workspace, "automation"), body, true);
+    }
+
+    /** Records "correct this" on a run. Unless draft is false, the server also drafts a skill; null leaves the default. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> correctRun(String workspace, String runId, String correction, Boolean draft) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("correction", correction);
+        if (draft != null) body.put("draft", draft);
+        return (Map<String, Object>) object(send("POST", subPath(workspace, "runs", runId) + "/correct", body, true));
+    }
+
+    /** Lists the workspace's corrections. */
+    public List<Map<String, Object>> corrections(String workspace) {
+        return list(send("GET", workspacePath(workspace, "corrections"), null, true));
+    }
+
+    /** Shows one correction. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> correction(String workspace, String id) {
+        return (Map<String, Object>) object(send("GET", subPath(workspace, "corrections", id), null, true));
+    }
+
+    /** Suggests variations of a correction's case. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> suggestCorrection(String workspace, String id) {
+        return (Map<String, Object>) object(send("POST", subPath(workspace, "corrections", id) + "/suggest", new LinkedHashMap<>(), true));
+    }
+
+    /** Drafts a skill from a correction, keeping the accepted variation IDs, or none when accept is null. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> draftCorrection(String workspace, String id, List<String> accept) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (accept != null) body.put("accept", accept);
+        return (Map<String, Object>) object(send("POST", subPath(workspace, "corrections", id) + "/draft", body, true));
+    }
+
+    /** Lists the drafts made from a correction. */
+    public List<Map<String, Object>> correctionDrafts(String workspace, String id) {
+        return list(send("GET", subPath(workspace, "corrections", id) + "/drafts", null, true));
+    }
+
+    /** Reports each promoted skill's recent corrections and rejections. */
+    public List<Map<String, Object>> skillHealth(String workspace) {
+        return list(send("GET", workspacePath(workspace, "skills") + "/health", null, true));
+    }
+
+    /** Keeps or removes a highlighted value on a skill proposal. Reviewers only. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> resolveHighlight(String workspace, String proposalId, String highlightId, String decision) {
+        if (highlightId == null) throw new IllegalArgumentException("Supply a highlight ID.");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("decision", decision);
+        String path = subPath(workspace, "skills", proposalId) + "/highlights/" + encode(highlightId);
+        return (Map<String, Object>) object(send("POST", path, body, true));
+    }
+
+    /** Lists the workspace's webhook destinations. Reviewers only. */
+    public List<Map<String, Object>> destinations(String workspace) {
+        return list(send("GET", workspacePath(workspace, "destinations"), null, true));
+    }
+
+    /** Adds a webhook destination; the reply carries its signing secret. Pass null events for the default. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> addDestination(String workspace, String name, String url, List<String> events, boolean allowPrivate) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", name);
+        body.put("url", url);
+        if (events != null) body.put("events", events);
+        if (allowPrivate) body.put("allowPrivate", true);
+        return (Map<String, Object>) object(send("POST", workspacePath(workspace, "destinations"), body, true));
+    }
+
+    /** Removes a webhook destination. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> removeDestination(String workspace, String name) {
+        return (Map<String, Object>) object(send("DELETE", subPath(workspace, "destinations", name), null, true));
+    }
+
+    /** Replaces a destination's signing secret; the old one keeps signing for 24 hours. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> rotateDestination(String workspace, String name) {
+        return (Map<String, Object>) object(send("POST", subPath(workspace, "destinations", name) + "/rotate", new LinkedHashMap<>(), true));
+    }
+
+    private static String subPath(String workspace, String resource, String id) {
+        if (id == null) throw new IllegalArgumentException("Supply an ID.");
+        return workspacePath(workspace, resource) + "/" + encode(id);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> list(Object value) {
+        if (!(value instanceof List)) throw invalid(200);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Object item : (List<Object>) value) {
+            if (!(item instanceof Map)) throw invalid(200);
+            items.add((Map<String, Object>) item);
+        }
+        return items;
+    }
+
     /** Rules an uncertain action "done" or "not_done". */
     public Map<String, Object> reconcileAction(String workspace, String id, String outcome) {
         return reconcileAction(workspace, id, outcome, null);

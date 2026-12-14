@@ -135,6 +135,151 @@ final class MivuClient
         return $this->send('POST', self::actionPath($workspace, $id) . '/reconcile', $body, true);
     }
 
+    /**
+     * Rejects a pending action with a note, a corrected body and the draft flag, which records a correction.
+     * Pass null for no note or no suggested body. With judge (a note and no suggested body) the note becomes the
+     * rubric for the write's content.
+     */
+    public function rejectActionWith(string $workspace, string $id, ?string $note, mixed $suggestedBody = null, bool $draft = false,
+                                     bool $judge = false): array
+    {
+        $body = [];
+        if ($note !== null) {
+            $body['note'] = $note;
+        }
+        if ($suggestedBody !== null) {
+            $body['suggestedBody'] = $suggestedBody;
+        }
+        if ($draft) {
+            $body['draft'] = true;
+        }
+        if ($judge) {
+            $body['judge'] = true;
+        }
+        return $this->send('POST', self::actionPath($workspace, $id) . '/reject', $body === [] ? new \stdClass() : $body, true);
+    }
+
+    /** Proposes '<question> every <n> minutes' with the writes it may propose, or none when writes is null. */
+    public function proposeAutomation(string $workspace, string $input, ?array $writes = null): mixed
+    {
+        $body = ['action' => 'propose', 'input' => $input];
+        if ($writes !== null) {
+            $body['writes'] = array_values($writes);
+        }
+        return $this->send('POST', self::workspacePath($workspace, 'automation'), $body, true, false);
+    }
+
+    /** Replaces a schedule's write allowlist; it returns to draft until a reviewer activates it. */
+    public function allowAutomation(string $workspace, string $id, array $writes): mixed
+    {
+        $body = ['action' => 'allow', 'input' => $id, 'writes' => array_values($writes)];
+        return $this->send('POST', self::workspacePath($workspace, 'automation'), $body, true, false);
+    }
+
+    /** Runs one job of an active schedule now, for its owner or a reviewer; a draft or paused one is refused with automation_not_active. */
+    public function runAutomation(string $workspace, string $id): mixed
+    {
+        $body = ['action' => 'run', 'input' => $id];
+        return $this->send('POST', self::workspacePath($workspace, 'automation'), $body, true, false);
+    }
+
+    /** Proposes a schedule's destination; null means the local fixture. It applies when a reviewer activates. */
+    public function routeAutomation(string $workspace, string $id, ?string $destination): mixed
+    {
+        $body = ['action' => 'route', 'input' => $id, 'destination' => $destination];
+        return $this->send('POST', self::workspacePath($workspace, 'automation'), $body, true, false);
+    }
+
+    /** Records 'correct this' on a run. Unless draft is false, the server also drafts a skill; null leaves the default. */
+    public function correctRun(string $workspace, string $runId, string $correction, ?bool $draft = null): array
+    {
+        $body = ['correction' => $correction];
+        if ($draft !== null) {
+            $body['draft'] = $draft;
+        }
+        return $this->send('POST', self::subPath($workspace, 'runs', $runId) . '/correct', $body, true);
+    }
+
+    /** Lists the workspace's corrections. */
+    public function corrections(string $workspace): array
+    {
+        return $this->send('GET', self::workspacePath($workspace, 'corrections'), null, true);
+    }
+
+    /** Shows one correction. */
+    public function correction(string $workspace, string $id): array
+    {
+        return $this->send('GET', self::subPath($workspace, 'corrections', $id), null, true);
+    }
+
+    /** Suggests variations of a correction's case. */
+    public function suggestCorrection(string $workspace, string $id): array
+    {
+        return $this->send('POST', self::subPath($workspace, 'corrections', $id) . '/suggest', new \stdClass(), true);
+    }
+
+    /** Drafts a skill from a correction, keeping the accepted variation IDs, or none when accept is null. */
+    public function draftCorrection(string $workspace, string $id, ?array $accept = null): array
+    {
+        $body = $accept === null ? new \stdClass() : ['accept' => array_values($accept)];
+        return $this->send('POST', self::subPath($workspace, 'corrections', $id) . '/draft', $body, true);
+    }
+
+    /** Lists the drafts made from a correction. */
+    public function correctionDrafts(string $workspace, string $id): array
+    {
+        return $this->send('GET', self::subPath($workspace, 'corrections', $id) . '/drafts', null, true);
+    }
+
+    /** Reports each promoted skill's recent corrections and rejections. */
+    public function skillHealth(string $workspace): array
+    {
+        return $this->send('GET', self::workspacePath($workspace, 'skills') . '/health', null, true);
+    }
+
+    /** Keeps or removes a highlighted value on a skill proposal. Reviewers only. */
+    public function resolveHighlight(string $workspace, string $proposalId, string $highlightId, string $decision): array
+    {
+        $path = self::subPath($workspace, 'skills', $proposalId) . '/highlights/' . rawurlencode($highlightId);
+        return $this->send('POST', $path, ['decision' => $decision], true);
+    }
+
+    /** Lists the workspace's webhook destinations. Reviewers only. */
+    public function destinations(string $workspace): array
+    {
+        return $this->send('GET', self::workspacePath($workspace, 'destinations'), null, true);
+    }
+
+    /** Adds a webhook destination; the reply carries its signing secret. Pass null events for the default. */
+    public function addDestination(string $workspace, string $name, string $url, ?array $events = null, bool $allowPrivate = false): array
+    {
+        $body = ['name' => $name, 'url' => $url];
+        if ($events !== null) {
+            $body['events'] = array_values($events);
+        }
+        if ($allowPrivate) {
+            $body['allowPrivate'] = true;
+        }
+        return $this->send('POST', self::workspacePath($workspace, 'destinations'), $body, true);
+    }
+
+    /** Removes a webhook destination. */
+    public function removeDestination(string $workspace, string $name): array
+    {
+        return $this->send('DELETE', self::subPath($workspace, 'destinations', $name), null, true);
+    }
+
+    /** Replaces a destination's signing secret; the old one keeps signing for 24 hours. */
+    public function rotateDestination(string $workspace, string $name): array
+    {
+        return $this->send('POST', self::subPath($workspace, 'destinations', $name) . '/rotate', new \stdClass(), true);
+    }
+
+    private static function subPath(string $workspace, string $resource, string $id): string
+    {
+        return self::workspacePath($workspace, $resource) . '/' . rawurlencode($id);
+    }
+
     private function decide(string $workspace, string $id, string $verb, ?string $note): array
     {
         $body = $note === null ? new \stdClass() : ['note' => $note];
