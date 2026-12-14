@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project, runJson, withEnv } from "./runtime-harness";
-import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
+import { skillsLine, startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
 import { decidePendingAction } from "../src/pending-actions";
 import { correctRun, listCorrections } from "../src/corrections";
@@ -86,10 +86,11 @@ function promoteSkill(root: string, skill: string, draft: string) {
 
 /** Proposes a stale issue; labels it only when a skill says so. */
 const labeller = (turn: Turn): Reply => ({ calls: [{ name: "issueCreate", args: { repo: "mivu",
-  body: turn.system.includes("Label stale issues") ? { title: "Stale", labels: ["stale"] } : { title: "Stale" } } }] });
+  body: turn.system.includes("Label stale issues") ? { title: "Stale", labels: ["stale"] } : { title: "Stale" } } }],
+  text: skillsLine(turn.system, "Label stale issues") });
 
 /** Reads issue 7, then calls it stale only when a skill says so. */
-const reader = (turn: Turn): Reply => turn.toolResults.length ? { answer: turn.system.includes("40 days") ? "Issue 7 is stale." : "Issue 7 is open." }
+const reader = (turn: Turn): Reply => turn.toolResults.length ? { answer: (turn.system.includes("40 days") ? "Issue 7 is stale." : "Issue 7 is open.") + "\n" + skillsLine(turn.system, "40 days") }
   : { calls: [{ name: "getIssue", args: { repo: "mivu", id: "7" } }] };
 
 async function rejectWithBody(root: string, draft: boolean) {

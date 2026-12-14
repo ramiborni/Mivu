@@ -41,16 +41,11 @@ export function activeSkills(root: string, workspace: string) {
 }
 
 /**
- * Every active skill is in the prompt, so "used" is decided by a fixed rule rather than by the model (#55): a skill is
- * used when one of its terms starts a word in the question or the answer. Its terms are the words of its name (split on
- * "-" and "_") and its **bold** phrases, 4 letters or more, case-insensitive. A correction revises the first skill used.
+ * The skills a run used are the ones the model reported in its final answer (#58), kept only when they name a skill
+ * that was active for the run. Reporting none means none were used. A correction revises the first skill used.
  */
-export function usedSkills<T extends { skill: string; draft: string }>(skills: T[], question: string, answer: string) {
-  const text = (question + "\n" + answer).toLowerCase();
-  const escape = (term: string) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return skills.filter(({ skill, draft }) => [...skill.split(/[-_]/), ...[...draft.matchAll(/\*\*([^*\n]+)\*\*/g)].map((match) => match[1])]
-    .map((term) => term.trim().toLowerCase()).filter((term) => term.length >= 4)
-    .some((term) => new RegExp("(?<![\\p{L}\\p{N}])" + escape(term), "u").test(text)));
+export function usedSkills<T extends { skill: string }>(skills: T[], reported: readonly string[]) {
+  return reported.flatMap((name) => skills.filter(({ skill }) => skill === name));
 }
 
 export async function runWorkspaceAgent(
@@ -94,10 +89,11 @@ export async function runWorkspaceAgent(
     if (!(error instanceof ToolError)) throw error;
     outcome = { status: "failed", error: error.code, ...(error.status ? { httpStatus: error.status } : {}), steps: [] };
   }
-  const skills: SkillReference[] = usedSkills(applied, question, outcome.status === "completed" ? outcome.answer : "")
+  const { reportedSkills, ...result } = { reportedSkills: [] as string[], ...outcome };
+  const skills: SkillReference[] = usedSkills(applied, reportedSkills)
     .map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
   const trace = { id, workspace, actor: actor.id, mode: "native" as const, startedAt, finishedAt: new Date().toISOString(),
-    question, skills, ...outcome };
+    question, skills, ...result };
   const operations = openOperations(root, workspace);
   try { operations.saveRun(id, trace); }
   finally { operations.close(); }

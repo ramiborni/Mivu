@@ -128,7 +128,8 @@ async function replayParsed(root: string, workspace: string, proposal: Revision,
     });
     // Judge calls use the same model, so they count toward this replay's spending cap.
     const { failures, judged } = await gradeCase(entry.expect, outcome, entry.question, model);
-    return { ...outcome, failures, ...(entry.expect.judge !== undefined ? { judged } : {}) };
+    const { reportedSkills: _reported, ...observed } = { reportedSkills: [] as string[], ...outcome };
+    return { ...observed, failures, ...(entry.expect.judge !== undefined ? { judged } : {}) };
   }
 
   const results = [];

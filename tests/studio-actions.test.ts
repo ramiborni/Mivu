@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withEnv } from "./runtime-harness";
-import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
+import { skillsLine, startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { startStudio } from "../src/studio";
 import { createHash } from "node:crypto";
 import { openSkillStore } from "../src/skill-store";
@@ -180,7 +180,8 @@ function learningModel(agent: (turn: Turn) => Reply, draft: () => Reply | Respon
 }
 
 /** Reads issue 7 and calls it stale only when a skill mentions 40 days. */
-const reader = (turn: Turn): Reply => turn.toolResults.length ? { answer: turn.system.includes("40 days") ? "Issue 7 is stale." : "Issue 7 is open." }
+const reader = (turn: Turn): Reply => turn.toolResults.length
+  ? { answer: (turn.system.includes("40 days") ? "Issue 7 is stale." : "Issue 7 is open.") + "\n" + skillsLine(turn.system, "") }
   : { calls: [{ name: "getIssue", args: { repo: "mivu", id: "7" } }] };
 const issue = () => Response.json({ id: 7, assignee: "alice@example.com" });
 const seed = "Say whether the issue is stale. Issues idle for 30 days are stale. Name the assignee.";

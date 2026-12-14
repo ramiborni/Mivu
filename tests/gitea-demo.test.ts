@@ -29,6 +29,14 @@ function staleAgent(turn: Turn): Reply {
   return { answer: `Stale issues labeled and commented: ${stale.map((issue) => "#" + issue.number).join(", ")}.` };
 }
 
+/** The name of the offered skill whose text matches, so a scripted answer can report the skill it followed (#58). */
+function skillMatching(system: string, pattern: RegExp) {
+  return (system.split("Approved workspace skills")[1] ?? "").split(/^## /m).slice(1)
+    .find((section) => pattern.test(section))?.split("\n")[0];
+}
+/** Ends an answer with the "Skills used:" line Mivu asks for, honestly naming the one skill followed, if any. */
+const reporting = (answer: string, skill: string | undefined) => ({ answer: answer + "\nSkills used: " + (skill ?? "none") });
+
 const dayMs = 86_400_000;
 /** The stale threshold a skill states ("N days with no activity"), else the two weeks a model assumes by default. */
 const staleDays = (system: string) => Number(system.match(/(\d+) days with no activity/)?.[1] ?? 14);
@@ -42,13 +50,14 @@ function activityAgent(turn: Turn): Reply {
   if (/^Add the stale label to each/.test(turn.question) && turn.toolResults.length === 1 && stale.length) {
     return { calls: stale.map((issue) => ({ name: "issueAddLabel", args: { owner, repo, index: issue.number, body: { labels: ["stale"] } } })) };
   }
-  return { answer: "Stale: " + stale.map((issue) => `#${issue.number} ${issue.title}`).join("; ") + "." };
+  return reporting("Stale: " + stale.map((issue) => `#${issue.number} ${issue.title}`).join("; ") + ".",
+    skillMatching(turn.system, /\d+ days with no activity/));
 }
 
 /**
  * The drafter writes a new stale-issues skill, since the corrected run used none: round 1 keeps the two-week rule (and
  * fails the fix case); given the failing case it writes the 30-day rule, copying an issue title from the trace, which
- * the reviewer then removes. The bold **stale** term is what later runs are matched on.
+ * the reviewer then removes. Later runs report the skill only when they follow its day count.
  */
 function drafter(turn: Turn): string {
   return "# Stale issues\n\nAn issue is **stale** after " + (turn.question.includes("The previous draft failed")
@@ -85,7 +94,8 @@ function giteaAgent(turn: Turn): Reply {
 
 /** Follows the acme skill the way a capable model would, so the test checks Mivu rather than a model. */
 function repoAgent(turn: Turn): Reply {
-  const skilled = turn.system.includes("called **retired**");
+  const skill = skillMatching(turn.system, /called \*\*retired\*\*/);
+  const skilled = !!skill;
   const word = (archived: boolean) => archived ? (skilled ? "retired" : "archived") : "active";
   const tail = (archived: boolean) => archived && skilled ? " Ask #platform-team before reviving it." : "";
   if (!turn.toolResults.length) {
@@ -98,9 +108,10 @@ function repoAgent(turn: Turn): Reply {
   if (result?.error) return { answer: "I can't access that repository." };
   if (Array.isArray(result)) {
     const names = result.filter((item) => item.archived).map((item) => item.name);
-    return { answer: names.length ? `${names.join(", ")} ${names.length === 1 ? "is" : "are"} ${word(true)}.${tail(true)}` : "None." };
+    return reporting(names.length ? `${names.join(", ")} ${names.length === 1 ? "is" : "are"} ${word(true)}.${tail(true)}` : "None.", skill);
   }
-  return { answer: `${result.full_name} is ${word(result.archived)} with ${result.open_issues_count} open issues.${tail(result.archived)}` };
+  return reporting(`${result.full_name} is ${word(result.archived)} with ${result.open_issues_count} open issues.${tail(result.archived)}`,
+    result.archived ? skill : undefined);
 }
 
 test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while globex keeps its own, and writes wait for approval", async () => {

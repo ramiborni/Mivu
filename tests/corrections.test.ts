@@ -40,7 +40,7 @@ const contributor = { id: "dev-a", role: "contributor" as const, hostTokenEnv: "
 const peer = { id: "dev-c", role: "contributor" as const, hostTokenEnv: "TEST_CO_HOST_TOKEN" };
 const reviewer = { id: "lead-a", role: "reviewer" as const, hostTokenEnv: "TEST_CO_HOST_TOKEN" };
 
-type Context = { root: string; env: Record<string, string | undefined> };
+type Context = { root: string; env: Record<string, string | undefined>; model: ReturnType<typeof startScriptedModel> };
 
 async function withProject(reply: (turn: Turn) => Reply, run: (context: Context) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "mivu-corrections-"));
@@ -62,7 +62,7 @@ async function withProject(reply: (turn: Turn) => Reply, run: (context: Context)
       } },
     }));
     const vars = { ...env, TEST_CO_HOST_URL: host.url.origin, MIVU_MODEL_BASE_URL: model.url };
-    await withEnv(vars, () => run({ root, env: { ...process.env, ...vars } }));
+    await withEnv(vars, () => run({ root, env: { ...process.env, ...vars }, model }));
   } finally {
     model.stop();
     host.stop(true);
@@ -70,7 +70,11 @@ async function withProject(reply: (turn: Turn) => Reply, run: (context: Context)
   }
 }
 
-const answer = () => ({ answer: "Issue 7 is open." });
+/** Answers about an issue and reports the offered skills whose instructions mention issues, as the ones it applied. */
+const answer = (turn: Turn) => {
+  const offered = [...turn.system.matchAll(/^## (\S+)\n(.*)$/gm)].filter((match) => /issue/i.test(match[2])).map((match) => match[1]);
+  return { answer: "Issue 7 is open." + (offered.length ? "\nSkills used: " + offered.join(", ") : "") };
+};
 const proposeIssue = () => ({ calls: [{ name: "issueCreate", args: { repo: "mivu", body: { title: "Stale" } } }] });
 
 /** Promotes a skill through the store's own review steps, with a passing replay report for the exact draft. */
@@ -172,20 +176,45 @@ test("skill health counts runs that used each active skill and corrections again
   });
 }, 30_000);
 
-test("a run records only the skills it used: a name word or bold term found in the question or answer (#55)", async () => {
-  await withProject(answer, async ({ root }) => {
+/** Answers about issue 7 and reports the skills named after "report:" in the question, the way a model would (#58). */
+const reporting = (turn: Turn) => {
+  const reported = turn.question.match(/report: (.*)$/)?.[1];
+  return { answer: "Issue 7 is open." + (reported === undefined ? "" : "\nSkills used: " + reported) };
+};
+
+test("a run records the skills the model reports applying, kept only when active (#58)", async () => {
+  await withProject(reporting, async ({ root, model }) => {
     promoteSkill(root, "repo-status", "Call archived repositories **retired**.");
     promoteSkill(root, "stale-work", "Two weeks idle is stale.");
-    const run = await runWorkspaceAgent(root, "team-a", contributor, "Which issues are stale?");
-    expect(run.skills).toEqual([{ skill: "stale-work", proposalId: expect.any(String), revision: 1 }]);
-    expect(correctRun(root, "team-a", contributor, run.id, "Thirty days.")).toMatchObject({ skill: { skill: "stale-work" } });
-    // Prefixes count ("repo" matches "repositories"), and so do bold terms, in the question or the answer.
-    expect((await runWorkspaceAgent(root, "team-a", contributor, "Which acme repositories exist?")).skills)
-      .toMatchObject([{ skill: "repo-status" }]);
-    expect((await runWorkspaceAgent(root, "team-a", contributor, "Is it retired?")).skills).toMatchObject([{ skill: "repo-status" }]);
-    const unrelated = await runWorkspaceAgent(root, "team-a", contributor, "Who owns issue 7?");
-    expect(unrelated.skills).toEqual([]);
+    // An unrelated skill whose name and bold term appear in the question is not counted when the model doesn't report it.
+    const unrelated = await runWorkspaceAgent(root, "team-a", contributor, "Is the retired repo-status repo stale? report: none");
+    expect(unrelated).toMatchObject({ answer: "Issue 7 is open.", skills: [] });
     expect(correctRun(root, "team-a", contributor, unrelated.id, "Ask the owner.")).toMatchObject({ skill: null, skills: [] });
+    // A skill the model followed without echoing its words is counted, and the list stays out of the answer.
+    const followed = await runWorkspaceAgent(root, "team-a", contributor, "Anything idle? report: stale-work");
+    expect(followed).toMatchObject({ answer: "Issue 7 is open.",
+      skills: [{ skill: "stale-work", proposalId: expect.any(String), revision: 1 }] });
+    expect(correctRun(root, "team-a", contributor, followed.id, "Thirty days.")).toMatchObject({ skill: { skill: "stale-work" } });
+    // Unknown names are dropped; so are skills that are not active.
+    expect((await runWorkspaceAgent(root, "team-a", contributor, "Issue 7? report: made-up, repo-status")).skills)
+      .toMatchObject([{ skill: "repo-status" }]);
+    const store = openSkillStore(root, "team-a");
+    try { store.propose("draft-only", "Not yet approved.", "Seed.", "lead-a"); } finally { store.close(); }
+    expect((await runWorkspaceAgent(root, "team-a", contributor, "Issue 7? report: draft-only")).skills).toEqual([]);
+    // No list at all means no skills used.
+    expect((await runWorkspaceAgent(root, "team-a", contributor, "Issue 7, stale-work?")).skills).toEqual([]);
+    // The prompt asks for the list only when skills are offered.
+    expect(model.requests.at(-1).messages[0].content).toContain("Skills used:");
+  });
+}, 30_000);
+
+test("a run that ends at a proposed write records the skills reported with the write (#58)", async () => {
+  const reply = () => ({ ...proposeIssue(), text: "Skills used: issue-status" });
+  await withProject(reply, async ({ root }) => {
+    promoteSkill(root, "issue-status", "File stale issues.");
+    const run = await runWorkspaceAgent(root, "team-a", contributor, "File the stale issue");
+    expect(run).toMatchObject({ status: "pending_action", skills: [{ skill: "issue-status", revision: 1 }] });
+    expect(run).not.toHaveProperty("reportedSkills");
   });
 }, 30_000);
 

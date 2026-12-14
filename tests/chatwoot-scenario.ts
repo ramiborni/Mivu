@@ -23,13 +23,15 @@ export function supportAgent(turn: Turn): Reply {
     return { answer: JSON.stringify({ pass: !informal, reason: informal ? "The reply is slangy and casual." : "The reply is formal." }) };
   }
   const skilled = turn.system.includes("— Acme Support");
+  // Writes end the run, so the skill this model followed is reported with the write it proposes (#58).
+  const text = "Skills used: " + (skilled ? turn.system.match(/^## (\S+)$/m)![1] : "none");
   const [, account, conversation] = turn.question.match(/(acme|globex) conversation (\d+)/) ?? [];
   // Chatwoot declares its path IDs as integers, so the model sends numbers.
   const path = { account_id: accounts[account], conversation_id: Number(conversation) };
   const reply = turn.question.match(/^Reply to the customer in \w+ conversation \d+: (.+)$/)?.[1];
   if (reply) {
     return { calls: [{ name: writes.reply, args: { ...path, body: {
-      content: skilled ? reply + " — Acme Support" : reply, message_type: "outgoing", private: false } } }] };
+      content: skilled ? reply + " — Acme Support" : reply, message_type: "outgoing", private: false } } }], text };
   }
   const answer = turn.question.match(/^Answer the customer in \w+ conversation \d+ about their refund\.$/);
   if (answer && !turn.toolResults.length) return { calls: [{ name: "get-details-of-a-conversation", args: path }] };
@@ -37,11 +39,11 @@ export function supportAgent(turn: Turn): Reply {
     const name = turn.toolResults[0]?.meta?.sender?.name ?? "there";
     const content = turn.system.includes("formal tone") ? "Dear " + name + ", your refund has been issued." : "hey " + name + "!! ur refund is done lol";
     return { calls: [{ name: writes.reply, args: { ...path, body: {
-      content: skilled ? content + " — Acme Support" : content, message_type: "outgoing", private: false } } }] };
+      content: skilled ? content + " — Acme Support" : content, message_type: "outgoing", private: false } } }], text };
   }
   if (/^Resolve /.test(turn.question)) return { calls: [{ name: writes.status, args: { ...path, body: { status: "resolved" } } }] };
   if (/^Escalate /.test(turn.question)) {
-    return skilled ? { calls: [{ name: writes.assign, args: { ...path, body: { assignee_id: 1 } } }] }
+    return skilled ? { calls: [{ name: writes.assign, args: { ...path, body: { assignee_id: 1 } } }], text }
       : { answer: "I don't know who handles escalations here." };
   }
   if (!turn.toolResults.length) return { calls: [{ name: "get-details-of-a-conversation", args: path }] };
