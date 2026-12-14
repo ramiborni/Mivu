@@ -626,8 +626,8 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
             : <DraftDiff before={before} after={skill.draft} />}
         </section>
         <section className="block">
-          {(replay || !learned) && <h3>Replay</h3>}
           {skill.drafts[0] && <DraftingReport record={skill.drafts[0]} />}
+          {(replay || !learned) && <h3>Replay</h3>}
           {replay ? <ReplayReport replay={replay} /> : learned ? null : (
             <>
               <p className="muted">No replay yet. A reviewer replays the draft on held-out cases before it can be approved.</p>

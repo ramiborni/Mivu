@@ -41,7 +41,8 @@ const action = { id: "a-1", workspace: "acme", runId: "run-2", operation: "comme
   trace: [], duplicateOf: [], duplicates: [], blocked: { approve: null, reject: null, reconcile: "Only an uncertain action can be reconciled." } };
 const schedule = { id: "s-1", owner: "dev-a", question: "Label stale issues", everyMinutes: 60, status: "paused", nextDueAt: null, nextRunAt: null,
   pausedReason: "20 of this schedule's actions are waiting for a decision (limit 20).", pausedAt: now, writes: ["commentCreate"], writesApprovedBy: "lead-a",
-  writesApprovedAt: now, destination: null, proposedDestination: null, blocked: { resume: null as string | null } };
+  writesApprovedAt: now, destination: null, proposedDestination: null,
+  blocked: { resume: null as string | null, run: "Only an active schedule can run; this one is a draft or paused." as string | null } };
 const job = { id: "j-1", automationId: "s-1", dueAt: Date.now(), state: "actions_proposed", runId: null, notification: null, decidedBy: null, decidedAt: null,
   receipt: null, actionIds: ["a-1"], refusals: [{ operation: "issueDelete", reason: "write_not_allowed" }, { operation: "commentCreate", reason: "skipped_duplicate" }] };
 const destination = { name: "ops", url: "https://example.com/hook", events: ["action.waiting"], allowPrivate: false, createdBy: "lead-a", createdAt: now, previousSecretExpiresAt: null };
@@ -206,6 +207,9 @@ describe("a skill proposal drafted from a correction", () => {
     expect([...report.querySelectorAll(".case-kind")].map((e) => e.textContent)).toEqual(["fix", "variation", "held-out"]);
     expect(report.textContent).toContain("judged");
     expect(report.querySelector("[aria-label='before: failed']")).not.toBeNull();
+    // The tick columns are labelled, and no empty Replay heading sits above the report.
+    expect([...report.querySelectorAll(".round-cols .tick-col")].map((e) => e.textContent)).toEqual(["before", "after"]);
+    expect(report.previousElementSibling?.textContent).not.toBe("Replay");
     expect(document.querySelector(".diff .removed")!.textContent).toContain("30 days");
     expect(document.querySelector(".diff .added")!.textContent).toContain("40 days");
     expect(button("Approve skill").disabled).toBe(true);
@@ -242,6 +246,30 @@ describe("automations and destinations", () => {
     expect(document.querySelector("[aria-label='Writes not proposed']")!.textContent).toBe("issueDeleterefused: not on the allowlistcommentCreateskipped duplicate");
     await click("Resume");
     expect(last("automation-resume")).toEqual({ workspace: "acme", action: "automation-resume", id: "s-1" });
+  });
+
+  test("Run now runs an active schedule for its owner and refreshes; a paused one is disabled with the reason (#59)", async () => {
+    const active = { ...schedule, status: "active", pausedReason: null, pausedAt: null, blocked: { resume: "The schedule is not paused.", run: null } };
+    await start("contributor", (body) => body.action === "automation-run" ? { data: { ...job, id: "j-2", state: "waiting_approval", actionIds: [], refusals: [] } } : undefined,
+      { schedules: [active, { ...schedule, id: "s-2" }] });
+    await nav("Automations");
+    const [runActive, runPaused] = buttons().filter((b) => b.textContent!.trim() === "Run now");
+    expect(runPaused.disabled).toBe(true);
+    expect(text()).toContain("Only an active schedule can run; this one is a draft or paused.");
+    expect(runActive.disabled).toBe(false);
+    await act(async () => runActive.click());
+    await settle();
+    expect(last("automation-run")).toEqual({ workspace: "acme", action: "automation-run", id: "s-1" });
+    expect(sent.filter((b) => b.action === "overview").length).toBeGreaterThan(1);
+  });
+
+  test("Run now is disabled with the reason for a member who is not the owner or a reviewer (#59)", async () => {
+    const reason = "Only the schedule's owner or a workspace reviewer may run it now.";
+    await start("contributor", () => undefined, { schedules: [{ ...schedule, status: "active", blocked: { resume: "The schedule is not paused.", run: reason } }] });
+    await nav("Automations");
+    expect(button("Run now").disabled).toBe(true);
+    expect(button("Run now").title).toBe(reason);
+    expect(text()).toContain(reason);
   });
 
   test("Resume is disabled with the reason for another member, and destinations explain they are for reviewers", async () => {

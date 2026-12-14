@@ -661,9 +661,14 @@ svg { flex: none; }
 .round-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1) var(--s3); }
 .round-cases { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
 .round-case { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--s2); font-size: var(--sm); min-width: 0; }
+/* Before and after: two fixed columns, labelled once above each round's cases. */
+.tick-col { width: 44px; flex: none; display: grid; place-items: center; }
+.round-cols { color: var(--text-3); font-family: var(--mono); font-size: var(--xs); }
+.run-now { flex-direction: row; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--s1) var(--s2); }
+.run-now .blocked-reason { flex: 1 1 200px; order: -1; }
 .case-kind { font-family: var(--mono); font-size: var(--xs); color: var(--text-3); min-width: 64px; }
 .round-q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 120px; }
-.round-failures { flex-basis: 100%; padding-left: 48px; color: var(--bad); font-family: var(--mono); font-size: var(--xs); overflow-wrap: anywhere; }
+.round-failures { flex-basis: 100%; padding-left: calc(2 * 44px + 2 * var(--s2)); color: var(--bad); font-family: var(--mono); font-size: var(--xs); overflow-wrap: anywhere; }
 .highlights .jobs { gap: var(--s2); }
 .highlight { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--warn-line); border-radius: var(--r-1); background: var(--warn-soft); min-width: 0; }
 .highlight-value { color: var(--warn); overflow-wrap: anywhere; }

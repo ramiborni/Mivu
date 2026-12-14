@@ -162,8 +162,11 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
         approve: [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Approve skill")).disabled,
         reason: document.querySelector(".blocked-note")?.textContent.startsWith("Resolve each highlighted value"),
         keep: !![...document.querySelectorAll(".highlight button")].find((b) => b.textContent === "Keep"),
+        columns: [...document.querySelectorAll(".round-cols")[0].children].map((e) => e.textContent),
+        grewOver20: [...document.querySelectorAll(".round")].filter((r) => r.querySelector(".round-head").textContent.includes("passes"))
+          .some((r) => Number(/([+-]\\d+)%\\)/.exec(r.textContent)?.[1] ?? 0) > 20),
       }))()`);
-      expect(page).toEqual({ rounds: 2, approve: true, reason: true, keep: true });
+      expect(page).toEqual({ rounds: 2, approve: true, reason: true, keep: true, columns: ["before", "after"], grewOver20: false });
       await fits();
       const shots = process.env.MIVU_STUDIO_SCREENSHOTS;
       if (shots && width === 390) {
@@ -174,14 +177,17 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
       }
     }, 30_000);
 
-    test(`${width}×${height} automations: paused schedule with Resume, refused writes, destinations with the add form`, async () => {
-      await open(width, height, "lead", "Automations", `!!document.querySelector(".schedule") && !!document.querySelector(".dest-form")`);
+    test(`${width}×${height} automations: paused schedule with Resume, Run now, refused writes, destinations with the add form`, async () => {
+      await open(width, height, "lead", "Automations", `document.querySelectorAll(".schedule").length === 2 && !!document.querySelector(".dest-form")`);
       const page = await ev(`(() => ({
         paused: document.querySelector(".paused")?.textContent.includes("waiting for a decision"),
         resume: !![...document.querySelectorAll(".paused button")].find((b) => b.textContent === "Resume" && !b.disabled),
+        runNow: [...document.querySelectorAll(".run-now button")].map((b) => b.disabled).sort(),
+        runReason: [...document.querySelectorAll(".run-now .blocked-reason")].map((p) => p.textContent),
         destination: document.querySelector(".destination .mono")?.textContent,
       }))()`);
-      expect(page).toEqual({ paused: true, resume: true, destination: "ops" });
+      expect(page).toEqual({ paused: true, resume: true, runNow: [false, true],
+        runReason: ["Only an active schedule can run; this one is a draft or paused."], destination: "ops" });
       await fits();
     }, 30_000);
 
@@ -252,7 +258,7 @@ async function seedInbox(root: string) {
 
 /**
  * A finished run, a skill proposal drafted from its correction (two rounds, a revision of an active skill, one copied
- * value to resolve), a paused schedule whose last job had refused writes, and one destination.
+ * value to resolve), a paused schedule whose last job had refused writes, an active read-only schedule, and one destination.
  */
 function seedLearning(root: string) {
   const lead = { id: "lead", role: "reviewer" as const };
@@ -266,11 +272,13 @@ function seedLearning(root: string) {
     scheduleId = ops.propose("dev-a", "Label issues idle for 40 days as stale", 1440, ["commentCreate"]).id;
     ops.activate(scheduleId, "lead");
     ops.pause(scheduleId, "20 of this schedule's actions are waiting for a decision (limit 20).");
+    ops.activate(ops.propose("dev-a", "Summarise issues opened today", 60, []).id, "lead");
   } finally { ops.close(); }
   destinationAction(root, "acme", lead, "add", { name: "ops", url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
 
-  const seed = "# issue-status\nSay whether an issue is stale. Issues idle for 30 days are stale.";
-  const draft = "# issue-status\nSay whether an issue is stale. Issues idle for 40 days are stale.\nName the assignee, alice@example.com.";
+  // A passing draft stays within the 20% growth limit, so the report never shows a passing round that grew more.
+  const seed = "# issue-status\nSay whether an issue is stale. Issues idle for 30 days are stale. Name the person who last updated it.";
+  const draft = "# issue-status\nSay whether an issue is stale. Issues idle for 40 days are stale. Name the assignee, alice@example.com.";
   const store = openSkillStore(root, "acme");
   let baseId: string, proposalId: string;
   try {
