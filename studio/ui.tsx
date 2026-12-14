@@ -1,4 +1,5 @@
 import type { ReactNode, SVGProps } from "react";
+import { martenPoke } from "./marten";
 
 /** 16px line icons drawn on a 24-unit grid, stroked in currentColor. */
 const paths = {
@@ -37,7 +38,7 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
 }
 
 export function Mark() {
-  return <span className="mark" aria-hidden="true" />;
+  return <span className="mark" aria-hidden="true" onPointerDown={martenPoke} />;
 }
 
 export function Kbd({ children }: { children: ReactNode }) {
