@@ -68,10 +68,39 @@ var learning = new Dictionary<string, object?>
     ["draft"] = await Failure(() => client.DraftCorrectionAsync(workspace, Id(rejection))),
     ["health"] = await client.SkillHealthAsync(workspace),
     ["highlight"] = await Failure(() => reviewer.ResolveHighlightAsync(workspace, "missing", "h1", "keep")),
+    ["draftWith"] = await Failure(() => client.DraftCorrectionAsync(workspace, Id(rejection), null, new[] { Id(corrected) })),
 };
 var name = Env("MIVU_SDK_DESTINATION");
+var addedFact = await client.AddFactAsync(workspace, "user", "Prefers updates by email (" + name + ").");
+var proposedFact = await client.AddFactAsync(workspace, "workspace", "Orders ship from Tunis (" + name + ").");
+var declinedFact = await client.AddFactAsync(workspace, "workspace", "Orders ship from Sfax (" + name + ").");
+var memory = new Dictionary<string, object?>
+{
+    ["added"] = addedFact,
+    ["listed"] = (await client.MemoryAsync(workspace, "user", "operator-a")).EnumerateArray().Select(Id).ToList(),
+    ["edited"] = await client.EditFactAsync(workspace, Id(addedFact), "Prefers updates by email in English (" + name + ")."),
+    ["history"] = await client.FactAsync(workspace, Id(addedFact)),
+    ["notProposed"] = await Failure(() => client.ConfirmFactAsync(workspace, Id(addedFact))),
+    ["highlight"] = await Failure(() => client.ResolveFactHighlightAsync(workspace, Id(addedFact), "h1", "keep")),
+    ["denied"] = await Failure(() => client.AddFactAsync(workspace, "user", "Prefers phone calls.", "reviewer-a")),
+    ["missing"] = await Failure(() => client.FactAsync(workspace, "fact-missing")),
+    ["proposed"] = proposedFact,
+    ["confirmed"] = await reviewer.ConfirmFactAsync(workspace, Id(proposedFact)),
+    ["removed"] = await reviewer.RemoveFactAsync(workspace, Id(proposedFact)),
+    ["rejected"] = await reviewer.RejectFactAsync(workspace, Id(declinedFact)),
+    ["fromCorrection"] = await client.CorrectionToFactAsync(workspace, Id(corrected), "user", "Wants the carrier named (" + name + ")."),
+    ["erased"] = await client.EraseUserFactsAsync(workspace, "operator-a"),
+};
+var threshold = (await client.DraftThresholdAsync(workspace)).GetProperty("threshold").GetInt32();
+var drafting = new Dictionary<string, object?>
+{
+    ["threshold"] = threshold,
+    ["set"] = await reviewer.SetDraftThresholdAsync(workspace, threshold),
+    ["refused"] = await Failure(() => client.SetDraftThresholdAsync(workspace, threshold)),
+    ["jobs"] = await client.DraftingJobsAsync(workspace),
+};
 const string hook = "https://hooks.example.com/mivu";
-var added = await reviewer.AddDestinationAsync(workspace, name, hook, new[] { "notification.approved", "action.waiting" });
+var added = await reviewer.AddDestinationAsync(workspace, name, hook, new[] { "notification.approved", "action.waiting", "skill.drafted" });
 var exists = await Failure(() => reviewer.AddDestinationAsync(workspace, name, hook));
 var listed = (await reviewer.DestinationsAsync(workspace)).EnumerateArray().Select(item => item.GetProperty("name").GetString()).ToList();
 var rotated = await reviewer.RotateDestinationAsync(workspace, name);
@@ -111,5 +140,7 @@ var report = new Dictionary<string, object?>
     ["learning"] = learning,
     ["automation"] = automation,
     ["destinations"] = destinations,
+    ["memory"] = memory,
+    ["drafting"] = drafting,
 };
 Console.WriteLine(JsonSerializer.Serialize(report, MivuClient.JsonOptions));

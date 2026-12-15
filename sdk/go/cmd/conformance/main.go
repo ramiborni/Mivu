@@ -89,14 +89,46 @@ func main() {
 	_, suggestErr := client.SuggestCorrection(ctx, workspace, rejection.ID)
 	_, draftErr := client.DraftCorrection(ctx, workspace, rejection.ID, nil)
 	_, highlightErr := reviewer.ResolveHighlight(ctx, workspace, "missing", "h1", "keep")
+	_, draftWithErr := client.DraftCorrectionWith(ctx, workspace, rejection.ID, nil, []string{corrected.ID})
 	learning := map[string]any{
 		"corrected": correctedRaw, "corrections": correctionIDs,
 		"shown": must(client.Correction(ctx, workspace, corrected.ID)), "drafts": must(client.CorrectionDrafts(ctx, workspace, corrected.ID)),
 		"rejection": rejection, "suggest": failure(suggestErr), "draft": failure(draftErr),
 		"health": must(client.SkillHealth(ctx, workspace)), "highlight": failure(highlightErr),
+		"draftWith": failure(draftWithErr),
 	}
 	name, hook := env("MIVU_SDK_DESTINATION"), "https://hooks.example.com/mivu"
-	added := must(reviewer.AddDestination(ctx, workspace, name, hook, []string{"notification.approved", "action.waiting"}, false))
+	fact := must(client.AddFact(ctx, workspace, "user", "Prefers updates by email ("+name+").", ""))
+	proposedFact := must(client.AddFact(ctx, workspace, "workspace", "Orders ship from Tunis ("+name+").", ""))
+	declinedFact := must(client.AddFact(ctx, workspace, "workspace", "Orders ship from Sfax ("+name+").", ""))
+	factIDs := []string{}
+	for _, item := range must(client.Memory(ctx, workspace, mivu.FactFilter{Scope: "user", User: "operator-a"})) {
+		factIDs = append(factIDs, item.ID)
+	}
+	edited := must(client.EditFact(ctx, workspace, fact.ID, "Prefers updates by email in English ("+name+")."))
+	history := must(client.Fact(ctx, workspace, fact.ID))
+	_, notProposedErr := client.ConfirmFact(ctx, workspace, fact.ID)
+	_, factHighlightErr := client.ResolveFactHighlight(ctx, workspace, fact.ID, "h1", "keep")
+	_, factDeniedErr := client.AddFact(ctx, workspace, "user", "Prefers phone calls.", "reviewer-a")
+	_, factMissingErr := client.Fact(ctx, workspace, "fact-missing")
+	memory := map[string]any{
+		"added": fact, "listed": factIDs, "edited": edited, "history": history,
+		"notProposed": failure(notProposedErr), "highlight": failure(factHighlightErr),
+		"denied": failure(factDeniedErr), "missing": failure(factMissingErr), "proposed": proposedFact,
+		"confirmed":      must(reviewer.ConfirmFact(ctx, workspace, proposedFact.ID)),
+		"removed":        must(reviewer.RemoveFact(ctx, workspace, proposedFact.ID)),
+		"rejected":       must(reviewer.RejectFact(ctx, workspace, declinedFact.ID)),
+		"fromCorrection": must(client.CorrectionToFact(ctx, workspace, corrected.ID, "user", "Wants the carrier named ("+name+").")),
+	}
+	memory["erased"] = must(client.EraseUserFacts(ctx, workspace, "operator-a"))
+	threshold := must(client.DraftThreshold(ctx, workspace)).Threshold
+	set := must(reviewer.SetDraftThreshold(ctx, workspace, threshold))
+	_, refusedErr := client.SetDraftThreshold(ctx, workspace, threshold)
+	drafting := map[string]any{
+		"threshold": threshold, "set": set, "refused": failure(refusedErr), "jobs": must(client.DraftingJobs(ctx, workspace)),
+	}
+	added := must(reviewer.AddDestination(ctx, workspace, name, hook,
+		[]string{mivu.EventNotificationApproved, mivu.EventActionWaiting, mivu.EventSkillDrafted}, false))
 	_, existsErr := reviewer.AddDestination(ctx, workspace, name, hook, nil, false)
 	listed := []string{}
 	for _, item := range must(reviewer.Destinations(ctx, workspace)) {
@@ -149,6 +181,8 @@ func main() {
 		"learning":     learning,
 		"automation":   automation,
 		"destinations": destinations,
+		"memory":       memory,
+		"drafting":     drafting,
 	}
 	must(0, json.NewEncoder(os.Stdout).Encode(report))
 }

@@ -139,7 +139,7 @@ for (const sdk of sdks) {
     const report = await runJson(last.args, { ...env, ...seeded }, last.cwd);
     expect(report.health).toEqual({ status: "ok", version: 1 });
     expect(report.capabilities).toMatchObject({ version: 1, automation: true, actions: true, corrections: true, skillDrafting: true,
-      skillHighlights: true, automationWrites: true, automationLimits: true, destinations: true, automationRunNow: true });
+      skillHighlights: true, automationWrites: true, automationLimits: true, destinations: true, automationRunNow: true, memory: true, autoDrafting: true });
     expect(report.capabilities.modes).toEqual(expect.arrayContaining(["workflow", "native"]));
     expect(report.rejected).toEqual({ origin: true, token: true, workspace: true });
     expect(report.denied).toEqual({ status: 403, code: "skill_access_denied" });
@@ -176,8 +176,10 @@ for (const sdk of sdks) {
     expect(learning.draft).toEqual({ status: 409, code: "draft_not_requested" });
     expect(Array.isArray(learning.health)).toBe(true);
     expect(learning.highlight).toEqual({ status: 404, code: "skill_proposal_not_found" });
+    // with reaches the server: the rejection's correction was never marked for drafting, so drafting it with another is refused.
+    expect(learning.draftWith).toEqual({ status: 409, code: "draft_not_requested" });
     const name = seeded.MIVU_SDK_DESTINATION;
-    expect(destinations.added).toMatchObject({ name, url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
+    expect(destinations.added).toMatchObject({ name, url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting", "skill.drafted"] });
     expect(typeof destinations.added.secret).toBe("string");
     expect(destinations.exists).toEqual({ status: 409, code: "destination_exists" });
     expect(destinations.listed).toContain(name);
@@ -193,5 +195,29 @@ for (const sdk of sdks) {
     expect(automation.ran).toMatchObject({ automationId: automation.proposed.id });
     expect(automation.listed).toMatchObject({ id: automation.proposed.id, writes: ["noteCreate"], destination: name });
     expect(automation.listed).toHaveProperty("nextRunAt");
+    const { memory, drafting } = report;
+    expect(memory.added).toMatchObject({ scope: "user", userId: "operator-a", state: "confirmed", createdBy: "operator-a", source: { kind: "person" },
+      text: "Prefers updates by email (" + name + ")." });
+    expect(memory.listed).toContain(memory.added.id);
+    expect(memory.edited).toMatchObject({ id: memory.added.id, state: "confirmed", text: "Prefers updates by email in English (" + name + ")." });
+    expect(memory.history).toMatchObject({ id: memory.added.id, text: memory.edited.text });
+    expect(memory.history.history.map((event: { event: string }) => event.event)).toEqual(["added", "confirmed", "edited"]);
+    expect(memory.notProposed).toEqual({ status: 409, code: "fact_not_proposed" });
+    expect(memory.highlight).toEqual({ status: 404, code: "highlight_not_found" });
+    expect(memory.denied).toEqual({ status: 403, code: "fact_denied" });
+    expect(memory.missing).toEqual({ status: 404, code: "fact_not_found" });
+    expect(memory.proposed).toMatchObject({ scope: "workspace", userId: null, state: "proposed" });
+    expect(memory.confirmed).toMatchObject({ id: memory.proposed.id, state: "confirmed" });
+    expect(memory.removed).toMatchObject({ id: memory.proposed.id, state: "removed" });
+    expect(memory.rejected).toMatchObject({ scope: "workspace", state: "rejected" });
+    expect(memory.fromCorrection.correction).toMatchObject({ id: learning.corrected.id, factId: memory.fromCorrection.fact.id });
+    expect(memory.fromCorrection.fact).toMatchObject({ scope: "user", userId: "operator-a", state: "proposed",
+      source: { kind: "correction", correctionId: learning.corrected.id } });
+    expect(memory.erased.userId).toBe("operator-a");
+    expect(memory.erased.erased).toEqual(expect.arrayContaining([memory.added.id, memory.fromCorrection.fact.id]));
+    expect(Number.isInteger(drafting.threshold)).toBe(true);
+    expect(drafting.set).toEqual({ threshold: drafting.threshold, updatedBy: "reviewer-a" });
+    expect(drafting.refused).toEqual({ status: 403, code: "skill_review_denied" });
+    expect(Array.isArray(drafting.jobs)).toBe(true);
   }, 600_000);
 }
