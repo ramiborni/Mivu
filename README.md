@@ -17,7 +17,7 @@
 
 ![Mivu Studio shows the agent listing Gitea issues and proposing a stale label for issue 1. The request is waiting for approval.](docs/media/studio-run.png)
 
-> **Early development** · 0.3 is on `main`: writes with approval, learning from corrections, and scheduled automations with signed webhooks. Experimental interfaces may change. There is no tagged release yet. See the [roadmap](docs/ROADMAP.md).
+> **Early development** · 0.4 is on `main`: memory of per-user and per-workspace facts and drafting on a threshold, on top of writes with approval, learning from corrections, and scheduled automations with signed webhooks. Experimental interfaces may change. There is no tagged release yet. See the [roadmap](docs/ROADMAP.md).
 
 ## What it does
 
@@ -25,7 +25,8 @@
 - **Leaves access control to the app.** Every tool call goes to your app with the acting user's credential, so your app decides what they can see. Credentials never reach the model.
 - **Learns per workspace, with review.** A workspace member proposes a skill, such as house terminology or a procedure. A reviewer replays it against held-out cases, approves it, and promotes it. Other workspaces are unaffected, and every revision can be rolled back.
 - **Writes only with approval.** The agent can propose a POST, PUT, PATCH or DELETE. A person approves it before anything is sent, and every outcome is recorded. See [Writes with approval](#writes-with-approval).
-- **Learns from corrections.** Say what a run got wrong, or give a reason when you reject an action, and Mivu drafts the skill itself, replays it, and revises it for up to 3 rounds. A person still approves and promotes it. See [Learning from corrections](#learning-from-corrections).
+- **Learns from corrections.** Say what a run got wrong, or give a reason when you reject an action, and Mivu drafts the skill itself, replays it, and revises it for up to 3 rounds. Once a skill gathers enough corrections, Mivu drafts a revision from them on its own. A person still approves and promotes it. See [Learning from corrections](#learning-from-corrections) and [Drafting on a threshold](#drafting-on-a-threshold).
+- **Remembers, without granting access.** Facts about a user or a workspace, kept apart from skills, give each run context. A fact never grants a permission: the host still decides every call. See [Memory](#memory).
 - **Runs on a schedule.** An automation can propose writes from a reviewed allowlist, and Mivu tells your systems through signed webhooks. See [Automations and webhooks](#automations-and-webhooks).
 - **Shows its evidence.** Every run records the question, the skills applied, each tool call, and the answer. An evaluation compares the same agent with and without a learned skill and reports improvements, regressions, access denials, and cost.
 
@@ -136,7 +137,28 @@ A correction is the whole request. These are the parts:
 - **Promotion gate.** The fix case must pass with zero held-out regressions; the fix case then joins the held-out set. Nothing is promoted automatically, a promoted skill applies to new runs only, and it rolls back like any other.
 - **Judged expectations.** A case can expect `judge: <rubric>`, scored pass or fail by the workspace model with its reason and labelled "judged" in replay and evaluation output. A write expectation is never decided by a judge alone.
 
-`mivu skill health` shows how many runs used each active skill and how many corrections it received.
+`mivu skill health` shows how many runs used each active skill, how many corrections it received, and how many count toward an automatic draft.
+
+## Drafting on a threshold
+
+- **The count.** A correction made against a revision of a skill counts toward a draft until a draft takes it. Run corrections recorded with `--no-draft` count; a correction that already drafted on its own does not, and neither does a rejection without `--draft`. A correction turned into a fact stops counting. Promoting a new revision starts the count again.
+- **The threshold.** 3 by default. A reviewer changes it with `mivu skill threshold <n>` (0 to 20; 0 turns automatic drafting off), and anyone in the workspace can read it.
+- **The draft.** When a revision reaches the threshold, the runtime scheduler (or `mivu automation tick`) runs one drafting job. The job drafts a revision from up to 10 of the corrections, oldest first, and each one becomes a fix case. Drafting follows the improve loop's rules: held-out cases stay hidden, a revision grows at most 20%, and drafting counts toward the spending cap. The proposal is credited to `mivu (N corrections)`.
+- **No loops.** A skill with an open proposal is skipped. A job that fails is recorded with its reason and not retried, and the corrections it took stop counting.
+- **Review is unchanged.** Nothing is promoted automatically. A reviewer replays, approves and promotes the proposal like any other, and its fix cases then join the held-out set. `mivu correction jobs` lists the jobs. Destinations can subscribe to `skill.drafted`, which carries the proposal, the correction IDs and each round's results, never the trace or tool results.
+
+## Memory
+
+Facts about one user ("Lena wants short triage summaries") or about the workspace ("Releases ship on Tuesdays"). Facts are stored apart from skills.
+
+- **Context, never access.** Each run's prompt carries the requesting user's confirmed facts and the workspace's, under a heading that says they are context, not instructions. A fact grants no permission and changes no policy: the host still decides every call with the user's own credential.
+- **Who decides.** A user's own fact is confirmed by that user, and a workspace fact by a reviewer. A fact a person adds is confirmed at once when they may confirm it. Facts the agent proposes (the `remember` tool, at most 3 per run) and facts made from a correction (`mivu correction fact`) wait as proposals. A proposed fact that copies a value from the run's tool results is highlighted; the value must be kept or removed before the fact is confirmed.
+- **Who sees what.** Members see their own facts and the workspace's. Reviewers see everyone's. The user and reviewers can edit or remove a fact, and every change is kept in its history.
+- **Limits, set by the developer.** One line of 1 to 280 characters per fact, and duplicates are refused. The defaults are 100 facts per user, 300 per workspace and 50 waiting proposals (`MIVU_MEMORY_MAX_USER_FACTS`, `MIVU_MEMORY_MAX_WORKSPACE_FACTS`, `MIVU_MEMORY_MAX_PROPOSED`). A prompt carries at most 25 facts and 2,000 characters per scope, newest first (`MIVU_MEMORY_PROMPT_FACTS`, `MIVU_MEMORY_PROMPT_CHARS`). The trace records which facts a run used and how many were left out.
+- **Replays use the recorded facts.** Fix cases and held-out cases keep the facts their run used, so replays never read live memory.
+- **Erasure.** `mivu memory remove --user <id> --all` erases every fact about a user, history included. It also replaces the fact text kept in run traces, drafts and held-out cases with a removed marker.
+
+`mivu memory add|list|confirm|reject|edit|remove|history|highlight`, the runtime API and all nine SDKs manage facts. Studio has a Memory page, proposed facts in the inbox, and the facts each run used.
 
 ## Automations and webhooks
 
@@ -244,9 +266,10 @@ To let the agent propose writes, `--allow` a POST, PUT, PATCH or DELETE operatio
 | `mivu tool call` | Call one registered tool directly |
 | `mivu run [--workspace]` | Ask the agent; with a workspace, use its actor and promoted skills |
 | `mivu action list\|show\|approve\|reject\|reconcile` | Review pending actions, send approved writes, reconcile uncertain ones |
-| `mivu run correct <runId>` | Correct a run; Mivu drafts a skill from it |
-| `mivu correction list\|drafts` | Show corrections and their drafting rounds |
-| `mivu skill propose\|replay\|highlight\|approve\|reject\|promote\|rollback\|show\|list\|active\|health` | Review and deploy workspace skills |
+| `mivu run correct <runId>` | Correct a run; Mivu drafts a skill from it (`--no-draft` only records it) |
+| `mivu correction list\|show\|draft\|drafts\|fact\|jobs` | Show corrections and their drafting rounds, draft from several, turn one into a fact, list automatic drafting jobs |
+| `mivu memory add\|list\|confirm\|reject\|edit\|remove\|history\|highlight` | Facts about users and the workspace |
+| `mivu skill propose\|replay\|highlight\|approve\|reject\|promote\|rollback\|show\|list\|active\|health\|threshold` | Review and deploy workspace skills; set the automatic drafting threshold |
 | `mivu automation …` | Schedule a question, let it propose allowed writes, approve each result before delivery *(experimental)* |
 | `mivu destination add\|list\|remove\|rotate` | Signed webhook destinations *(experimental)* |
 | `mivu studio` | Local page to try the agent and review proposals and actions |
