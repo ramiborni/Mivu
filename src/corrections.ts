@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isRecord, ToolError } from "./http-tool";
-import type { SkillActor } from "./skill-policy";
+import type { SkillActor, WorkspaceContext } from "./skill-policy";
+import { addFact, type Fact, type FactScope } from "./memory";
 import { openSkillStore } from "./skill-store";
 import { clock } from "./clock";
 
@@ -26,6 +27,8 @@ export type Correction = {
   question: string | null; skill: CorrectedSkill | null; skills: CorrectedSkill[];
   /** A rejection whose reason is a rubric for the write's content: the fix case expects the operation and a judged pass. */
   judge?: boolean;
+  /** Set when a person turned the correction into a proposed fact (#81): it then never counts toward automatic drafting. */
+  factId?: string;
 };
 
 type RunTrace = { actor?: unknown; question?: unknown; skills?: unknown };
@@ -92,6 +95,40 @@ export function recordRejectionCorrection(root: string, workspace: string, input
       actionId: input.actionId, operation: input.operation, correction: input.reason,
       suggestedBody: input.suggestedBody ?? null, author: input.author, draftRequested: input.draft, ...(input.judge ? { judge: true } : {}) });
   } finally { db.close(); }
+}
+
+/**
+ * Turns a correction that is really a fact ("Omar is on leave until March") into a proposed fact, with text the person
+ * writes. A reviewer may make a workspace fact or a fact about the run's requester; the requester may make a fact about
+ * themselves. The fact waits for confirmation like any other, and the correction stops counting toward a draft.
+ */
+export function correctionToFact(context: WorkspaceContext, correctionId: string, input: { scope: FactScope; text: string }): { correction: Correction; fact: Fact } {
+  const { root, workspace, actor } = context;
+  const db = open(root);
+  let correction: Correction;
+  let requester: string | null;
+  try {
+    const row = db.query<{ record: string }, [string, string]>("SELECT record FROM corrections WHERE workspace = ? AND id = ?").get(workspace, correctionId);
+    if (!row) throw new ToolError("correction_not_found", "No correction with this ID is visible in the workspace.");
+    correction = JSON.parse(row.record);
+    const run = readRun(db, workspace, correction.runId);
+    requester = typeof run?.actor === "string" ? run.actor : null;
+  } finally { db.close(); }
+  if (correction.factId) throw new ToolError("correction_already_fact", "This correction was already turned into fact " + correction.factId + ".");
+  const reviewer = actor.role === "reviewer";
+  if (input.scope === "workspace" ? !reviewer : !(reviewer || requester === actor.id)) {
+    throw new ToolError("correction_denied", input.scope === "workspace"
+      ? "Only a workspace reviewer may turn a correction into a workspace fact."
+      : "Only the run's requester or a workspace reviewer may turn this correction into a fact.");
+  }
+  if (input.scope === "user" && !requester) throw new ToolError("correction_denied", "The corrected run has no requester to make a user fact about.");
+  const fact = addFact(context, { scope: input.scope, text: input.text, ...(input.scope === "user" ? { user: requester! } : {}),
+    source: { kind: "correction", correctionId } });
+  const updated = { ...correction, factId: fact.id };
+  const write = open(root);
+  try { write.run("UPDATE corrections SET record = ? WHERE workspace = ? AND id = ?", [JSON.stringify(updated), workspace, correctionId]); }
+  finally { write.close(); }
+  return { correction: updated, fact };
 }
 
 export function listCorrections(root: string, workspace: string): Correction[] {
