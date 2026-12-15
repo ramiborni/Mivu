@@ -1,4 +1,4 @@
-// Studio's 0.3 controls in a real (happy-dom) DOM against a stubbed /api: each control sends the Studio action the
+// Studio's 0.3 and 0.4 controls in a real (happy-dom) DOM against a stubbed /api: each control sends the Studio action the
 // server implements (see studio-actions.test.ts) and shows the result, or the server's reason when it is blocked.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
@@ -52,8 +52,8 @@ const destination = { name: "ops", url: "https://example.com/hook", events: ["ac
 function overview(role: "contributor" | "reviewer", patch: Record<string, unknown> = {}) {
   return { workspace: "acme", actor: { id: role === "reviewer" ? "lead-a" : "dev-a", role }, tools: ["getIssue"], proposals: [proposal],
     active: [{ skill: "issue-status", proposalId: "p-0", revision: 1, draft: "# issue-status\nSay whether the issue is stale." }],
-    health: [{ skill: "issue-status", proposalId: "p-0", revision: 1, runs: 4, corrections: 2 }],
-    runs: [run], actions: [action], schedules: [schedule], jobs: [job],
+    health: [{ skill: "issue-status", proposalId: "p-0", revision: 1, runs: 4, corrections: 2, towardDraft: { corrections: 2, threshold: 3 } }],
+    facts: [], threshold: 3, draftingJobs: [], runs: [run], actions: [action], schedules: [schedule], jobs: [job],
     destinations: role === "reviewer" ? [destination] : [], blocked: { destinations: role === "reviewer" ? null : "A workspace reviewer must make this decision." }, ...patch };
 }
 
@@ -238,7 +238,7 @@ describe("a skill proposal drafted from a correction", () => {
   test("active skills show their health", async () => {
     await start("contributor", () => undefined);
     await nav("Skills");
-    expect(document.querySelector(".health")!.textContent).toBe("4 runs · 2 corrections");
+    expect(document.querySelector(".health")!.textContent).toBe("4 runs · 2 corrections · 2 of 3 toward a draft");
   });
 });
 
@@ -310,5 +310,106 @@ describe("automations and destinations", () => {
     expect(last("destination-remove")).toBeUndefined();
     await click("Remove ops");
     expect(last("destination-remove")).toEqual({ workspace: "acme", action: "destination-remove", name: "ops" });
+  });
+});
+
+const blocks = { confirm: null, reject: null, highlight: null, edit: null, remove: null };
+const fact = (patch: Record<string, unknown> = {}) => ({ id: "fact-1", scope: "user", userId: "dev-a", text: "I prefer short answers.", state: "confirmed",
+  source: { kind: "person" }, createdBy: "dev-a", createdAt: now, updatedAt: now, blocked: { ...blocks, confirm: "Only a proposed fact can be confirmed or rejected.", reject: "Only a proposed fact can be confirmed or rejected." }, ...patch });
+
+describe("memory and automatic drafting (0.4)", () => {
+  test("the Memory page adds a fact about yourself, edits one, and shows its history", async () => {
+    let facts = [fact()];
+    await start("contributor", (body) => body.action === "memory-list" ? { data: { facts } }
+      : body.action === "memory-add" ? (facts = [fact({ id: "fact-2", text: body.text }), ...facts], { data: facts[0] })
+      : body.action === "memory-edit" ? { data: fact({ id: body.id, text: body.text }) }
+      : body.action === "memory-history" ? { data: { ...fact(), history: [{ event: "added", actor: "dev-a", at: now, text: "I prefer short answers." }, { event: "confirmed", actor: "dev-a", at: now }] } }
+      : undefined);
+    await nav("Memory");
+    const form = document.querySelector<HTMLFormElement>(".add-fact")!;
+    await type(form.querySelector("textarea")!, "I work on the mobile app.");
+    await submit(form);
+    expect(last("memory-add")).toEqual({ workspace: "acme", action: "memory-add", scope: "user", text: "I work on the mobile app." });
+    expect(text()).toContain("Remembered.");
+    expect([...document.querySelectorAll("[aria-label='About you'] .fact-text")].map((p) => p.textContent)).toEqual(["I work on the mobile app.", "I prefer short answers."]);
+    const item = [...document.querySelectorAll(".memory .fact")].find((li) => li.textContent!.includes("I prefer short answers."))!;
+    await act(async () => [...item.querySelectorAll("button")].find((b) => b.textContent === "Edit")!.click());
+    await type(item.querySelector("textarea")!, "I prefer short answers with links.");
+    await submit(item.querySelector("form")!);
+    expect(last("memory-edit")).toEqual({ workspace: "acme", action: "memory-edit", id: "fact-1", text: "I prefer short answers with links." });
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".memory .fact button")].filter((b) => b.textContent === "History")[1].click());
+    await settle();
+    expect([...document.querySelectorAll(".fact-history li")].map((li) => li.textContent!.split(" by ")[0])).toEqual(["added", "confirmed"]);
+  });
+
+  test("a proposed fact in the inbox needs each copied value resolved before Confirm", async () => {
+    const proposed = fact({ state: "proposed", source: { kind: "model", runId: "run-1" },
+      highlights: [{ id: "h1", value: "alice@example.com", source: "getIssue", decision: null, decidedBy: null }],
+      blocked: { ...blocks, confirm: "Keep or remove each highlighted value before confirming." } });
+    await start("contributor", (body) => body.action === "memory-highlight" ? { data: { ...proposed, highlights: [], blocked: blocks } }
+      : body.action === "memory-confirm" ? { data: { ...proposed, state: "confirmed" } } : undefined, { facts: [proposed] });
+    expect([...document.querySelectorAll(".nav-item")].find((b) => b.textContent!.includes("Memory"))!.querySelector(".badge")!.textContent).toBe("1");
+    await nav("Pending actions");
+    const card = document.querySelector("[aria-label='Facts to confirm'] .fact")!;
+    expect(card.textContent).toContain("proposed by the agent in run run-1");
+    expect(button("Confirm").disabled).toBe(true);
+    expect(card.querySelector(".blocked-reason")!.textContent).toBe("Keep or remove each highlighted value before confirming.");
+    await act(async () => [...card.querySelectorAll<HTMLButtonElement>(".highlight button")].find((b) => b.textContent === "Keep")!.click());
+    await settle();
+    expect(last("memory-highlight")).toEqual({ workspace: "acme", action: "memory-highlight", id: "fact-1", highlight: "h1", decision: "keep" });
+  });
+
+  test("a run lists the remembered facts it used and marks erased ones", async () => {
+    const remembered = { ...run, memory: { facts: [{ id: "fact-1", scope: "user", text: "I prefer short answers.", now: "confirmed" },
+      { id: "fact-0", scope: "workspace", text: "Old rule.", now: "removed" }, { id: "fact-9", scope: "user", removed: true, now: "erased" }], leftOut: { user: 0, workspace: 2 } } };
+    await start("contributor", () => undefined, { runs: [remembered] });
+    await act(async () => document.querySelector<HTMLButtonElement>(".history-list button.history-item")!.click());
+    await settle();
+    const facts = document.querySelector(".run-facts")!;
+    expect(facts.querySelector("summary")!.textContent).toBe("3 remembered facts used");
+    expect([...facts.querySelectorAll("li")].map((li) => [li.className, li.textContent])).toEqual([
+      ["", "userI prefer short answers."], ["gone", "workspaceOld rule.removed since"], ["gone", "userText erasederased"]]);
+    expect(facts.textContent).toContain("2 more confirmed facts were left out by the prompt limits.");
+  });
+
+  test("a reviewer sets the drafting threshold; a member sees it without the form", async () => {
+    await start("reviewer", (body) => body.action === "threshold-set" ? { data: { threshold: body.threshold, updatedBy: "lead-a" } } : undefined);
+    await nav("Skills");
+    const form = document.querySelector<HTMLFormElement>(".threshold")!;
+    expect(form.querySelector("strong")!.textContent).toBe("3");
+    await type(form.querySelector("input")!, "5");
+    await submit(form);
+    expect(last("threshold-set")).toEqual({ workspace: "acme", action: "threshold-set", threshold: 5 });
+    await act(async () => root.unmount());
+    container.remove();
+    await start("contributor", () => undefined, { threshold: 0 });
+    await nav("Skills");
+    expect(document.querySelector(".threshold")!.textContent).toContain("Automatic drafting is off.Only a workspace reviewer can change this.");
+    expect(document.querySelector(".threshold input")).toBeNull();
+  });
+
+  test("an automatic proposal shows its credit and source corrections; one becomes a user fact", async () => {
+    const auto = { ...proposal, proposedBy: "mivu (2 corrections)", corrections: [
+      { id: "c-1", runId: "run-1", source: "run", correction: "Issues idle for 40 days are stale.", author: "dev-a", createdAt: now, question: "Is issue 7 stale?",
+        blocked: { user: null, workspace: "Only a workspace reviewer may turn a correction into a workspace fact." } },
+      { id: "c-2", runId: "run-3", source: "rejection", correction: "Count from the last comment.", author: "dev-b", createdAt: now, question: null,
+        blocked: { user: "Only the run's requester or a workspace reviewer may turn this correction into a fact.", workspace: "Only a workspace reviewer may turn a correction into a workspace fact." } }] };
+    await start("contributor", (body) => body.action === "skill-show" ? { data: auto }
+      : body.action === "correction-fact" ? { data: { fact: fact({ state: "proposed" }) } } : undefined, { proposals: [auto] });
+    await nav("Skills");
+    await act(async () => document.querySelector<HTMLButtonElement>(".table-row")!.click());
+    await settle();
+    expect(document.querySelector(".detail-title")!.textContent).toContain("Automatic draft");
+    expect(text()).toContain("Proposed by mivu (2 corrections)");
+    const section = document.querySelector("[aria-label='Source corrections']")!;
+    expect(section.querySelector("h3")!.textContent).toBe("Drafted from 2 corrections");
+    const [mine, theirs] = [...section.querySelectorAll<HTMLElement>(".fact")];
+    expect(theirs.querySelector("button")!.disabled).toBe(true);
+    expect(theirs.textContent).toContain("Only the run's requester or a workspace reviewer may turn this correction into a fact.");
+    await act(async () => mine.querySelector("button")!.click());
+    expect(mine.querySelector<HTMLButtonElement>("[aria-pressed='true']")!.textContent).toBe("The requester");
+    expect(mine.querySelector<HTMLButtonElement>("[aria-pressed='false']")!.disabled).toBe(true);
+    await submit(mine.querySelector("form")!);
+    expect(last("correction-fact")).toEqual({ workspace: "acme", action: "correction-fact", id: "c-1", scope: "user", text: "Issues idle for 40 days are stale." });
   });
 });

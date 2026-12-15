@@ -40,6 +40,35 @@ export type Trace = {
   message?: string;
   /** Set in the overview: why the current actor cannot correct this run, or null. */
   blocked?: { correct: string | null };
+  /** The remembered facts the run's prompt carried; `now` is each fact's state today ("erased" once its text is gone). */
+  memory?: { facts: RunFact[]; leftOut: { user: number; workspace: number } };
+};
+
+export type RunFact = { id?: string; scope: FactScope; text?: string; removed?: true; now: FactState | "erased" | "unknown" };
+
+export type FactScope = "user" | "workspace";
+export type FactState = "proposed" | "confirmed" | "rejected" | "removed";
+export type FactHighlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
+/** A remembered fact as Studio shows it, with why the current actor cannot take each step (null when they can). */
+export type Fact = {
+  id: string; scope: FactScope; userId: string | null; text: string; state: FactState;
+  source: { kind: "person" } | { kind: "model"; runId: string } | { kind: "correction"; correctionId: string };
+  createdBy: string; createdAt: string; updatedAt: string; highlights?: FactHighlight[];
+  blocked: { confirm: string | null; reject: string | null; highlight: string | null; edit: string | null; remove: string | null };
+};
+export type FactEvent = { event: "added" | "confirmed" | "rejected" | "edited" | "removed"; actor: string; at: string; text?: string };
+
+export type DraftingJob = {
+  id: string; skill: string; proposalId: string; correctionIds: string[];
+  state: "queued" | "running" | "proposed" | "no_pass" | "failed";
+  draftId: string | null; skillProposalId: string | null; error: string | null; message: string | null;
+  createdAt: string; finishedAt: string | null;
+};
+
+/** A correction a proposal was drafted from, with whether the actor may turn it into a user or workspace fact. */
+export type SourceCorrection = {
+  id: string; runId: string; source: "run" | "rejection"; correction: string | null; author: string; createdAt: string;
+  question: string | null; factId?: string; blocked: { user: string | null; workspace: string | null };
 };
 
 export type Proposal = {
@@ -86,10 +115,12 @@ export type Job = {
   refusals: JobRefusal[];
 };
 
-export type SkillHealth = { skill: string; proposalId: string; revision: number; runs: number; corrections: number };
+export type SkillHealth = { skill: string; proposalId: string; revision: number; runs: number; corrections: number;
+  /** Corrections on this revision that count toward an automatic draft, and the workspace threshold (0 = off). */
+  towardDraft: { corrections: number; threshold: number } };
 
 export type Destination = {
-  name: string; url: string; events: ("notification.approved" | "action.waiting")[]; allowPrivate: boolean;
+  name: string; url: string; events: ("notification.approved" | "action.waiting" | "skill.drafted")[]; allowPrivate: boolean;
   createdBy: string; createdAt: string; previousSecretExpiresAt: string | null;
 };
 
@@ -105,6 +136,8 @@ export type Round = {
 /** The improve loop's record for one correction: every round, and the proposal it produced (or none). */
 export type DraftRecord = {
   id: string; correctionId: string; status: "proposed" | "no_pass"; proposalId: string | null; skill: string;
+  /** Every correction the draft took, when it took more than one (automatic drafts). */
+  correctionIds?: string[];
   revises: SkillRef | null; createdBy: string; createdAt: string; model: string; rounds: Round[];
   stopped?: { error: string; message: string };
 };
@@ -113,7 +146,7 @@ export type Learning = { proposalId: string; correctionId: string; highlights: H
 
 /** A proposal as Studio shows it, with its replays, drafting rounds, highlights and why the actor cannot act. */
 export type ProposalDetail = Proposal & {
-  replays: Replay[]; drafts: DraftRecord[]; learning: Learning | null; baseDraft: string | null;
+  replays: Replay[]; drafts: DraftRecord[]; learning: Learning | null; baseDraft: string | null; corrections: SourceCorrection[];
   blocked: { approve: string | null; promote: string | null; highlight: string | null };
 };
 
@@ -180,6 +213,11 @@ export type Overview = {
   jobs: Job[];
   actions: PendingAction[];
   health: SkillHealth[];
+  /** Proposed and confirmed facts the actor may see. */
+  facts: Fact[];
+  /** Corrections a skill revision needs before Mivu drafts from them on its own; 0 means off. */
+  threshold: number;
+  draftingJobs: DraftingJob[];
   /** Empty for members who cannot manage destinations; `blocked.destinations` says why. */
   destinations: Destination[];
   blocked: { destinations: string | null };
@@ -244,6 +282,18 @@ export const studio = {
   reconcileAction: (c: Connection, id: string, outcome: "done" | "not_done", check?: string) =>
     call<PendingAction>(c, { action: "action-reconcile", id, outcome, ...(check ? { check } : {}) }),
   decideJob: (c: Connection, id: string, approve: boolean) => call<Job>(c, { action: approve ? "job-approve" : "job-reject", id }),
+  /** Every fact the actor may see, removed and rejected ones included. */
+  facts: (c: Connection) => call<{ facts: Fact[] }>(c, { action: "memory-list" }),
+  addFact: (c: Connection, input: { scope: FactScope; text: string; user?: string }) => call<Fact>(c, { action: "memory-add", ...input }),
+  factHistory: (c: Connection, id: string) => call<Fact & { history: FactEvent[] }>(c, { action: "memory-history", id }),
+  decideFact: (c: Connection, id: string, confirm: boolean) => call<Fact>(c, { action: confirm ? "memory-confirm" : "memory-reject", id }),
+  editFact: (c: Connection, id: string, text: string) => call<Fact>(c, { action: "memory-edit", id, text }),
+  removeFact: (c: Connection, id: string) => call<Fact>(c, { action: "memory-remove", id }),
+  resolveFactHighlight: (c: Connection, id: string, highlight: string, decision: "keep" | "remove") =>
+    call<Fact>(c, { action: "memory-highlight", id, highlight, decision }),
+  correctionToFact: (c: Connection, id: string, scope: FactScope, text: string) =>
+    call<{ fact: Fact }>(c, { action: "correction-fact", id, scope, text }),
+  setThreshold: (c: Connection, threshold: number) => call<{ threshold: number }>(c, { action: "threshold-set", threshold }),
 
   /** Runs the agent and reports each tool call as it happens. Resolves with the saved trace. */
   async run(c: Connection, question: string, onStep: (step: Step) => void): Promise<Trace> {

@@ -315,6 +315,36 @@ export function listFacts({ root, workspace, actor }: WorkspaceContext, filter: 
   } finally { db.close(); }
 }
 
+/**
+ * Why `actor` cannot take each step on a fact, or null when they can: Studio shows these as disabled buttons with the
+ * reason. The functions above still check every step.
+ */
+export function factBlocks(actor: SkillActor, fact: Fact) {
+  const unresolved = (fact.highlights ?? []).filter((item) => !item.decision).length;
+  const confirmer = mayConfirm(actor, fact) ? null
+    : fact.scope === "workspace" ? "A workspace reviewer must decide on a workspace fact." : "Only the user this fact is about may decide on it.";
+  const proposed = fact.state === "proposed" ? null : "Only a proposed fact can be confirmed or rejected.";
+  const changer = mayChange(actor, fact) ? null : "Only the user this fact is about or a reviewer may change it.";
+  return {
+    confirm: confirmer ?? proposed ?? (unresolved ? "Keep or remove each highlighted value before confirming." : null),
+    reject: confirmer ?? proposed,
+    highlight: confirmer ?? (fact.state === "proposed" ? null : "Highlights can be resolved only on a proposed fact."),
+    edit: changer ?? (fact.state === "proposed" || fact.state === "confirmed" ? null : "Only a proposed or confirmed fact can be edited."),
+    remove: changer ?? (fact.state === "removed" ? "The fact is already removed." : null),
+  };
+}
+
+/** The current state of each fact ID that still exists; erased facts are absent. Run views use it to mark facts removed since. */
+export function factStates(root: string, workspace: string, ids: readonly string[]): Map<string, FactState> {
+  if (!ids.length) return new Map();
+  const db = open(root);
+  try {
+    const rows = db.query<{ id: string; state: FactState }, string[]>(
+      `SELECT id, state FROM memory_facts WHERE workspace = ? AND id IN (${ids.map(() => "?").join(", ")})`).all(workspace, ...ids);
+    return new Map(rows.map((row) => [row.id, row.state]));
+  } finally { db.close(); }
+}
+
 /** A fact with its full history of who added, decided, edited or removed it, and when. */
 export function factHistory({ root, workspace, actor }: WorkspaceContext, id: string): Fact & { history: FactEvent[] } {
   const db = open(root);

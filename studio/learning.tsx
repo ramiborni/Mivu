@@ -251,8 +251,11 @@ export function Highlights({ connection, skill, onChanged }: { connection: Conne
 
 export function HealthLine({ health }: { health?: SkillHealth }) {
   if (!health) return null;
+  const toward = health.towardDraft;
   return <span className="health small-text">{health.runs} {health.runs === 1 ? "run" : "runs"} · <span className={health.corrections ? "warn" : ""}>
-    {health.corrections} {health.corrections === 1 ? "correction" : "corrections"}</span></span>;
+    {health.corrections} {health.corrections === 1 ? "correction" : "corrections"}</span>
+    {toward && (toward.threshold ? <> · <span className="toward-draft">{toward.corrections} of {toward.threshold} toward a draft</span></>
+      : <> · automatic drafting off</>)}</span>;
 }
 
 /** A schedule with its allowlist, next run, destination, pause state with Resume, and Run now. */
@@ -392,7 +395,7 @@ export function Destinations({ connection, destinations, blocked, onChanged }: {
             <label className="field grow"><span>HTTPS URL</span>
               <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.example.com/mivu" type="url" autoComplete="off" spellCheck={false} required /></label>
             <fieldset className="events"><legend>Events</legend>
-              {["notification.approved", "action.waiting"].map((event) => (
+              {["notification.approved", "action.waiting", "skill.drafted"].map((event) => (
                 <label key={event} className="check"><input type="checkbox" checked={events.includes(event)} onChange={() => toggle(event)} /><span className="mono">{event}</span></label>
               ))}
             </fieldset>
