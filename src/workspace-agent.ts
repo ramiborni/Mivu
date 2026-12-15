@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { agentMessages, runAgentLoop, type LoopOutcome, type Step, type WriteSkipped } from "./agent-loop";
-import { promptFacts, shownFacts } from "./memory";
+import { promptFacts, rememberDefinition, rememberHandler, shownFacts } from "./memory";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openModel, type ModelUsage } from "./model";
 import { openOperations } from "./operations";
@@ -74,6 +74,10 @@ export async function runWorkspaceAgent(
       ? session.definitions.filter(({ function: definition }) => options.allowedTools!.has(definition.name))
       : session.definitions;
     const { automation } = options;
+    // Interactive runs may propose facts (#80); automation and evaluation runs may not, since no one is there to confirm.
+    const steps: Step[] = [];
+    const remember = !automation && !review && !tools.some(({ function: definition }) => definition.name === rememberDefinition.function.name)
+      ? rememberHandler({ root, workspace, actor }, id, () => steps) : null;
     const writeTools = automation && !automation.allowedWrites.size ? [] : (await writeToolDefinitions(root))
       .filter(({ function: definition }) => !options.allowedTools || options.allowedTools.has(definition.name));
     const writes = writeTools.length ? {
@@ -86,7 +90,9 @@ export async function runWorkspaceAgent(
       },
     } : undefined;
     outcome = await runAgentLoop({
-      model: openModel(review?.onUsage), tools, writes, dispatch: session.call, workspace, onStep: options.onStep,
+      model: openModel(review?.onUsage), tools: remember ? [...tools, rememberDefinition] : tools, writes, workspace,
+      dispatch: remember ? async (name, args) => name === rememberDefinition.function.name ? remember(args) : session.call(name, args) : session.call,
+      onStep: (step) => { steps.push(step); options.onStep?.(step); },
       messages: agentMessages(question, { workspace, skills: applied, today: options.today, facts: shownFacts(memory.facts) }),
     });
   } catch (error) {

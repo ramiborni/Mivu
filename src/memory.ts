@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ToolError } from "./http-tool";
 import type { SkillActor, WorkspaceContext } from "./skill-policy";
+import type { Step } from "./agent-loop";
+import { traceValues } from "./skill-learning";
 import { clock } from "./clock";
 
 /**
@@ -17,9 +19,13 @@ export type FactScope = "user" | "workspace";
 export type FactState = "proposed" | "confirmed" | "rejected" | "removed";
 export type FactSource = { kind: "person" } | { kind: "model"; runId: string } | { kind: "correction"; correctionId: string };
 export type FactEvent = { event: "added" | "confirmed" | "rejected" | "edited" | "removed"; actor: string; at: string; text?: string };
+/** A value the model copied from a tool result into a fact it proposed: kept or removed before the fact is confirmed. */
+export type FactHighlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
 export type Fact = {
   id: string; scope: FactScope; userId: string | null; text: string; state: FactState; source: FactSource;
   createdBy: string; createdAt: string; updatedAt: string;
+  /** Only on facts the model proposed, when they repeat values from the run's tool results. */
+  highlights?: FactHighlight[];
 };
 type Stored = Fact & { history: FactEvent[] };
 
@@ -130,7 +136,7 @@ function refuseDuplicate(db: Database, workspace: string, fact: Pick<Fact, "scop
   if (match) throw new ToolError("fact_duplicate", "The same fact is already stored or waiting for confirmation (" + match.id + ").");
 }
 
-export type AddFact = { scope: FactScope; text: string; user?: string; source?: FactSource };
+export type AddFact = { scope: FactScope; text: string; user?: string; source?: FactSource; highlights?: { value: string; source: string }[] };
 
 /**
  * Adds a fact. A user fact is about `user` (default: the actor); a member may add facts only about themselves, a
@@ -152,7 +158,10 @@ export function addFact({ root, workspace, actor }: WorkspaceContext, input: Add
     refuseDuplicate(db, workspace, { ...target, text });
     checkLimit(db, workspace, target, state);
     const at = now();
+    const highlights = (input.highlights ?? []).filter((item) => text.includes(item.value))
+      .map((item, index) => ({ id: "h" + (index + 1), ...item, decision: null, decidedBy: null }));
     const fact: Stored = { id: "fact-" + randomUUID(), ...target, text, state, source, createdBy: actor.id, createdAt: at, updatedAt: at,
+      ...(highlights.length ? { highlights } : {}),
       history: [{ event: "added", actor: actor.id, at, text }, ...(state === "confirmed" ? [{ event: "confirmed" as const, actor: actor.id, at }] : [])] };
     save(db, workspace, fact);
     return show(fact);
@@ -167,6 +176,11 @@ export function decideFact({ root, workspace, actor }: WorkspaceContext, id: str
       throw new ToolError("fact_denied", fact.scope === "workspace" ? "A workspace reviewer must decide on a workspace fact." : "Only the user this fact is about may decide on it.");
     }
     if (fact.state !== "proposed") throw new ToolError("fact_not_proposed", "Only a proposed fact can be confirmed or rejected.");
+    const open = (fact.highlights ?? []).filter((item) => !item.decision);
+    if (decision === "confirmed" && open.length) {
+      throw new ToolError("highlights_unresolved", "Keep or remove each highlighted value before confirming: "
+        + open.map((item) => item.id + " " + JSON.stringify(item.value)).join(", ") + ".");
+    }
     if (decision === "confirmed") checkLimit(db, workspace, fact, "confirmed");
     const at = now();
     const next: Stored = { ...fact, state: decision, updatedAt: at, history: [...fact.history, { event: decision, actor: actor.id, at }] };
@@ -189,7 +203,39 @@ export function editFact({ root, workspace, actor }: WorkspaceContext, id: strin
     const state = fact.state === "confirmed" && mayConfirm(actor, fact) ? "confirmed" : "proposed";
     if (state === "proposed" && fact.state !== "proposed") checkLimit(db, workspace, fact, "proposed");
     const at = now();
-    const next: Stored = { ...fact, text: value, state, updatedAt: at, history: [...fact.history, { event: "edited", actor: actor.id, at, text: value }] };
+    // A highlighted value the edit took out needs no decision any more.
+    const highlights = fact.highlights?.map((item) => item.decision || value.includes(item.value) ? item
+      : { ...item, decision: "remove" as const, decidedBy: actor.id });
+    const next: Stored = { ...fact, text: value, state, updatedAt: at, ...(highlights ? { highlights } : {}),
+      history: [...fact.history, { event: "edited", actor: actor.id, at, text: value }] };
+    save(db, workspace, next);
+    return show(next);
+  });
+}
+
+/**
+ * Keeps or removes a highlighted value on a proposed fact. Whoever may confirm the fact decides. Remove takes the value
+ * out of the text (the text must still say something); the change is kept in the fact's history as an edit.
+ */
+export function resolveFactHighlight({ root, workspace, actor }: WorkspaceContext, id: string, highlightId: string, decision: string): Fact {
+  if (decision !== "keep" && decision !== "remove") throw new ToolError("invalid_request", "Resolve a highlight with keep or remove.");
+  return withDb(root, (db) => {
+    const fact = visible(db, actor, workspace, id);
+    const highlight = fact.highlights?.find((item) => item.id === highlightId);
+    if (!highlight) throw new ToolError("highlight_not_found", "No highlighted value with this ID is on the fact.");
+    if (!mayConfirm(actor, fact)) throw new ToolError("fact_denied", "Only whoever may confirm this fact may resolve its highlights.");
+    if (fact.state !== "proposed") throw new ToolError("fact_not_proposed", "Highlights can be resolved only on a proposed fact.");
+    if (highlight.decision) throw new ToolError("highlight_already_resolved", "This value was already kept or removed.");
+    const at = now();
+    let text = fact.text;
+    const history = [...fact.history];
+    if (decision === "remove") {
+      text = text.split(highlight.value).join(" ").replace(/\s+([,.;:!?])/g, "$1").replace(/\s{2,}/g, " ").trim();
+      if (!/[\p{L}\p{N}]/u.test(text)) throw new ToolError("invalid_fact", "Removing the value would leave the fact empty. Reject the fact instead.");
+      history.push({ event: "edited", actor: actor.id, at, text });
+    }
+    const next: Stored = { ...fact, text, updatedAt: at, history,
+      highlights: fact.highlights!.map((item) => item.id === highlightId ? { ...item, decision, decidedBy: actor.id } : item) };
     save(db, workspace, next);
     return show(next);
   });
@@ -315,4 +361,44 @@ export function promptFacts(root: string, workspace: string, userId: string) {
 /** The facts a prompt shows from a recorded list: removed (erased) facts are skipped, since their text is gone. */
 export function shownFacts(facts: readonly RecordedFact[] | undefined) {
   return (facts ?? []).flatMap((fact) => "text" in fact ? [{ scope: fact.scope, text: fact.text }] : []);
+}
+
+/** Most facts the model may propose in one run. */
+export const maxRememberedPerRun = 3;
+
+/** The `remember` tool definition offered to the model in interactive runs (#80). */
+export const rememberDefinition = {
+  type: "function" as const,
+  function: {
+    name: "remember",
+    description: "Propose a lasting fact for Mivu to remember about the requesting user (scope user) or this workspace (scope workspace), "
+      + "such as a preference or a team rule. A person confirms it before it is ever used. Do not use it for details of this request.",
+    parameters: { type: "object", additionalProperties: false, required: ["scope", "text"], properties: {
+      scope: { type: "string", enum: ["user", "workspace"] },
+      text: { type: "string", maxLength: factTextLimit, description: "The fact, one line." },
+    } },
+  },
+};
+
+/**
+ * Handles one run's `remember` calls: proposes the fact for confirmation, never confirms it, and tells the model when a
+ * proposal is refused (a duplicate, the per-run limit, a full inbox) instead of failing the run. Values from the run's
+ * tool results that the fact repeats are highlighted for whoever confirms it.
+ */
+export function rememberHandler(context: WorkspaceContext, runId: string, steps: () => readonly Step[]) {
+  let proposed = 0;
+  return (args: ReadonlyMap<string, string>) => {
+    if (proposed >= maxRememberedPerRun) {
+      return { refused: "remember_limit", message: "This run already proposed " + maxRememberedPerRun + " facts, the most one run may." };
+    }
+    try {
+      const fact = addFact(context, { scope: args.get("scope") as FactScope, text: args.get("text") ?? "",
+        source: { kind: "model", runId }, highlights: traceValues([...steps()]) });
+      proposed += 1;
+      return { proposedFact: fact.id, state: fact.state, message: "Proposed. It is used only after a person confirms it." };
+    } catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      return { refused: error.code, message: error.message };
+    }
+  };
 }

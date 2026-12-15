@@ -11,7 +11,7 @@ import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 import { destinationAction, type DestinationAction } from "./destinations";
-import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, type FactScope, type FactState } from "./memory";
+import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, resolveFactHighlight, type FactScope, type FactState } from "./memory";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
 import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
@@ -30,6 +30,7 @@ const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> 
 const memoryUsage = "Usage: mivu memory add <text> --scope <user|workspace> [--user <id>]"
   + " | mivu memory list [--scope <user|workspace>] [--user <id>] [--state <proposed|confirmed|rejected|removed|all>]"
   + " | mivu memory <confirm|reject|remove|history> <id> | mivu memory edit <id> <text> | mivu memory remove --user <id> --all"
+  + " | mivu memory highlight <id> <highlightId> <keep|remove>"
   + " (each with --root <project> --workspace <workspace>)";
 const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|run|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]"
   + " | mivu automation route <id> (--destination <name>|--no-destination) --root <project> --workspace <workspace>";
@@ -243,11 +244,11 @@ async function main(argv: string[]) {
     } });
     const { root, workspace } = values;
     const erase = action === "remove" && values.all === true;
-    const expected = action === "list" || erase ? 0 : action === "edit" ? 2 : 1;
+    const expected = action === "list" || erase ? 0 : action === "edit" ? 2 : action === "highlight" ? 3 : 1;
     const allowed: Record<string, string[]> = { add: ["scope", "user"], list: ["scope", "user", "state"], remove: erase ? ["user", "all"] : [] };
     const given = (["scope", "user", "state", "all"] as const).filter((key) => values[key] !== undefined);
     if (!root || !workspace || !workspacePattern.test(workspace)
-      || !["add", "list", "confirm", "reject", "edit", "remove", "history"].includes(action)
+      || !["add", "list", "confirm", "reject", "edit", "remove", "history", "highlight"].includes(action)
       || positionals.length !== expected || given.some((key) => !(allowed[action] ?? []).includes(key))
       || (action === "add" && !values.scope) || (erase && !values.user)
       || (values.scope !== undefined && !["user", "workspace"].includes(values.scope))
@@ -263,6 +264,7 @@ async function main(argv: string[]) {
       : action === "confirm" || action === "reject" ? decideFact(context, id, action === "confirm" ? "confirmed" : "rejected")
       : action === "edit" ? editFact(context, id, text)
       : action === "history" ? factHistory(context, id)
+      : action === "highlight" ? resolveFactHighlight(context, id, text, positionals[2])
       : erase ? eraseUserFacts(context, values.user!)
       : removeFact(context, id)));
     return;
