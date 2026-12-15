@@ -208,7 +208,7 @@ export function startRuntimeServer(root: string, port = 0,
             || (action === "route" ? destination !== null && (typeof destination !== "string" || !destination) : destination !== undefined)) {
             throw new ToolError("invalid_automation", "Supply an automation action, input when the action requires it, and writes only to propose or allow.");
           }
-          return json(await automationAction(root, workspace, actor, action as AutomationAction, input as string | undefined, false,
+          return json(await automationAction(root, workspace, actor, action as AutomationAction, input as string | undefined,
             { writes: writes as string[] | undefined, routeTo: action === "route" ? destination as string | null : undefined }));
         }
         const input = readRunInput(body);

@@ -154,8 +154,10 @@ export function signature(secrets: string[], unix: number, body: string) {
   return ["t=" + unix, ...secrets.map((secret) => "v1=" + createHmac("sha256", secret).update(unix + "." + body).digest("hex"))].join(",");
 }
 
+/** A delivery's stored state. `pending` exists only before the first attempt is claimed. */
+export type DeliveryState = "pending" | "retrying" | "delivered" | "uncertain" | "failed";
 export type DeliveryOutcome = {
-  deliveryId: string; state: "delivered" | "retrying" | "uncertain" | "failed"; status: number | null; error: string | null;
+  deliveryId: string; state: Exclude<DeliveryState, "pending">; status: number | null; error: string | null;
   attempts: number; nextAttemptAt: string | null;
 };
 
@@ -168,6 +170,12 @@ export const deliveryBackoffMs = [60_000, 300_000, 900_000, 2_400_000] as const;
 export const maxDeliveryAttempts = deliveryBackoffMs.length + 1;
 /** How long a claimed attempt holds its delivery: longer than the 10 s request timeout. */
 const sendLeaseMs = 30_000;
+
+/** What one attempt's HTTP status (null: no response) means: a retryable outcome is `uncertain` until a retry is scheduled. */
+function attemptOutcome(status: number | null): DeliveryOutcome["state"] {
+  if (status !== null && status >= 200 && status < 300) return "delivered";
+  return status === null || status === 429 || status >= 500 ? "uncertain" : "failed";
+}
 
 function retryAfterMs(value: string | null, now: number) {
   if (!value) return 0;
@@ -232,7 +240,7 @@ export async function deliverEvent(root: string, workspace: string, name: string
     }
     db.run("INSERT OR IGNORE INTO webhook_deliveries (id, workspace, destination, event, subject, state) VALUES (?, ?, ?, ?, ?, 'pending')",
       [randomUUID(), workspace, name, event, subject]);
-    const delivery = db.query<{ id: string; state: string; attempts: number; nextAttemptAt: number | null; lastStatus: number | null;
+    const delivery = db.query<{ id: string; state: DeliveryState; attempts: number; nextAttemptAt: number | null; lastStatus: number | null;
       lastError: string | null }, [string, string, string, string]>(
       "SELECT id, state, attempts, nextAttemptAt, lastStatus, lastError FROM webhook_deliveries WHERE workspace = ? AND destination = ? AND event = ? AND subject = ?").get(workspace, name, event, subject)!;
     const held = { deliveryId: delivery.id, status: delivery.lastStatus, error: delivery.lastError, attempts: delivery.attempts };
@@ -272,8 +280,7 @@ export async function deliverEvent(root: string, workspace: string, name: string
       error = "destination_unreachable";
     }
     const attempts = delivery.attempts + 1;
-    let state: DeliveryOutcome["state"] = status !== null && status >= 200 && status < 300 ? "delivered"
-      : status === null || status === 429 || status >= 500 ? "uncertain" : "failed";
+    let state = attemptOutcome(status);
     if (state === "failed") error = "destination_rejected";
     let nextAttemptAt: number | null = null;
     if (state === "uncertain" && !options.reconcile && attempts < maxDeliveryAttempts) {

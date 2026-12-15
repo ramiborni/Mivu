@@ -204,8 +204,8 @@ async function main(argv: string[]) {
     }
     do {
       const actor = await authorizeSkillActor(root, scoped);
-      const result = await automationAction(root, scoped, actor, action, positionals[0], values["simulate-uncertain"],
-        { writes, routeTo: action === "route" ? values.destination ?? null : undefined });
+      const result = await automationAction(root, scoped, actor, action, positionals[0],
+        { simulateUncertain: values["simulate-uncertain"], writes, routeTo: action === "route" ? values.destination ?? null : undefined });
       if (!values.watch || !("status" in result && result.status === "idle")) console.log(JSON.stringify(result));
       if (values.watch) await Bun.sleep(1000);
     } while (values.watch);
