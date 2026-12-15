@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import { openModel, type Model } from "./model";
 import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
 import { mergeFixtures, replayCaseSet, saveReadsToFile, type FetchedReads } from "./skill-replay";
 import type { openSkillStore } from "./skill-store";
+import { collections, records } from "./records";
 
 /**
  * Review gates for skill proposals drafted from a correction (the learning loop):
@@ -38,15 +38,8 @@ export function fixCasesOf(record: Learning): FixCase[] {
 /** The operator's held-out case file for a workspace, unless another file is named. */
 const heldOutPath = (root: string, workspace: string) => join(root, ".mivu", "held-out", workspace + ".json");
 
-function withDb<T>(root: string, fn: (db: Database) => T): T {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  try {
-    db.run("PRAGMA busy_timeout = 5000");
-    db.run("CREATE TABLE IF NOT EXISTS skill_learning (proposalId TEXT NOT NULL, workspace TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (workspace, proposalId))");
-    db.run("CREATE TABLE IF NOT EXISTS held_out_cases (id TEXT NOT NULL, workspace TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (workspace, id))");
-    return fn(db);
-  } finally { db.close(); }
-}
+const learning = (root: string) => records<Learning>(root, collections.learning);
+const heldOut = (root: string) => records<FixCase>(root, collections.heldOut);
 
 /**
  * The rule for which tool-result values are worth highlighting. Skipped as trivially short or common: booleans, null,
@@ -79,7 +72,7 @@ export function traceValues(steps: Step[]): { value: string; source: string }[] 
 }
 
 /** Records the fix case and the highlighted values of a proposal drafted from a correction. */
-export function recordLearning(root: string, workspace: string, input: { proposalId: string; correctionId: string; draft: string; steps: Step[];
+export async function recordLearning(root: string, workspace: string, input: { proposalId: string; correctionId: string; draft: string; steps: Step[];
   fixCase: FixCase; more?: { correctionId: string; steps: Step[]; fixCase: FixCase }[] }) {
   const more = input.more ?? [];
   const highlights: Highlight[] = traceValues([...input.steps, ...more.flatMap((item) => item.steps)]).filter(({ value }) => input.draft.includes(value))
@@ -87,21 +80,11 @@ export function recordLearning(root: string, workspace: string, input: { proposa
   const record: Learning = { proposalId: input.proposalId, correctionId: input.correctionId, fixCase: input.fixCase, highlights,
     ...(more.length ? { fixCases: [input.fixCase, ...more.map((item) => item.fixCase)],
       correctionIds: [input.correctionId, ...more.map((item) => item.correctionId)] } : {}) };
-  withDb(root, (db) => db.run("INSERT OR REPLACE INTO skill_learning (proposalId, workspace, record) VALUES (?, ?, ?)",
-    [input.proposalId, workspace, JSON.stringify(record)]));
+  await learning(root).put(workspace, input.proposalId, record);
   return record;
 }
 
-export function learningOf(root: string, workspace: string, proposalId: string): Learning | null {
-  const row = withDb(root, (db) => db.query<{ record: string }, [string, string]>(
-    "SELECT record FROM skill_learning WHERE workspace = ? AND proposalId = ?").get(workspace, proposalId));
-  return row ? JSON.parse(row.record) as Learning : null;
-}
-
-function save(root: string, workspace: string, record: Learning) {
-  withDb(root, (db) => db.run("UPDATE skill_learning SET record = ? WHERE workspace = ? AND proposalId = ?",
-    [JSON.stringify(record), workspace, record.proposalId]));
-}
+export const learningOf = (root: string, workspace: string, proposalId: string): Promise<Learning | null> => learning(root).get(workspace, proposalId);
 
 /** The rewrite prompt for removing a value: only the sentences holding it change, so no debris like `"Dear ," ()` is left. */
 function redactionMessages(draft: string, value: string) {
@@ -117,8 +100,8 @@ export async function resolveHighlight(root: string, workspace: string, store: S
   highlightId: string, decision: string, model?: Model) {
   requireReviewer(actor);
   if (decision !== "keep" && decision !== "remove") throw new ToolError("invalid_request", "Resolve a highlight with keep or remove.");
-  const proposal = store.show(proposalId);
-  const record = learningOf(root, workspace, proposalId);
+  const proposal = await store.show(proposalId);
+  const record = await learningOf(root, workspace, proposalId);
   const highlight = record?.highlights.find((item) => item.id === highlightId);
   if (!record || !highlight) throw new ToolError("highlight_not_found", "No highlighted value with this ID is on the proposal.");
   if (proposal.status !== "pending") throw new ToolError("skill_already_decided", "Highlights can be resolved only on a pending proposal.");
@@ -132,27 +115,25 @@ export async function resolveHighlight(root: string, workspace: string, store: S
     if (draft.includes(highlight.value)) {
       throw new ToolError("highlight_still_present", "The model's rewrite still contains the value; the draft is unchanged. Try again or edit the draft by hand.");
     }
-    store.reviseDraft(proposalId, draft);
+    await store.reviseDraft(proposalId, draft);
   }
-  highlight.decision = decision;
-  highlight.decidedBy = actor.id;
-  save(root, workspace, record);
-  return record;
+  return (await learning(root).change(workspace, proposalId, (current) => ({ ...current,
+    highlights: current.highlights.map((item) => item.id === highlightId ? { ...item, decision, decidedBy: actor.id } : item) })))!;
 }
 
 function sha(text: string) {
   return createHash("sha256").update(text).digest("hex");
 }
 
-type Report = ReturnType<Store["replays"]>[number];
-function latestExactReplay(store: Store, proposalId: string): Report | undefined {
-  const proposal = store.show(proposalId);
-  return store.replays(proposalId).find((report) => report.draftSha256 === sha(proposal.draft));
+type Report = Awaited<ReturnType<Store["replays"]>>[number];
+async function latestExactReplay(store: Store, proposalId: string): Promise<Report | undefined> {
+  const proposal = await store.show(proposalId);
+  return (await store.replays(proposalId)).find((report) => report.draftSha256 === sha(proposal.draft));
 }
 
 /** Refuses approval while a highlight is unresolved, or after a removal until a fresh replay passes the fix case. */
-export function checkApproval(root: string, workspace: string, store: Store, proposalId: string) {
-  const record = learningOf(root, workspace, proposalId);
+export async function checkApproval(root: string, workspace: string, store: Store, proposalId: string) {
+  const record = await learningOf(root, workspace, proposalId);
   if (!record) return;
   const open = record.highlights.filter((item) => !item.decision);
   if (open.length) {
@@ -160,7 +141,7 @@ export function checkApproval(root: string, workspace: string, store: Store, pro
       + open.map((item) => item.id + " " + JSON.stringify(item.value)).join(", ") + ".");
   }
   if (record.highlights.some((item) => item.decision === "remove")) {
-    const rows = latestExactReplay(store, proposalId)?.cases ?? [];
+    const rows = (await latestExactReplay(store, proposalId))?.cases ?? [];
     if (!fixCasesOf(record).every((fix) => rows.find((row) => row.id === fix.id)?.candidatePassed)) {
       throw new ToolError("skill_replay_required", "A value was removed: replay the edited draft (mivu skill replay <id>) and pass every fix case before approval.");
     }
@@ -186,8 +167,8 @@ export async function heldOutCases(root: string, workspace: string, file?: strin
     }
   }
   const ids = new Set(cases.map((item) => isRecord(item) ? item.id : null));
-  const stored = withDb(root, (db) => db.query<{ record: string }, [string]>("SELECT record FROM held_out_cases WHERE workspace = ? ORDER BY rowid")
-    .all(workspace)).map(({ record }) => JSON.parse(record) as FixCase).filter((item) => !ids.has(item.id));
+  // Oldest first, so the newest retained cases are the ones kept when the set is trimmed.
+  const stored = (await heldOut(root).list(workspace)).reverse().filter((item) => !ids.has(item.id));
   const all = [...cases, ...stored].slice(-29); // A replay holds at most 30 cases; the fix case takes one.
   return all.length ? { schemaVersion: 2, cases: all } : null;
 }
@@ -206,37 +187,29 @@ export async function saveHeldOutReads(root: string, workspace: string, fetched:
     const data = await Bun.file(path).json().catch(() => null);
     if (isRecord(data) && Array.isArray(data.cases)) for (const item of data.cases) if (isRecord(item) && typeof item.id === "string") inFile.add(item.id);
   }
-  withDb(root, (db) => db.transaction(() => {
-    for (const id of ids.filter((item) => !inFile.has(item))) {
-      const row = db.query<{ record: string }, [string, string]>("SELECT record FROM held_out_cases WHERE workspace = ? AND id = ?").get(workspace, id);
-      if (!row) continue;
-      const record = JSON.parse(row.record) as FixCase;
-      record.fixtures = mergeFixtures(record.fixtures, fetched[id]);
-      db.run("UPDATE held_out_cases SET record = ? WHERE workspace = ? AND id = ?", [JSON.stringify(record), workspace, id]);
-    }
-  })());
+  for (const id of ids.filter((item) => !inFile.has(item))) {
+    await heldOut(root).change(workspace, id, (record) => ({ ...record, fixtures: mergeFixtures(record.fixtures, fetched[id]) }));
+  }
   const forFile = Object.fromEntries(Object.entries(fetched).filter(([id]) => inFile.has(id)));
   if (Object.keys(forFile).length) await saveReadsToFile(path, forFile);
 }
 
 /** Saves reads a replay performed for a proposal's fix cases into its learning record. */
-export function saveFixCaseReads(root: string, workspace: string, proposalId: string, fetched: FetchedReads) {
+export async function saveFixCaseReads(root: string, workspace: string, proposalId: string, fetched: FetchedReads) {
   if (!Object.values(fetched).some((reads) => reads?.length)) return;
-  withDb(root, (db) => db.transaction(() => {
-    const row = db.query<{ record: string }, [string, string]>("SELECT record FROM skill_learning WHERE workspace = ? AND proposalId = ?").get(workspace, proposalId);
-    if (!row) return;
-    const record = JSON.parse(row.record) as Learning;
+  await learning(root).change(workspace, proposalId, (current) => {
+    const record: Learning = structuredClone(current);
     for (const fix of fixCasesOf(record)) if (fetched[fix.id]?.length) fix.fixtures = mergeFixtures(fix.fixtures, fetched[fix.id]);
     if (record.fixCases) record.fixCase = record.fixCases[0];
-    db.run("UPDATE skill_learning SET record = ? WHERE workspace = ? AND proposalId = ?", [JSON.stringify(record), workspace, proposalId]);
-  })());
+    return record;
+  });
 }
 
 /** Replays a correction-born proposal's exact draft on its fix case and the held-out set, and stores the report. */
 export async function replayLearned(root: string, workspace: string, store: Store, proposalId: string) {
-  const record = learningOf(root, workspace, proposalId);
+  const record = await learningOf(root, workspace, proposalId);
   if (!record) throw new ToolError("invalid_command", "Supply --cases: this proposal was not drafted from a correction.");
-  const proposal = store.show(proposalId);
+  const proposal = await store.show(proposalId);
   const held = await heldOutCases(root, workspace);
   const fixes = fixCasesOf(record);
   const report = await replayCaseSet(root, workspace, proposal, { schemaVersion: 2, cases: [...fixes, ...(held?.cases ?? [])] }, openModel(),
@@ -244,9 +217,9 @@ export async function replayLearned(root: string, workspace: string, store: Stor
   const fixIds = new Set(fixes.map(({ id }) => id));
   const fetched = report.fetched as FetchedReads;
   const heldReads = Object.fromEntries(Object.entries(fetched).filter(([id]) => !fixIds.has(id)));
-  saveFixCaseReads(root, workspace, proposalId, Object.fromEntries(Object.entries(fetched).filter(([id]) => fixIds.has(id))));
+  await saveFixCaseReads(root, workspace, proposalId, Object.fromEntries(Object.entries(fetched).filter(([id]) => fixIds.has(id))));
   await saveHeldOutReads(root, workspace, heldReads);
-  store.saveReplay(report as never);
+  await store.saveReplay(report as never);
   return report;
 }
 
@@ -255,9 +228,9 @@ export async function replayLearned(root: string, workspace: string, store: Stor
  * every current held-out case, passed the fix case, and regressed none. The failing cases are named.
  */
 export async function checkPromotion(root: string, workspace: string, store: Store, proposalId: string) {
-  const record = learningOf(root, workspace, proposalId);
+  const record = await learningOf(root, workspace, proposalId);
   if (!record) return;
-  const replay = latestExactReplay(store, proposalId);
+  const replay = await latestExactReplay(store, proposalId);
   const held = (await heldOutCases(root, workspace))?.cases.map((item) => (item as { id: string }).id) ?? [];
   const ids = new Set(replay?.cases.map((row) => row.id) ?? []);
   const fixIds = fixCasesOf(record).map(({ id }) => id);
@@ -272,24 +245,26 @@ export async function checkPromotion(root: string, workspace: string, store: Sto
 }
 
 /** After promotion every fix case joins the held-out set, under an ID unique to the proposal (and to the case, when several). */
-export function retainFixCase(root: string, workspace: string, proposalId: string) {
-  const record = learningOf(root, workspace, proposalId);
+export async function retainFixCase(root: string, workspace: string, proposalId: string) {
+  const record = await learningOf(root, workspace, proposalId);
   if (!record) return;
   const base = "fix-" + proposalId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
-  withDb(root, (db) => fixCasesOf(record).forEach((fix, index) => db.run("INSERT OR IGNORE INTO held_out_cases (id, workspace, record) VALUES (?, ?, ?)",
-    [index ? base + "-" + (index + 1) : base, workspace, JSON.stringify({ ...fix, id: index ? base + "-" + (index + 1) : base })])));
+  for (const [index, fix] of fixCasesOf(record).entries()) {
+    const id = index ? base + "-" + (index + 1) : base;
+    await heldOut(root).insert(workspace, id, { ...fix, id });
+  }
 }
 
 /** Approve with the highlight gate. */
-export function approveOrReject(root: string, workspace: string, store: Store, proposalId: string, decision: "approved" | "rejected", actor: string, note: string | null) {
-  if (decision === "approved") checkApproval(root, workspace, store, proposalId);
+export async function approveOrReject(root: string, workspace: string, store: Store, proposalId: string, decision: "approved" | "rejected", actor: string, note: string | null) {
+  if (decision === "approved") await checkApproval(root, workspace, store, proposalId);
   return store.decide(proposalId, decision, actor, note);
 }
 
 /** Promote with the gate (rollback is never gated); the fix case is retained after a promotion. */
 export async function deployGated(root: string, workspace: string, store: Store, proposalId: string, actor: string, rollback: boolean) {
   if (!rollback) await checkPromotion(root, workspace, store, proposalId);
-  const result = store.deploy(proposalId, actor, rollback);
-  if (!rollback) retainFixCase(root, workspace, proposalId);
+  const result = await store.deploy(proposalId, actor, rollback);
+  if (!rollback) await retainFixCase(root, workspace, proposalId);
   return result;
 }

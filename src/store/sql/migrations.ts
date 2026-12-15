@@ -154,6 +154,20 @@ function migrations(kind: SqlKind): Record<string, Migration> {
           .execute();
       },
     },
+    "0003_documents": {
+      async up(db: Kysely<unknown>) {
+        await db.schema.createTable(t("documents"))
+          .addColumn("collection", types.str(64), (c) => c.notNull())
+          .addColumn("workspace", types.str(64), (c) => c.notNull())
+          .addColumn("id", types.str(160), (c) => c.notNull())
+          .addColumn("record", types.text, (c) => c.notNull())
+          .addColumn("version", "integer", (c) => c.notNull())
+          .addColumn("sort_key", types.str(48), (c) => c.notNull())
+          .addPrimaryKeyConstraint(t("documents_pk"), ["collection", "workspace", "id"])
+          .execute();
+        await db.schema.createIndex(t("documents_order")).on(t("documents")).columns(["collection", "workspace", "sort_key"]).execute();
+      },
+    },
   };
 }
 

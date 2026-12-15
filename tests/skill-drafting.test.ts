@@ -69,15 +69,14 @@ async function withProject(reply: (turn: Turn) => Reply | Response, run: (root: 
   }
 }
 
-function promoteSkill(root: string, skill: string, draft: string) {
+async function promoteSkill(root: string, skill: string, draft: string) {
   const store = openSkillStore(root, "team-a");
-  try {
-    const proposal = store.propose(skill, draft, "Seed.", "lead-a");
-    store.decide(proposal.id, "approved", "lead-a", null);
-    store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: 0, candidateRevision: 1,
-      draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
-    return store.deploy(proposal.id, "lead-a");
-  } finally { store.close(); }
+  const proposal = await store.propose(skill, draft, "Seed.", "lead-a");
+  await store.decide(proposal.id, "approved", "lead-a", null);
+  await store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: 0, candidateRevision: 1,
+    draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
+  return await store.deploy(proposal.id, "lead-a");
+  
 }
 
 /** Proposes a stale issue; labels it only when a skill says so. */
@@ -93,7 +92,7 @@ async function rejectWithBody(root: string, draft: boolean) {
   const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File the stale issue");
   await decidePendingAction(root, "team-a", reviewer, run.actionId, "rejected",
     { note: "It needs the stale label.", suggestedBody: { title: "Stale", labels: ["stale"] }, ...(draft ? { draft: true } : {}) });
-  return listCorrections(root, "team-a")[0];
+  return (await listCorrections(root, "team-a"))[0];
 }
 
 test("a rejection with a corrected body drafts a new skill whose fix case expects that body, and lands as a proposal", async () => {
@@ -107,10 +106,9 @@ test("a rejection with a corrected body drafts a new skill whose fix case expect
     expect(round.size).toEqual({ before: 0, after: 42, change: 42, growth: null });
     expect(round.cost).toEqual({ inputTokens: 100 * (model.requests.length - before), outputTokens: 20 * (model.requests.length - before), usd: null });
     const store = openSkillStore(root, "team-a");
-    try {
-      expect(store.show(record.proposalId!)).toMatchObject({ skill: record.skill, draft: round.draft, status: "pending", proposedBy: "lead-a" });
-    } finally { store.close(); }
-    expect(listDrafts(root, "team-a", { proposalId: record.proposalId! })).toEqual([record]);
+    expect(await store.show(record.proposalId!)).toMatchObject({ skill: record.skill, draft: round.draft, status: "pending", proposedBy: "lead-a" });
+    
+    expect(await listDrafts(root, "team-a", { proposalId: record.proposalId! })).toEqual([record]);
   });
 }, 30_000);
 
@@ -124,7 +122,7 @@ test("a rejection without the draft flag never calls the model; a rejection with
 
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File it again");
     await decidePendingAction(root, "team-a", reviewer, run.actionId, "rejected", { note: "Do not file this.", draft: true });
-    const record = await draftFromCorrection(root, "team-a", reviewer, listCorrections(root, "team-a")[0].id);
+    const record = await draftFromCorrection(root, "team-a", reviewer, (await listCorrections(root, "team-a"))[0].id);
     // The scripted agent ignores the draft and proposes anyway: the fix case (write: false) fails, so nothing is proposed.
     expect(record).toMatchObject({ status: "no_pass", proposalId: null });
     expect(record.rounds[0].cases.fix).toMatchObject({ candidatePassed: false, failures: ["unexpected proposed write: issueCreate"] });
@@ -139,9 +137,9 @@ test("a run correction revises the skill the run used, replays accepted variatio
     draft: () => "## other-skill\nSay whether the issue is stale. Idle 40 days means stale.",
     judge: (turn) => turn.question.includes("Answer:\nIssue 7 is stale."),
   }), async (root, model, env) => {
-    promoteSkill(root, "issue-status", seed);
+    await promoteSkill(root, "issue-status", seed);
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    const correction = correctRun(root, "team-a", contributor, run.id, "Issue 7 has had no activity for 40 days, so it is stale.");
+    const correction = await correctRun(root, "team-a", contributor, run.id, "Issue 7 has had no activity for 40 days, so it is stale.");
     await expect(draftFromCorrection(root, "team-a", peer, correction.id)).rejects.toMatchObject({ code: "draft_denied" });
     const heldOut = join(root, "held-out.json");
     await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [{ id: "secret-case", question: "HELD-OUT question about issue 9",
@@ -175,9 +173,9 @@ test("held-out cases keep their failure reasons before and after, shown by skill
   const seed = "Say whether the issue is stale. Issues idle for 30 days are stale.";
   await withProject(route({ agent: reader, draft: () => "## other-skill\nSay whether the issue is stale. Idle 40 days means stale.",
     judge: (turn) => turn.question.includes("Answer:\nIssue 7 is stale.") }), async (root, _model, env) => {
-    promoteSkill(root, "issue-status", seed);
+    await promoteSkill(root, "issue-status", seed);
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    const correction = correctRun(root, "team-a", contributor, run.id, "Issue 7 has had no activity for 40 days, so it is stale.");
+    const correction = await correctRun(root, "team-a", contributor, run.id, "Issue 7 has had no activity for 40 days, so it is stale.");
     const heldOut = join(root, "held-out.json");
     await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [
       { id: "goes-stale", question: "Is issue 7 stale yet?", requester: "dev-a", fixtures: [], expect: { contains: ["stale"] } },
@@ -197,9 +195,9 @@ test("held-out cases keep their failure reasons before and after, shown by skill
 
 test("a held-out requester must be a workspace member", async () => {
   await withProject(route({ agent: reader }), async (root) => {
-    promoteSkill(root, "issue-status", "Say whether the issue is stale.");
+    await promoteSkill(root, "issue-status", "Say whether the issue is stale.");
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    const correction = correctRun(root, "team-a", contributor, run.id, "It is stale.");
+    const correction = await correctRun(root, "team-a", contributor, run.id, "It is stale.");
     const heldOut = join(root, "held-out.json");
     await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [
       { id: "stranger", question: "Is issue 7 stale?", requester: "nobody", fixtures: [], expect: { contains: ["stale"] } }] }));
@@ -213,9 +211,9 @@ test("a held-out requester must be a workspace member", async () => {
 test("a draft over 20% growth does not pass and is not replayed", async () => {
   const seed = "x".repeat(100);
   await withProject(route({ agent: reader, draft: () => "y".repeat(121) }), async (root, model) => {
-    promoteSkill(root, "issue-status", seed);
+    await promoteSkill(root, "issue-status", seed);
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    const correction = correctRun(root, "team-a", contributor, run.id, "It is stale.");
+    const correction = await correctRun(root, "team-a", contributor, run.id, "It is stale.");
     const before = model.requests.length;
     const record = await draftFromCorrection(root, "team-a", contributor, correction.id);
     expect(record).toMatchObject({ status: "no_pass", proposalId: null });
@@ -235,9 +233,9 @@ test("drafting stops with the budget error when the spending cap is hit", async 
   };
   await withProject(priced, async (root) => {
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    const correction = correctRun(root, "team-a", contributor, run.id, "It is stale.");
+    const correction = await correctRun(root, "team-a", contributor, run.id, "It is stale.");
     await expect(draftFromCorrection(root, "team-a", contributor, correction.id)).rejects.toMatchObject({ code: "model_budget_exceeded" });
-    expect(listDrafts(root, "team-a")).toEqual([]);
+    expect(await listDrafts(root, "team-a")).toEqual([]);
   }, { MIVU_MODEL_MAX_USD: "1" });
 }, 30_000);
 
@@ -267,7 +265,7 @@ test("failing drafts are revised with the failing traces until round 3 passes, a
     expect(record.rounds.map(({ draft, passed }) => [draft, passed])).toEqual([[drafts[0], false], [drafts[1], false], [drafts[2], true]]);
     for (const round of record.rounds) expect(round.cases.heldOut.map(({ id }) => id)).toContain("secret-case");
     const store = openSkillStore(root, "team-a");
-    try { expect(store.show(record.proposalId!).draft).toBe(drafts[2]); } finally { store.close(); }
+    expect((await store.show(record.proposalId!)).draft).toBe(drafts[2]);
     const prompts = draftTurns(model);
     expect(prompts).toHaveLength(3);
     expect(prompts[0]).not.toContain("The previous draft failed");
@@ -292,7 +290,7 @@ test("a draft that never passes yields a no-pass record keeping all 3 rounds", a
     expect(record.rounds).toHaveLength(3);
     expect(record.rounds.every((round) => !round.passed && round.cases.fix?.candidatePassed === false)).toBe(true);
     expect(draftTurns(model)).toHaveLength(3);
-    expect(listDrafts(root, "team-a", { correctionId: correction.id })).toEqual([record]);
+    expect(await listDrafts(root, "team-a", { correctionId: correction.id })).toEqual([record]);
   });
 }, 60_000);
 
@@ -310,7 +308,7 @@ test("the loop checks the spending cap between rounds and keeps the rounds alrea
     expect(record).toMatchObject({ status: "no_pass", proposalId: null, stopped: { error: "model_budget_exceeded" } });
     expect(record.rounds).toHaveLength(1);
     expect(model.requests.length - before).toBe(4); // variations, one draft, baseline and candidate replay
-    expect(listDrafts(root, "team-a")).toEqual([record]);
+    expect(await listDrafts(root, "team-a")).toEqual([record]);
   }, { MIVU_MODEL_MAX_USD: "1.2" });
 }, 30_000);
 
@@ -347,13 +345,13 @@ test("#71: the drafting baseline gets the same inputs as replay's; when the mode
   const draft = "Say whether the issue is stale. Idle 40 days means stale.";
   await withProject(route({ agent: flaky, draft: () => draft, judge: (turn) => turn.question.includes("Answer:\nIssue 7 is stale.") }), async (root, model) => {
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    const correction = correctRun(root, "team-a", contributor, run.id, correctionText);
+    const correction = await correctRun(root, "team-a", contributor, run.id, correctionText);
     const start = model.requests.length;
     const record = await draftFromCorrection(root, "team-a", contributor, correction.id);
     const middle = model.requests.length;
     const store = openSkillStore(root, "team-a");
     let replay: any;
-    try { replay = await replayLearned(root, "team-a", store, record.proposalId!); } finally { store.close(); }
+    replay = await replayLearned(root, "team-a", store, record.proposalId!);
     // The mismatch: drafting says the fix case passed before the draft; replay says it failed.
     expect(record.rounds[0].cases.fix).toMatchObject({ baselinePassed: true, candidatePassed: true });
     expect(replay.cases[0]).toMatchObject({ id: "fix", baselinePassed: false, candidatePassed: true });

@@ -8,7 +8,7 @@ import { conflicts } from "./server";
 import type { SkillActor } from "./skill-policy";
 import { automationAction } from "./automation";
 import { isRecord, ToolError } from "./http-tool";
-import { automations, openOperations } from "./operations";
+import { automations, listRuns } from "./operations";
 import { authorizeSkillActor, requireReviewer } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
 import { runWorkspaceAgent } from "./workspace-agent";
@@ -63,7 +63,7 @@ export function startStudio(root: string, port: number) {
         }
         if (id && data.action === "run-correct") {
           // "Correct this" always drafts; the correction stays recorded when drafting fails (same as `mivu run correct`).
-          const correction = correctRun(root, workspace, actor, id, typeof data.correction === "string" ? data.correction : "");
+          const correction = await correctRun(root, workspace, actor, id, typeof data.correction === "string" ? data.correction : "");
           return Response.json({ ...correction, ...await draftAfterCorrection(root, workspace, actor, correction.id) });
         }
         if (id && (data.action === "automation-resume" || data.action === "automation-run")) {
@@ -92,7 +92,7 @@ export function startStudio(root: string, port: number) {
           const judge = data.judge === true;
           const decided = withBlocks(await decidePendingAction(root, workspace, actor, id, "rejected", {
             note, ...(data.suggestedBody === undefined ? {} : { suggestedBody: data.suggestedBody }), ...(draft ? { draft } : {}), ...(judge ? { judge } : {}) }));
-          const correction = draft ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
+          const correction = draft ? (await listCorrections(root, workspace)).find((item) => item.actionId === id) : undefined;
           return Response.json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
         }
         if (id && data.action === "action-reconcile" && (data.outcome === "done" || data.outcome === "not_done")) {
@@ -104,84 +104,79 @@ export function startStudio(root: string, port: number) {
         const withFactBlocks = (fact: Fact) => ({ ...fact, blocked: factBlocks(actor, fact) });
         const text = typeof data.text === "string" ? data.text : "";
         const scope = data.scope === "user" || data.scope === "workspace" ? data.scope as FactScope : undefined;
-        if (data.action === "memory-list") return Response.json({ facts: listFacts(context, { state: "all" }).map(withFactBlocks) });
+        if (data.action === "memory-list") return Response.json({ facts: (await listFacts(context, { state: "all" })).map(withFactBlocks) });
         if (data.action === "memory-add") {
           if (!scope) throw new ToolError("invalid_fact", "The scope is user or workspace.");
           const user = typeof data.user === "string" && data.user.trim() ? data.user.trim() : undefined;
-          return Response.json(withFactBlocks(addFact(context, { scope, text, ...(user ? { user } : {}) })));
+          return Response.json(withFactBlocks(await addFact(context, { scope, text, ...(user ? { user } : {}) })));
         }
-        if (id && data.action === "memory-history") return Response.json(factHistory(context, id));
+        if (id && data.action === "memory-history") return Response.json(await factHistory(context, id));
         if (id && (data.action === "memory-confirm" || data.action === "memory-reject")) {
-          return Response.json(withFactBlocks(decideFact(context, id, data.action === "memory-confirm" ? "confirmed" : "rejected")));
+          return Response.json(withFactBlocks(await decideFact(context, id, data.action === "memory-confirm" ? "confirmed" : "rejected")));
         }
-        if (id && data.action === "memory-edit") return Response.json(withFactBlocks(editFact(context, id, text)));
-        if (id && data.action === "memory-remove") return Response.json(withFactBlocks(removeFact(context, id)));
+        if (id && data.action === "memory-edit") return Response.json(withFactBlocks(await editFact(context, id, text)));
+        if (id && data.action === "memory-remove") return Response.json(withFactBlocks(await removeFact(context, id)));
         if (id && data.action === "memory-highlight" && typeof data.highlight === "string") {
-          return Response.json(withFactBlocks(resolveFactHighlight(context, id, data.highlight, typeof data.decision === "string" ? data.decision : "")));
+          return Response.json(withFactBlocks(await resolveFactHighlight(context, id, data.highlight, typeof data.decision === "string" ? data.decision : "")));
         }
         if (id && data.action === "correction-fact") {
           if (!scope) throw new ToolError("invalid_fact", "The scope is user or workspace.");
-          return Response.json(correctionToFact(context, id, { scope, text }));
+          return Response.json(await correctionToFact(context, id, { scope, text }));
         }
-        if (data.action === "threshold-set") return Response.json(setDraftThreshold(context, data.threshold));
+        if (data.action === "threshold-set") return Response.json(await setDraftThreshold(context, data.threshold));
         const skills = openSkillStore(root, workspace);
-        try {
-          if (data.action === "overview") {
-            const operations = openOperations(root, workspace);
-            try {
-              const { manifest } = await readRegistry(root);
-              const destinations = await blockedByAsync(() => destinationAction(root, workspace, actor, "list"));
-              const listed = await automationAction(root, workspace, actor, "list") as { owner: string; status: string }[];
-              const mayAct = (schedule: { owner: string }) => schedule.owner === actor.id || actor.role === "reviewer";
-              const schedules = listed.map((schedule) => ({ ...schedule,
-                blocked: { resume: schedule.status !== "paused" ? "The schedule is not paused."
-                  : mayAct(schedule) ? null : "Only the schedule's owner or a workspace reviewer may resume it.",
-                // Same order as `automationAction(..., "run")`: who may run it, then whether it is active.
-                run: !mayAct(schedule) ? "Only the schedule's owner or a workspace reviewer may run it now."
-                  : schedule.status !== "active" ? "Only an active schedule can run; this one is a draft or paused." : null } }));
-              return Response.json({ workspace, actor: { id: actor.id, role: actor.role }, tools: Object.keys(manifest.tools).sort(),
-                proposals: skills.list(), active: skills.active(), health: skillHealth(root, workspace),
-                runs: withFactStates(root, workspace, operations.runs()).map((run) => ({ ...run, blocked: { correct: correctBlock(run, actor) } })),
-                facts: listFacts(context).map(withFactBlocks), threshold: draftThreshold(root, workspace), draftingJobs: listDraftingJobs(root, workspace),
-                actions: (await listPendingActions(root, workspace)).map(withBlocks),
-                schedules, jobs: await automations(root, workspace).jobs(),
-                destinations: destinations.value ?? [], blocked: { destinations: destinations.reason } });
-            } finally { operations.close(); }
+        if (data.action === "overview") {
+          {
+            const { manifest } = await readRegistry(root);
+            const destinations = await blockedByAsync(() => destinationAction(root, workspace, actor, "list"));
+            const listed = await automationAction(root, workspace, actor, "list") as { owner: string; status: string }[];
+            const mayAct = (schedule: { owner: string }) => schedule.owner === actor.id || actor.role === "reviewer";
+            const schedules = listed.map((schedule) => ({ ...schedule,
+              blocked: { resume: schedule.status !== "paused" ? "The schedule is not paused."
+                : mayAct(schedule) ? null : "Only the schedule's owner or a workspace reviewer may resume it.",
+              // Same order as `automationAction(..., "run")`: who may run it, then whether it is active.
+              run: !mayAct(schedule) ? "Only the schedule's owner or a workspace reviewer may run it now."
+                : schedule.status !== "active" ? "Only an active schedule can run; this one is a draft or paused." : null } }));
+            return Response.json({ workspace, actor: { id: actor.id, role: actor.role }, tools: Object.keys(manifest.tools).sort(),
+              proposals: await skills.list(), active: await skills.active(), health: await skillHealth(root, workspace),
+              runs: (await withFactStates(root, workspace, await listRuns(root, workspace))).map((run) => ({ ...run, blocked: { correct: correctBlock(run, actor) } })),
+              facts: (await listFacts(context)).map(withFactBlocks), threshold: await draftThreshold(root, workspace), draftingJobs: await listDraftingJobs(root, workspace),
+              actions: (await listPendingActions(root, workspace)).map(withBlocks),
+              schedules, jobs: await automations(root, workspace).jobs(),
+              destinations: destinations.value ?? [], blocked: { destinations: destinations.reason } });
           }
-          if (id && data.action === "skill-show") {
-            const proposal = skills.show(id);
-            const drafts = listDrafts(root, workspace, { proposalId: id });
-            const revises = drafts[0]?.revises;
-            const reviewer = actor.role === "reviewer" ? null : "A workspace reviewer must make this decision.";
-            const promote = proposal.status !== "approved" ? "Only an approved proposal can be promoted."
-              : reviewer ?? (await blockedByAsync(() => checkPromotion(root, workspace, skills, id))).reason;
-            // The corrections the proposal was drafted from, each with whether the actor may turn it into a fact.
-            const sourceIds = new Set(drafts.flatMap((draft) => draft.correctionIds ?? [draft.correctionId]));
-            const operations = openOperations(root, workspace);
-            let requesters: Map<string, unknown>;
-            try { requesters = new Map(operations.runs().map((run: { id: string; actor?: unknown }) => [run.id, run.actor])); }
-            finally { operations.close(); }
-            const corrections = listCorrections(root, workspace).filter((item) => sourceIds.has(item.id)).reverse()
-              .map((item) => ({ ...item, blocked: correctionFactBlock(item, requesters.get(item.runId), actor) }));
-            return Response.json({ ...proposal, replays: skills.replays(id), drafts, learning: learningOf(root, workspace, id), corrections,
-              baseDraft: revises ? skills.show(revises.proposalId).draft : null,
-              blocked: { highlight: proposal.status !== "pending" ? "Highlights can be resolved only on a pending proposal." : reviewer,
-                approve: proposal.status !== "pending" ? "The proposal is already decided." : reviewer ?? blockedBy(() => checkApproval(root, workspace, skills, id)).reason,
-                promote } });
-          }
-          if (id && data.action === "skill-highlight" && typeof data.highlight === "string") {
-            return Response.json(await resolveHighlight(root, workspace, skills, actor, id, data.highlight, typeof data.decision === "string" ? data.decision : ""));
-          }
-          if (id && (data.action === "skill-approve" || data.action === "skill-reject")) {
-            requireReviewer(actor);
-            return Response.json(approveOrReject(root, workspace, skills, id, data.action === "skill-approve" ? "approved" : "rejected", actor.id, null));
-          }
-          if (id && isDeployAction(data.action)) {
-            requireReviewer(actor);
-            return Response.json(await deployGated(root, workspace, skills, id, actor.id, data.action === "skill-rollback"));
-          }
-          return Response.json({ error: "invalid_action" }, { status: 400 });
-        } finally { skills.close(); }
+        }
+        if (id && data.action === "skill-show") {
+          const proposal = await skills.show(id);
+          const drafts = await listDrafts(root, workspace, { proposalId: id });
+          const revises = drafts[0]?.revises;
+          const reviewer = actor.role === "reviewer" ? null : "A workspace reviewer must make this decision.";
+          const promote = proposal.status !== "approved" ? "Only an approved proposal can be promoted."
+            : reviewer ?? (await blockedByAsync(() => checkPromotion(root, workspace, skills, id))).reason;
+          // The corrections the proposal was drafted from, each with whether the actor may turn it into a fact.
+          const sourceIds = new Set(drafts.flatMap((draft) => draft.correctionIds ?? [draft.correctionId]));
+          const requesters = new Map((await listRuns(root, workspace)).map((run) => [run.id, run.actor]));
+          const corrections = (await listCorrections(root, workspace)).filter((item) => sourceIds.has(item.id)).reverse()
+            .map((item) => ({ ...item, blocked: correctionFactBlock(item, requesters.get(item.runId), actor) }));
+          return Response.json({ ...proposal, replays: await skills.replays(id), drafts, learning: await learningOf(root, workspace, id), corrections,
+            baseDraft: revises ? (await skills.show(revises.proposalId)).draft : null,
+            blocked: { highlight: proposal.status !== "pending" ? "Highlights can be resolved only on a pending proposal." : reviewer,
+              approve: proposal.status !== "pending" ? "The proposal is already decided." : reviewer ?? (await blockedByAsync(() => checkApproval(root, workspace, skills, id))).reason,
+              promote } });
+        }
+        if (id && data.action === "skill-highlight" && typeof data.highlight === "string") {
+          return Response.json(await resolveHighlight(root, workspace, skills, actor, id, data.highlight, typeof data.decision === "string" ? data.decision : ""));
+        }
+        if (id && (data.action === "skill-approve" || data.action === "skill-reject")) {
+          requireReviewer(actor);
+          return Response.json(await approveOrReject(root, workspace, skills, id, data.action === "skill-approve" ? "approved" : "rejected", actor.id, null));
+        }
+        if (id && isDeployAction(data.action)) {
+          requireReviewer(actor);
+          return Response.json(await deployGated(root, workspace, skills, id, actor.id, data.action === "skill-rollback"));
+        }
+        return Response.json({ error: "invalid_action" }, { status: 400 });
+        
       } catch (error) {
         const failure = error instanceof ToolError ? error : new ToolError("studio_error", "The Studio operation failed.");
         const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
@@ -196,10 +191,6 @@ export function startStudio(root: string, port: number) {
 const gateRefusals = ["highlights_unresolved", "skill_replay_required", "skill_promotion_refused"];
 
 /** Runs a check that throws a ToolError when the actor may not act, returning its value or the reason. */
-function blockedBy<T>(check: () => T): { value: T | null; reason: string | null } {
-  try { return { value: check(), reason: null }; }
-  catch (error) { if (error instanceof ToolError) return { value: null, reason: error.message }; throw error; }
-}
 async function blockedByAsync<T>(check: () => Promise<T>): Promise<{ value: T | null; reason: string | null }> {
   try { return { value: await check(), reason: null }; }
   catch (error) { if (error instanceof ToolError) return { value: null, reason: error.message }; throw error; }
@@ -220,9 +211,9 @@ function correctionFactBlock(correction: Correction, requester: unknown, actor: 
  * Marks each fact a run recorded with its state now: erased facts (text gone, or no longer stored) and facts removed
  * since the run, so the run view can show what the run used and what has changed.
  */
-function withFactStates<T extends { memory?: unknown }>(root: string, workspace: string, runs: T[]): T[] {
+async function withFactStates<T extends { memory?: unknown }>(root: string, workspace: string, runs: T[]): Promise<T[]> {
   const recorded = (run: T) => (isRecord(run.memory) && Array.isArray(run.memory.facts) ? run.memory.facts : []) as RecordedFact[];
-  const states = factStates(root, workspace, [...new Set(runs.flatMap((run) => recorded(run).flatMap((fact) => fact.id ? [fact.id] : [])))]);
+  const states = await factStates(root, workspace, [...new Set(runs.flatMap((run) => recorded(run).flatMap((fact) => fact.id ? [fact.id] : [])))]);
   return runs.map((run) => {
     const facts = recorded(run);
     if (!facts.length) return run;

@@ -383,7 +383,7 @@ export async function decidePendingAction(root: string, workspace: string, actor
   });
   // A rejection with a reason or a corrected body is kept as a correction (a candidate case); a bare rejection is not.
   if (reason !== null || options.suggestedBody !== undefined) {
-    recordRejectionCorrection(root, workspace, { author: actor.id, runId: action.runId, actionId: action.id, operation: action.operation,
+    await recordRejectionCorrection(root, workspace, { author: actor.id, runId: action.runId, actionId: action.id, operation: action.operation,
       reason, suggestedBody: options.suggestedBody, draft: options.draft === true, ...(options.judge ? { judge: true } : {}) });
   }
   return rejected;

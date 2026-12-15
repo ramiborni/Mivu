@@ -48,7 +48,7 @@ function route(script: Script) {
   };
 }
 
-async function withProject(reply: (turn: Turn) => Reply | Response, run: (root: string, model: ReturnType<typeof startScriptedModel>, env: Record<string, string | undefined>) => Promise<void>, extra: Record<string, string> = {}) {
+async function withProject(reply: (turn: Turn) => Reply | Response | Promise<Reply | Response>, run: (root: string, model: ReturnType<typeof startScriptedModel>, env: Record<string, string | undefined>) => Promise<void>, extra: Record<string, string> = {}) {
   const root = await mkdtemp(join(tmpdir(), "mivu-learning-"));
   const host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ id: 7, updated: "2026-10-01" }) });
   const model = startScriptedModel(reply);
@@ -73,15 +73,14 @@ async function withProject(reply: (turn: Turn) => Reply | Response, run: (root: 
   }
 }
 
-function promoteSkill(root: string, skill: string, draft: string) {
+async function promoteSkill(root: string, skill: string, draft: string) {
   const store = openSkillStore(root, "team-a");
-  try {
-    const proposal = store.propose(skill, draft, "Seed.", "lead-a");
-    store.decide(proposal.id, "approved", "lead-a", null);
-    store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: 0, candidateRevision: 1,
-      draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
-    return store.deploy(proposal.id, "lead-a");
-  } finally { store.close(); }
+  const proposal = await store.propose(skill, draft, "Seed.", "lead-a");
+  await store.decide(proposal.id, "approved", "lead-a", null);
+  await store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: 0, candidateRevision: 1,
+    draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
+  return await store.deploy(proposal.id, "lead-a");
+  
 }
 
 /** Proposes a stale issue; labels it only when a skill says so. */
@@ -97,7 +96,7 @@ async function rejectWithBody(root: string, draft: boolean) {
   const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File the stale issue");
   await decidePendingAction(root, "team-a", reviewer, run.actionId, "rejected",
     { note: "It needs the stale label.", suggestedBody: { title: "Stale", labels: ["stale"] }, ...(draft ? { draft: true } : {}) });
-  return listCorrections(root, "team-a")[0];
+  return (await listCorrections(root, "team-a"))[0];
 }
 import { skillCommand } from "../src/skill-cli";
 import { heldOutCases, isHighlightable, traceValues } from "../src/skill-learning";
@@ -108,7 +107,7 @@ const at = (root: string) => ["--root", root, "--workspace", "team-a"];
 
 async function draftStale(root: string, model: ReturnType<typeof startScriptedModel>, heldOut?: string) {
   const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-  const correction = correctRun(root, "team-a", contributor, run.id, "Issue 7 has had no activity for 40 days, so it is stale.");
+  const correction = await correctRun(root, "team-a", contributor, run.id, "Issue 7 has had no activity for 40 days, so it is stale.");
   return draftFromCorrection(root, "team-a", reviewer, correction.id, heldOut ? { heldOut } : {});
 }
 
@@ -187,9 +186,11 @@ test("promotion needs the fix case passing and no held-out regressions; the fix 
 }, 90_000);
 
 test("a skill promoted during a run applies only to runs that start after promotion", async () => {
-  let promoteNow: (() => void) | null = null;
-  await withProject(route({ agent: (turn) => { promoteNow?.(); promoteNow = null; return reader(turn); } }), async (root) => {
-    promoteNow = () => promoteSkill(root, "issue-status", "Idle 40 days means stale.");
+  let promoteNow: (() => Promise<void>) | null = null;
+  const agent = route({ agent: reader });
+  // The promotion happens between the run's model turns: after the run started, before it finishes.
+  await withProject(async (turn) => { const pending = promoteNow; promoteNow = null; await pending?.(); return agent(turn); }, async (root) => {
+    promoteNow = async () => { await promoteSkill(root, "issue-status", "Idle 40 days means stale."); };
     const during = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
     expect(during).toMatchObject({ answer: "Issue 7 is open.", skills: [] });
     const after = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
@@ -242,9 +243,9 @@ test("one draft from several corrections must pass every fix case, and promotion
   const drafts = ["Idle 40 days means stale.", "Idle 40 days means stale; inactive means the same."];
   let round = 0;
   await withProject(route({ agent: patterned, draft: () => drafts[Math.min(round++, 1)], judge: staleJudge }), async (root, model) => {
-    const seed = promoteSkill(root, "issue-status", "Say whether the issue is stale. Look at the date of its last update.");
+    const seed = await promoteSkill(root, "issue-status", "Say whether the issue is stale. Look at the date of its last update.");
     const correct = async (question: string, text: string) =>
-      correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, question)).id, text);
+      await correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, question)).id, text);
     const a = await correct("Is issue 7 stale?", "40 days idle is stale.");
     const b = await correct("Has issue 7 gone stale?", "It has been idle 40 days.");
     const c = await correct("Is issue 7 inactive?", "Inactive for 40 days counts as stale.");
@@ -263,7 +264,7 @@ test("one draft from several corrections must pass every fix case, and promotion
     expect(record.rounds.map((item) => item.passed)).toEqual([false, true]);
     expect(record.rounds[0].cases.fixes!.map((item) => [item.id, item.candidatePassed])).toEqual([["fix-2", true], ["fix-3", false]]);
     expect(prompts[1]).toContain("Is issue 7 inactive?");
-    expect(listDrafts(root, "team-a", { correctionId: c.id }).map(({ id }) => id)).toEqual([record.id]);
+    expect((await listDrafts(root, "team-a", { correctionId: c.id })).map(({ id }) => id)).toEqual([record.id]);
 
     // The gate replays all three; promotion keeps all three as held-out cases.
     await cli("sd-lead", "approve", record.proposalId!, ...at(root));

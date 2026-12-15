@@ -269,6 +269,62 @@ for (const target of targets) {
       });
     });
 
+    test("documents: kept exactly per collection and workspace, newest first with cursors, replaced in place", async () => {
+      if (!reachable) return;
+      await use(async ({ documents }) => {
+        const odd = { $set: { "a.b": [1, 2.5, null] }, text: "Ünïcode ✓", big: "x".repeat(70_000) };
+        expect(await documents.insert("runs", "team-a", "r1", { n: 1 })).toBe(true);
+        expect(await documents.insert("runs", "team-a", "r1", { n: 9 })).toBe(false);
+        await documents.insert("runs", "team-a", "r2", odd);
+        await documents.insert("runs", "team-a", "r3", { n: 3 });
+        await documents.insert("runs", "team-b", "r1", { n: 4 });
+        await documents.insert("facts", "team-a", "r1", { n: 5 });
+        expect(await documents.get("runs", "team-a", "r2")).toMatchObject({ record: odd, version: 1 });
+        expect(await documents.get("runs", "Team-A", "r1")).toBeNull();
+        expect((await documents.list("runs", "team-a")).map(({ id }) => id)).toEqual(["r3", "r2", "r1"]);
+        const [first] = await documents.list("runs", "team-a", { limit: 1 });
+        expect((await documents.list("runs", "team-a", { after: first.cursor, limit: 1 })).map(({ id }) => id)).toEqual(["r2"]);
+        await documents.put("runs", "team-a", "r1", { n: 10 });
+        await documents.put("runs", "team-a", "r4", { n: 11 });
+        expect(await documents.get("runs", "team-a", "r1")).toMatchObject({ record: { n: 10 }, version: 2 });
+        expect((await documents.list("runs", "team-a")).map(({ id }) => id)).toEqual(["r4", "r3", "r2", "r1"]);
+        expect((await documents.workspaces("runs")).sort()).toEqual(["team-a", "team-b"]);
+        await documents.remove("runs", "team-a", "r4");
+        expect(await documents.get("runs", "team-a", "r4")).toBeNull();
+      });
+    });
+
+    test("documents: one of several concurrent updates wins, and a batch applies everything or nothing", async () => {
+      if (!reachable) return;
+      await use(async ({ documents }) => {
+        await documents.insert("facts", "team-c", "f1", { state: "proposed" });
+        const wins = await Promise.all(Array.from({ length: 8 }, (_, index) => documents.update("facts", "team-c", "f1", 1, { state: "confirmed", by: index })));
+        expect(wins.filter(Boolean).length).toBe(1);
+        expect((await documents.get("facts", "team-c", "f1"))!.version).toBe(2);
+
+        await documents.insert("runs", "team-c", "run-1", { text: "Lena's address" });
+        // The update's version is stale, so neither the removal nor the insert happens.
+        expect(await documents.write([
+          { op: "remove", collection: "runs", workspace: "team-c", id: "run-1" },
+          { op: "insert", collection: "drafts", workspace: "team-c", id: "d1", record: {} },
+          { op: "update", collection: "facts", workspace: "team-c", id: "f1", version: 1, record: { state: "removed" } },
+        ])).toBe(false);
+        expect(await documents.get("runs", "team-c", "run-1")).not.toBeNull();
+        expect(await documents.get("drafts", "team-c", "d1")).toBeNull();
+        expect(await documents.write([
+          { op: "remove", collection: "runs", workspace: "team-c", id: "run-1" },
+          { op: "put", collection: "drafts", workspace: "team-c", id: "d1", record: { erased: true } },
+          { op: "update", collection: "facts", workspace: "team-c", id: "f1", version: 2, record: { state: "removed" } },
+        ])).toBe(true);
+        expect(await documents.get("runs", "team-c", "run-1")).toBeNull();
+        expect((await documents.get("drafts", "team-c", "d1"))!.record).toEqual({ erased: true });
+        expect((await documents.get("facts", "team-c", "f1"))!.record).toEqual({ state: "removed" });
+        const inserts = await Promise.all(Array.from({ length: 6 }, (_, index) => documents.write([
+          { op: "insert", collection: "keys", workspace: "team-c", id: "k1", record: { by: index } }])));
+        expect(inserts.filter(Boolean).length).toBe(1);
+      });
+    });
+
     test("automations: schedules change only in the expected status, newest first", async () => {
       if (!reachable) return;
       await use(async ({ automations }) => {

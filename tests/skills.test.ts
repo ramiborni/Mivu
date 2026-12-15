@@ -140,15 +140,16 @@ test("requires draft and correction and leaves skill credentials out of storage"
   await withProject(async (root) => {
     const denied = await cli(root, "list", "unknown");
     expect(denied.exitCode).toBe(1);
-    expect(await Bun.file(join(root, ".mivu", "skills.sqlite")).exists()).toBe(false);
+    expect(await Bun.file(join(root, ".mivu", "mivu.sqlite")).exists()).toBe(false);
     const invalid = await cli(root, "propose", tokens.contributor, "demo-a", "--skill", "order-status");
     expect(invalid.exitCode).toBe(1);
     expect(JSON.parse(invalid.stderr).error).toBe("invalid_skill_draft");
-    expect(await Bun.file(join(root, ".mivu", "skills.sqlite")).exists()).toBe(false);
+    expect(await Bun.file(join(root, ".mivu", "mivu.sqlite")).exists()).toBe(false);
     const item = await propose(root);
     const result = await cli(root, "approve", tokens.reviewer, "demo-a", item.id);
     expect(result.exitCode).toBe(0);
-    const stored = await Bun.file(join(root, ".mivu", "skills.sqlite")).text();
+    const stored = (await Promise.all(["mivu.sqlite", "mivu.sqlite-wal"].map((name) => Bun.file(join(root, ".mivu", name)))
+      .map(async (file) => await file.exists() ? await file.text() : ""))).join("");
     expect(stored).toContain("manager-a");
     for (const token of Object.values(tokens)) {
       expect(stored).not.toContain(token);

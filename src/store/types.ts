@@ -59,6 +59,7 @@ export type Store = {
   destinations: DestinationRepository;
   actions: ActionRepository;
   automations: AutomationRepository;
+  documents: DocumentRepository;
 };
 
 // ---- Pending actions ----
@@ -143,4 +144,40 @@ export type AutomationRepository = {
   fixtureReceipt(workspace: string, jobId: string): Promise<string | null>;
   /** Stores a notification in the local fixture destination; an existing one is kept. */
   recordFixtureReceipt(workspace: string, jobId: string, notification: string): Promise<void>;
+};
+
+// ---- Documents ----
+
+/**
+ * A JSON record of one area (a collection), kept per workspace under an ID. Areas whose records are read whole and
+ * filtered in code (runs, corrections, drafts, facts, skills and the rest) are stored this way rather than in a table
+ * of their own. `version` grows with every write, for compare-and-set; `cursor` orders listings, newest first.
+ */
+export type DocumentRecord<T = unknown> = { collection: string; workspace: string; id: string; record: T; version: number; cursor: string };
+
+export type DocumentKey = { collection: string; workspace: string; id: string };
+/**
+ * One write in an atomic batch. `insert` needs the ID to be free and `update` needs the stored version to match; if
+ * either fails, nothing in the batch is applied. `put` writes whatever is there; `remove` of a missing ID is no change.
+ */
+export type DocumentWrite =
+  | (DocumentKey & { op: "insert" | "put"; record: unknown })
+  | (DocumentKey & { op: "update"; version: number; record: unknown })
+  | (DocumentKey & { op: "remove" });
+
+export type DocumentRepository = {
+  get<T>(collection: string, workspace: string, id: string): Promise<DocumentRecord<T> | null>;
+  /** The workspace's documents in a collection, newest first; `after` continues from a cursor, `limit` caps the page. */
+  list<T>(collection: string, workspace: string, page?: { after?: string; limit?: number }): Promise<DocumentRecord<T>[]>;
+  /** Workspaces holding at least one document in the collection. */
+  workspaces(collection: string): Promise<string[]>;
+  /** Adds a document; false when the ID is taken. */
+  insert(collection: string, workspace: string, id: string, record: unknown): Promise<boolean>;
+  /** Adds or replaces a document. A replaced document keeps its place in listings. */
+  put(collection: string, workspace: string, id: string, record: unknown): Promise<void>;
+  /** Replaces a document only if it is still at `version`; true when this caller made the change. */
+  update(collection: string, workspace: string, id: string, version: number, record: unknown): Promise<boolean>;
+  remove(collection: string, workspace: string, id: string): Promise<void>;
+  /** Applies every write or none. False when an insert's ID was taken or an update's version moved on. */
+  write(writes: DocumentWrite[]): Promise<boolean>;
 };

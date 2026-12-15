@@ -4,17 +4,18 @@ import { openKysely, type SqlKind } from "./sql/dialects";
 import { sqlActions, type ActionTables } from "./sql/actions";
 import { sqlAutomations, type AutomationTables } from "./sql/automations";
 import { sqlDestinations, type DestinationTables } from "./sql/destinations";
+import { sqlDocuments, type DocumentTables } from "./sql/documents";
 import { migrateSql } from "./sql/migrations";
 import type { Store } from "./types";
 
 export type { Store } from "./types";
 export { storeConfig, describeStore } from "./config";
 
-type Tables = DestinationTables & ActionTables & AutomationTables;
+type Tables = DestinationTables & ActionTables & AutomationTables & DocumentTables;
 type Open = { store: Store; close: () => Promise<void> };
 
 function sqlStore(db: Kysely<Tables>, kind: SqlKind): Store {
-  return { kind, destinations: sqlDestinations(db), actions: sqlActions(db), automations: sqlAutomations(db, kind) };
+  return { kind, destinations: sqlDestinations(db), actions: sqlActions(db), automations: sqlAutomations(db, kind), documents: sqlDocuments(db) };
 }
 
 async function openSql(config: Extract<StoreConfig, { kind: SqlKind }>): Promise<Open> {

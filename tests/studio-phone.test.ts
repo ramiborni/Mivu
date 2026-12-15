@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { proposeAction } from "../src/pending-actions";
-import { Database } from "bun:sqlite";
-import { automations, openOperations } from "../src/operations";
+import { automations, saveRun } from "../src/operations";
+import { collections, records } from "../src/records";
 import { openSkillStore } from "../src/skill-store";
 import { recordLearning } from "../src/skill-learning";
 import { destinationAction } from "../src/destinations";
@@ -297,26 +297,23 @@ async function seedInbox(root: string) {
  */
 async function seedLearning(root: string) {
   const lead = { id: "lead", role: "reviewer" as const };
-  const known = addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a reviews the mobile repo." });
-  const ops = openOperations(root, "acme");
+  const known = await addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a reviews the mobile repo." });
   let scheduleId: string;
-  try {
-    const at = new Date().toISOString();
-    ops.saveRun("run-phone-3", { id: "run-phone-3", workspace: "acme", actor: "dev-a", question: "Which issues in mivu have been idle for more than a month?",
+  const at = new Date().toISOString();
+  await saveRun(root, "acme", { id: "run-phone-3", workspace: "acme", actor: "dev-a", question: "Which issues in mivu have been idle for more than a month?",
       status: "completed", answer: "Issue 7 is open and was last updated by alice@example.com.", startedAt: at, finishedAt: at, steps: [],
       skills: [{ skill: "issue-status", proposalId: "seed", revision: 1 }],
       memory: { facts: [{ id: known.id, scope: "user", text: known.text }, { id: "fact-erased", scope: "user", removed: true }],
         leftOut: { user: 0, workspace: 0 } } });
-  } finally { ops.close(); }
   const schedules = automations(root, "acme");
   scheduleId = (await schedules.propose("dev-a", "Label issues idle for 40 days as stale", 1440, ["commentCreate"])).id;
   await schedules.activate(scheduleId, "lead");
   await schedules.pause(scheduleId, "20 of this schedule's actions are waiting for a decision (limit 20).");
   await schedules.activate((await schedules.propose("dev-a", "Summarise issues opened today", 60, [])).id, "lead");
-  const correction = correctRun(root, "acme", { id: "dev-a", role: "contributor" }, "run-phone-3", "Issues idle for 40 days are stale, not 30.");
+  const correction = await correctRun(root, "acme", { id: "dev-a", role: "contributor" }, "run-phone-3", "Issues idle for 40 days are stale, not 30.");
   // A confirmed workspace fact and a fact the agent proposed about dev-a, with a copied value to keep or remove.
-  addFact({ root, workspace: "acme", actor: lead }, { scope: "workspace", text: "The mivu repository counts staleness from the last comment." });
-  addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a's lead is alice@example.com.",
+  await addFact({ root, workspace: "acme", actor: lead }, { scope: "workspace", text: "The mivu repository counts staleness from the last comment." });
+  await addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a's lead is alice@example.com.",
     source: { kind: "model", runId: "run-phone-3" }, highlights: [{ value: "alice@example.com", source: "getIssue" }] });
   await destinationAction(root, "acme", lead, "add", { name: "ops", url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
 
@@ -325,12 +322,11 @@ async function seedLearning(root: string) {
   const draft = "# issue-status\nSay whether an issue is stale. Issues idle for 40 days are stale. Name the assignee, alice@example.com.";
   const store = openSkillStore(root, "acme");
   let baseId: string, proposalId: string;
-  try {
-    baseId = store.propose("issue-status", seed, "Seed.", "lead").id;
-    store.decide(baseId, "approved", "lead", null);
-    proposalId = store.propose("issue-status", draft, "Issues idle for 40 days are stale, not 30.", "dev-a").id;
-  } finally { store.close(); }
-  recordLearning(root, "acme", { proposalId, correctionId: correction.id, draft, fixCase: { id: "fix", question: "Is issue 7 stale?", fixtures: [], expect: { judge: "40 days" } },
+  baseId = (await store.propose("issue-status", seed, "Seed.", "lead")).id;
+  await store.decide(baseId, "approved", "lead", null);
+  proposalId = (await store.propose("issue-status", draft, "Issues idle for 40 days are stale, not 30.", "dev-a")).id;
+  
+  await recordLearning(root, "acme", { proposalId, correctionId: correction.id, draft, fixCase: { id: "fix", question: "Is issue 7 stale?", fixtures: [], expect: { judge: "40 days" } },
     steps: [{ tool: "getIssue", args: {}, status: "completed", result: { assignee: "alice@example.com" } }] as never });
   const fix = (before: boolean, after: boolean) => ({ id: "fix", question: "Which issues in mivu have been idle for more than a month?", baselinePassed: before, candidatePassed: after,
     failures: after ? [] : ["judged: still uses 30 days"], judged: { pass: after, reason: "Checked." }, answer: null, steps: [] });
@@ -341,9 +337,5 @@ async function seedLearning(root: string) {
   const record = { id: "d-phone", workspace: "acme", correctionId: correction.id, status: "proposed", proposalId, skill: "issue-status",
     revises: { skill: "issue-status", proposalId: baseId, revision: 1 }, variations: { suggested: [], accepted: ["v1"] }, createdBy: "dev-a",
     createdAt: new Date().toISOString(), model: "scripted", rounds: [round(false, seed.length + 4), round(true, draft.length)] };
-  const db = new Database(join(root, ".mivu", "operations.sqlite"));
-  try {
-    db.run("CREATE TABLE IF NOT EXISTS skill_drafts (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, correctionId TEXT NOT NULL, proposalId TEXT, record TEXT NOT NULL)");
-    db.run("INSERT INTO skill_drafts (id, workspace, correctionId, proposalId, record) VALUES (?, ?, ?, ?, ?)", [record.id, "acme", correction.id, proposalId, JSON.stringify(record)]);
-  } finally { db.close(); }
+  await records(root, collections.drafts).insert("acme", record.id, record);
 }

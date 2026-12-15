@@ -58,46 +58,44 @@ async function withProject(run: (root: string, model: ReturnType<typeof startScr
   }
 }
 
-function promoteSkill(root: string, skill: string, draft: string) {
+async function promoteSkill(root: string, skill: string, draft: string) {
   const store = openSkillStore(root, "team-a");
-  try {
-    const proposal = store.propose(skill, draft, "Seed.", "lead-a");
-    store.decide(proposal.id, "approved", "lead-a", null);
-    const approved = store.show(proposal.id);
-    store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: approved.baseRevision,
-      candidateRevision: approved.revision, draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
-    return store.deploy(proposal.id, "lead-a");
-  } finally { store.close(); }
+  const proposal = await store.propose(skill, draft, "Seed.", "lead-a");
+  await store.decide(proposal.id, "approved", "lead-a", null);
+  const approved = await store.show(proposal.id);
+  await store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: approved.baseRevision,
+    candidateRevision: approved.revision, draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
+  return await store.deploy(proposal.id, "lead-a");
+  
 }
 
 const seed = "Say whether the issue is stale. Look at the date of its last update before you answer.";
 async function correct(root: string, text: string) {
-  return correctRun(root, "team-a", lena, (await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?")).id, text);
+  return await correctRun(root, "team-a", lena, (await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?")).id, text);
 }
-const toward = (root: string) => skillHealth(root, "team-a")[0].towardDraft;
+const toward = async (root: string) => (await skillHealth(root, "team-a"))[0].towardDraft;
 
 test("the third correction on a revision queues one draft, run by tick as Mivu, and announced with skill.drafted", async () => {
   const receiver = startWebhookReceiver();
   await withProject(async (root) => {
     const { secret } = await destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, allowPrivate: true, events: ["skill.drafted"] });
     receiver.setSecrets([secret]);
-    promoteSkill(root, "issue-status", seed);
+    await promoteSkill(root, "issue-status", seed);
     const a = await correct(root, "40 days idle is stale.");
     const b = await correct(root, "It has been idle 40 days.");
     expect(await automationAction(root, "team-a", lead, "tick")).not.toHaveProperty("drafting");
-    expect(toward(root)).toEqual({ corrections: 2, threshold: 3 });
+    expect(await toward(root)).toEqual({ corrections: 2, threshold: 3 });
     const c = await correct(root, "Forty days without activity is stale.");
 
     const ticked: any = await automationAction(root, "team-a", lead, "tick");
     expect(ticked.drafting).toMatchObject({ skill: "issue-status", state: "proposed", correctionIds: [a.id, b.id, c.id], error: null });
-    const [record] = listDrafts(root, "team-a", { proposalId: ticked.drafting.skillProposalId });
+    const [record] = await listDrafts(root, "team-a", { proposalId: ticked.drafting.skillProposalId });
     expect(record).toMatchObject({ correctionIds: [a.id, b.id, c.id], createdBy: "mivu", status: "proposed" });
     const store = openSkillStore(root, "team-a");
-    try {
-      expect(store.show(record.proposalId!)).toMatchObject({ status: "pending", proposedBy: "mivu (3 corrections)",
-        correction: expect.stringContaining("Drafted from 3 corrections") });
-    } finally { store.close(); }
-    expect(toward(root)).toEqual({ corrections: 0, threshold: 3 });
+    expect(await store.show(record.proposalId!)).toMatchObject({ status: "pending", proposedBy: "mivu (3 corrections)",
+      correction: expect.stringContaining("Drafted from 3 corrections") });
+    
+    expect(await toward(root)).toEqual({ corrections: 0, threshold: 3 });
 
     // skill.drafted: what was proposed and how the rounds went, never the trace or tool results.
     const [delivery] = receiver.received;
@@ -110,50 +108,50 @@ test("the third correction on a revision queues one draft, run by tick as Mivu, 
 
     // While the proposal is open, new corrections count but queue nothing.
     for (const text of ["One.", "Two.", "Three."]) await correct(root, text);
-    expect(toward(root).corrections).toBe(3);
+    expect((await toward(root)).corrections).toBe(3);
     expect((await automationAction(root, "team-a", lead, "tick") as any).drafting).toBeUndefined();
-    expect(listDraftingJobs(root, "team-a")).toHaveLength(1);
+    expect(await listDraftingJobs(root, "team-a")).toHaveLength(1);
   });
   receiver.stop();
 }, 120_000);
 
 test("a failed drafting job is recorded and never retried; its corrections stop counting", async () => {
   await withProject(async (root) => {
-    promoteSkill(root, "issue-status", seed);
+    await promoteSkill(root, "issue-status", seed);
     for (const text of ["One.", "Two.", "Three."]) await correct(root, text);
     await withEnv({ MIVU_MODEL_MAX_USD: "0.000001" }, async () => {
       expect(await runDraftingJob(root, "team-a")).toMatchObject({ state: "failed", error: expect.stringMatching(/^model_/), draftId: null });
     });
-    expect(toward(root).corrections).toBe(0);
+    expect((await toward(root)).corrections).toBe(0);
     expect(await runDraftingJob(root, "team-a")).toBeNull();
-    expect(listDraftingJobs(root, "team-a").map((job) => job.state)).toEqual(["failed"]);
+    expect((await listDraftingJobs(root, "team-a")).map((job) => job.state)).toEqual(["failed"]);
   });
 }, 120_000);
 
 test("two runtimes claiming at once run one job; threshold 0 queues nothing", async () => {
   await withProject(async (root, model) => {
-    promoteSkill(root, "issue-status", seed);
-    setDraftThreshold({ root, workspace: "team-a", actor: lead }, 0);
+    await promoteSkill(root, "issue-status", seed);
+    await setDraftThreshold({ root, workspace: "team-a", actor: lead }, 0);
     for (const text of ["One.", "Two.", "Three."]) await correct(root, text);
     expect(await runDraftingJob(root, "team-a")).toBeNull();
-    setDraftThreshold({ root, workspace: "team-a", actor: lead }, 2);
+    await setDraftThreshold({ root, workspace: "team-a", actor: lead }, 2);
     const before = model.requests.length;
     const [first, second] = await Promise.all([runDraftingJob(root, "team-a"), runDraftingJob(root, "team-a")]);
     expect([first, second].filter(Boolean)).toHaveLength(1);
-    expect(listDraftingJobs(root, "team-a")).toHaveLength(1);
-    expect(listDraftingJobs(root, "team-a")[0].correctionIds).toHaveLength(3);
+    expect(await listDraftingJobs(root, "team-a")).toHaveLength(1);
+    expect((await listDraftingJobs(root, "team-a"))[0].correctionIds).toHaveLength(3);
     expect(model.requests.slice(before).filter((request) => request.messages[0].content.startsWith("You write a Mivu"))).toHaveLength(1);
   });
 }, 120_000);
 
 test("the runtime scheduler runs drafting jobs in workspaces without schedules", async () => {
   await withProject(async (root) => {
-    promoteSkill(root, "issue-status", seed);
+    await promoteSkill(root, "issue-status", seed);
     for (const text of ["One.", "Two.", "Three."]) await correct(root, text);
     const scheduler = startScheduler(root, 20);
     try {
-      for (let i = 0; i < 200 && !listDraftingJobs(root, "team-a").some((job) => job.state === "proposed"); i++) await Bun.sleep(25);
+      for (let i = 0; i < 200 && !(await listDraftingJobs(root, "team-a")).some((job) => job.state === "proposed"); i++) await Bun.sleep(25);
     } finally { await scheduler.stop(); }
-    expect(listDraftingJobs(root, "team-a").map((job) => job.state)).toEqual(["proposed"]);
+    expect((await listDraftingJobs(root, "team-a")).map((job) => job.state)).toEqual(["proposed"]);
   });
 }, 120_000);

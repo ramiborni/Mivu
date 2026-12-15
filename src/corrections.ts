@@ -1,11 +1,10 @@
-import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { isRecord, ToolError } from "./http-tool";
 import type { SkillActor, WorkspaceContext } from "./skill-policy";
 import { addFact, type Fact, type FactScope } from "./memory";
 import { openSkillStore } from "./skill-store";
 import { clock } from "./clock";
+import { collections, records } from "./records";
 
 export const correctionLimit = 2_000;
 
@@ -33,20 +32,8 @@ export type Correction = {
 
 type RunTrace = { actor?: unknown; question?: unknown; skills?: unknown };
 
-function open(root: string) {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("CREATE TABLE IF NOT EXISTS corrections (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, record TEXT NOT NULL)");
-  db.run("CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, trace TEXT NOT NULL)");
-  db.run("CREATE TABLE IF NOT EXISTS workspace_settings (workspace TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, " +
-    "updatedBy TEXT NOT NULL, updatedAt TEXT NOT NULL, PRIMARY KEY (workspace, key))");
-  return db;
-}
-
-function readRun(db: Database, workspace: string, id: string): RunTrace | null {
-  const row = db.query<{ trace: string }, [string, string]>("SELECT trace FROM agent_runs WHERE workspace = ? AND id = ?").get(workspace, id);
-  return row ? JSON.parse(row.trace) : null;
-}
+const corrections = (root: string) => records<Correction>(root, collections.corrections);
+const readRun = (root: string, workspace: string, id: string) => records<RunTrace>(root, collections.runs).get(workspace, id);
 
 function skillsOf(run: RunTrace | null): CorrectedSkill[] {
   if (!run || !Array.isArray(run.skills)) return [];
@@ -54,11 +41,11 @@ function skillsOf(run: RunTrace | null): CorrectedSkill[] {
     .map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
 }
 
-function insert(db: Database, run: RunTrace | null, fields: Omit<Correction, "id" | "createdAt" | "question" | "skill" | "skills">) {
+async function insert(root: string, run: RunTrace | null, fields: Omit<Correction, "id" | "createdAt" | "question" | "skill" | "skills">) {
   const skills = skillsOf(run);
   const record: Correction = { id: randomUUID(), ...fields, createdAt: new Date(clock.now()).toISOString(),
     question: typeof run?.question === "string" ? run.question : null, skill: skills[0] ?? null, skills };
-  db.run("INSERT INTO corrections (id, workspace, record) VALUES (?, ?, ?)", [record.id, record.workspace, JSON.stringify(record)]);
+  await corrections(root).insert(record.workspace, record.id, record);
   return record;
 }
 
@@ -72,31 +59,25 @@ export function readCorrectionText(text: unknown): string {
 }
 
 /** Records a correction of a finished run. Only the run's requester or a workspace reviewer may correct it. Drafting is always requested. */
-export function correctRun(root: string, workspace: string, actor: SkillActor, runId: string, text: string): Correction {
+export async function correctRun(root: string, workspace: string, actor: SkillActor, runId: string, text: string): Promise<Correction> {
   const correction = readCorrectionText(text);
-  const db = open(root);
-  try {
-    const run = readRun(db, workspace, runId);
-    if (!run) throw new ToolError("run_not_found", "No run with this ID is visible in the workspace.");
-    if (run.actor !== actor.id && actor.role !== "reviewer") {
-      throw new ToolError("correction_denied", "Only the run's requester or a workspace reviewer may correct this run.");
-    }
-    return insert(db, run, { workspace, source: "run", runId, actionId: null, operation: null, correction,
-      suggestedBody: null, author: actor.id, draftRequested: true });
-  } finally { db.close(); }
+  const run = await readRun(root, workspace, runId);
+  if (!run) throw new ToolError("run_not_found", "No run with this ID is visible in the workspace.");
+  if (run.actor !== actor.id && actor.role !== "reviewer") {
+    throw new ToolError("correction_denied", "Only the run's requester or a workspace reviewer may correct this run.");
+  }
+  return insert(root, run, { workspace, source: "run", runId, actionId: null, operation: null, correction,
+    suggestedBody: null, author: actor.id, draftRequested: true });
 }
 
 /** Records the correction a reviewer gave while rejecting a pending action. Called by the reject path after validation. */
-export function recordRejectionCorrection(root: string, workspace: string, input: {
+export async function recordRejectionCorrection(root: string, workspace: string, input: {
   author: string; runId: string; actionId: string; operation: string; reason: string | null; suggestedBody: unknown; draft: boolean;
   judge?: boolean;
-}): Correction {
-  const db = open(root);
-  try {
-    return insert(db, readRun(db, workspace, input.runId), { workspace, source: "rejection", runId: input.runId,
-      actionId: input.actionId, operation: input.operation, correction: input.reason,
-      suggestedBody: input.suggestedBody ?? null, author: input.author, draftRequested: input.draft, ...(input.judge ? { judge: true } : {}) });
-  } finally { db.close(); }
+}): Promise<Correction> {
+  return insert(root, await readRun(root, workspace, input.runId), { workspace, source: "rejection", runId: input.runId,
+    actionId: input.actionId, operation: input.operation, correction: input.reason,
+    suggestedBody: input.suggestedBody ?? null, author: input.author, draftRequested: input.draft, ...(input.judge ? { judge: true } : {}) });
 }
 
 /**
@@ -104,18 +85,11 @@ export function recordRejectionCorrection(root: string, workspace: string, input
  * writes. A reviewer may make a workspace fact or a fact about the run's requester; the requester may make a fact about
  * themselves. The fact waits for confirmation like any other, and the correction stops counting toward a draft.
  */
-export function correctionToFact(context: WorkspaceContext, correctionId: string, input: { scope: FactScope; text: string }): { correction: Correction; fact: Fact } {
+export async function correctionToFact(context: WorkspaceContext, correctionId: string, input: { scope: FactScope; text: string }): Promise<{ correction: Correction; fact: Fact }> {
   const { root, workspace, actor } = context;
-  const db = open(root);
-  let correction: Correction;
-  let requester: string | null;
-  try {
-    const row = db.query<{ record: string }, [string, string]>("SELECT record FROM corrections WHERE workspace = ? AND id = ?").get(workspace, correctionId);
-    if (!row) throw new ToolError("correction_not_found", "No correction with this ID is visible in the workspace.");
-    correction = JSON.parse(row.record);
-    const run = readRun(db, workspace, correction.runId);
-    requester = typeof run?.actor === "string" ? run.actor : null;
-  } finally { db.close(); }
+  const correction = await showCorrection(root, workspace, correctionId);
+  const run = await readRun(root, workspace, correction.runId);
+  const requester = typeof run?.actor === "string" ? run.actor : null;
   if (correction.factId) throw new ToolError("correction_already_fact", "This correction was already turned into fact " + correction.factId + ".");
   const reviewer = actor.role === "reviewer";
   if (input.scope === "workspace" ? !reviewer : !(reviewer || requester === actor.id)) {
@@ -124,30 +98,19 @@ export function correctionToFact(context: WorkspaceContext, correctionId: string
       : "Only the run's requester or a workspace reviewer may turn this correction into a fact.");
   }
   if (input.scope === "user" && !requester) throw new ToolError("correction_denied", "The corrected run has no requester to make a user fact about.");
-  const fact = addFact(context, { scope: input.scope, text: input.text, ...(input.scope === "user" ? { user: requester! } : {}),
+  const fact = await addFact(context, { scope: input.scope, text: input.text, ...(input.scope === "user" ? { user: requester! } : {}),
     source: { kind: "correction", correctionId } });
-  const updated = { ...correction, factId: fact.id };
-  const write = open(root);
-  try { write.run("UPDATE corrections SET record = ? WHERE workspace = ? AND id = ?", [JSON.stringify(updated), workspace, correctionId]); }
-  finally { write.close(); }
+  const updated = (await corrections(root).change(workspace, correctionId, (current) => ({ ...current, factId: fact.id })))!;
   return { correction: updated, fact };
 }
 
-export function listCorrections(root: string, workspace: string): Correction[] {
-  const db = open(root);
-  try {
-    return db.query<{ record: string }, [string]>("SELECT record FROM corrections WHERE workspace = ? ORDER BY rowid DESC")
-      .all(workspace).map(({ record }) => JSON.parse(record));
-  } finally { db.close(); }
-}
+/** The workspace's corrections, newest first. */
+export const listCorrections = (root: string, workspace: string): Promise<Correction[]> => corrections(root).list(workspace);
 
-export function showCorrection(root: string, workspace: string, id: string): Correction {
-  const db = open(root);
-  try {
-    const row = db.query<{ record: string }, [string, string]>("SELECT record FROM corrections WHERE workspace = ? AND id = ?").get(workspace, id);
-    if (!row) throw new ToolError("correction_not_found", "No correction with this ID is visible in the workspace.");
-    return JSON.parse(row.record);
-  } finally { db.close(); }
+export async function showCorrection(root: string, workspace: string, id: string): Promise<Correction> {
+  const correction = await corrections(root).get(workspace, id);
+  if (!correction) throw new ToolError("correction_not_found", "No correction with this ID is visible in the workspace.");
+  return correction;
 }
 
 /** Progress toward an automatic draft: corrections counted so far and the workspace's threshold (0: automatic drafting is off). */
@@ -158,41 +121,32 @@ export type SkillHealth = { skill: string; proposalId: string; revision: number;
 export const defaultDraftThreshold = 3;
 export const maxDraftThreshold = 20;
 
+/** A workspace setting as stored: its value, and who set it when. */
+export type WorkspaceSetting = { value: unknown; updatedBy: string; updatedAt: string };
+const settings = (root: string) => records<WorkspaceSetting>(root, collections.settings);
+
 /** The workspace's automatic drafting threshold; 0 means automatic drafting is off. */
-export function draftThreshold(root: string, workspace: string): number {
-  const db = open(root);
-  try {
-    const row = db.query<{ value: string }, [string]>("SELECT value FROM workspace_settings WHERE workspace = ? AND key = 'draftThreshold'").get(workspace);
-    return row ? Number(row.value) : defaultDraftThreshold;
-  } finally { db.close(); }
+export async function draftThreshold(root: string, workspace: string): Promise<number> {
+  const stored = await settings(root).get(workspace, "draftThreshold");
+  return stored ? Number(stored.value) : defaultDraftThreshold;
 }
 
 /** A reviewer sets the threshold: a whole number from 0 (off) to 20. */
-export function setDraftThreshold({ root, workspace, actor }: WorkspaceContext, value: unknown): { threshold: number; updatedBy: string } {
+export async function setDraftThreshold({ root, workspace, actor }: WorkspaceContext, value: unknown): Promise<{ threshold: number; updatedBy: string }> {
   if (actor.role !== "reviewer") throw new ToolError("skill_review_denied", "A workspace reviewer must set the drafting threshold.");
   const threshold = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
   if (typeof threshold !== "number" || !Number.isInteger(threshold) || threshold < 0 || threshold > maxDraftThreshold) {
     throw new ToolError("invalid_threshold", `Supply a whole number from 0 (off) to ${maxDraftThreshold}.`);
   }
-  const db = open(root);
-  try {
-    db.run("INSERT INTO workspace_settings (workspace, key, value, updatedBy, updatedAt) VALUES (?, 'draftThreshold', ?, ?, ?) " +
-      "ON CONFLICT (workspace, key) DO UPDATE SET value = excluded.value, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt",
-    [workspace, String(threshold), actor.id, new Date(clock.now()).toISOString()]);
-    return { threshold, updatedBy: actor.id };
-  } finally { db.close(); }
+  await settings(root).put(workspace, "draftThreshold", { value: threshold, updatedBy: actor.id, updatedAt: new Date(clock.now()).toISOString() });
+  return { threshold, updatedBy: actor.id };
 }
 
 /** Correction IDs a draft (made by hand or automatically) or an automatic drafting job (#84, even a failed one) already took. */
-function draftedCorrections(db: Database, workspace: string): Set<string> {
-  const tables = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('skill_drafts', 'drafting_jobs')")
-    .all().map(({ name }) => name));
-  const drafted = tables.has("skill_drafts") ? db.query<{ record: string }, [string]>("SELECT record FROM skill_drafts WHERE workspace = ?").all(workspace)
-    .flatMap(({ record }) => { const draft = JSON.parse(record) as { correctionId: string; correctionIds?: string[] };
-      return draft.correctionIds ?? [draft.correctionId]; }) : [];
-  const jobs = tables.has("drafting_jobs") ? db.query<{ correctionIds: string }, [string]>("SELECT correctionIds FROM drafting_jobs WHERE workspace = ?")
-    .all(workspace).flatMap(({ correctionIds }) => JSON.parse(correctionIds) as string[]) : [];
-  return new Set([...drafted, ...jobs]);
+async function draftedCorrections(root: string, workspace: string): Promise<Set<string>> {
+  const drafts = await records<{ correctionId: string; correctionIds?: string[] }>(root, collections.drafts).list(workspace);
+  const jobs = await records<{ correctionIds: string[] }>(root, collections.draftingJobs).list(workspace);
+  return new Set([...drafts.flatMap((draft) => draft.correctionIds ?? [draft.correctionId]), ...jobs.flatMap((job) => job.correctionIds)]);
 }
 
 /**
@@ -200,33 +154,21 @@ function draftedCorrections(db: Database, workspace: string): Set<string> {
  * revision (a run using several skills counts toward the first), not used by any draft, and not turned into a fact.
  * Promoting a new revision starts the count again; corrections on runs that used no skill never count.
  */
-export function correctionsTowardDraft(root: string, workspace: string, revision: { skill: string; proposalId: string }): Correction[] {
-  const db = open(root);
-  try {
-    const drafted = draftedCorrections(db, workspace);
-    return db.query<{ record: string }, [string]>("SELECT record FROM corrections WHERE workspace = ? ORDER BY rowid").all(workspace)
-      .map(({ record }) => JSON.parse(record) as Correction)
-      .filter((item) => item.skill?.skill === revision.skill && item.skill.proposalId === revision.proposalId
-        && item.draftRequested && !item.factId && !drafted.has(item.id));
-  } finally { db.close(); }
+export async function correctionsTowardDraft(root: string, workspace: string, revision: { skill: string; proposalId: string }): Promise<Correction[]> {
+  const drafted = await draftedCorrections(root, workspace);
+  return (await listCorrections(root, workspace)).reverse()
+    .filter((item) => item.skill?.skill === revision.skill && item.skill.proposalId === revision.proposalId
+      && item.draftRequested && !item.factId && !drafted.has(item.id));
 }
 
 /** Per active skill: how many runs used it (any revision) and how many corrections were made against runs that used it. */
-export function skillHealth(root: string, workspace: string): SkillHealth[] {
-  const store = openSkillStore(root, workspace);
-  let active: { skill: string; proposalId: string; revision: number }[];
-  try { active = store.active(); }
-  finally { store.close(); }
+export async function skillHealth(root: string, workspace: string): Promise<SkillHealth[]> {
+  const active = await openSkillStore(root, workspace).active();
   if (!active.length) return [];
-  const db = open(root);
-  try {
-    const runs = db.query<{ trace: string }, [string]>("SELECT trace FROM agent_runs WHERE workspace = ?").all(workspace)
-      .map(({ trace }) => new Set(skillsOf(JSON.parse(trace)).map(({ skill }) => skill)));
-    const corrections = db.query<{ record: string }, [string]>("SELECT record FROM corrections WHERE workspace = ?").all(workspace)
-      .map(({ record }) => new Set((JSON.parse(record) as Correction).skills.map(({ skill }) => skill)));
-    const threshold = draftThreshold(root, workspace);
-    return active.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision,
-      runs: runs.filter((used) => used.has(skill)).length, corrections: corrections.filter((used) => used.has(skill)).length,
-      towardDraft: { corrections: correctionsTowardDraft(root, workspace, { skill, proposalId }).length, threshold } }));
-  } finally { db.close(); }
+  const runs = (await records<RunTrace>(root, collections.runs).list(workspace)).map((run) => new Set(skillsOf(run).map(({ skill }) => skill)));
+  const used = (await listCorrections(root, workspace)).map((item) => new Set(item.skills.map(({ skill }) => skill)));
+  const threshold = await draftThreshold(root, workspace);
+  return Promise.all(active.map(async ({ skill, proposalId, revision }) => ({ skill, proposalId, revision,
+    runs: runs.filter((names) => names.has(skill)).length, corrections: used.filter((names) => names.has(skill)).length,
+    towardDraft: { corrections: (await correctionsTowardDraft(root, workspace, { skill, proposalId })).length, threshold } })));
 }

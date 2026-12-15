@@ -186,21 +186,20 @@ const reader = (turn: Turn): Reply => turn.toolResults.length
 const issue = () => Response.json({ id: 7, assignee: "alice@example.com" });
 const seed = "Say whether the issue is stale. Issues idle for 30 days are stale. Name the assignee.";
 
-function promoteSeed(root: string) {
+async function promoteSeed(root: string) {
   const store = openSkillStore(root, "team-a");
-  try {
-    const proposal = store.propose("issue-status", seed, "Seed.", "lead-a");
-    store.decide(proposal.id, "approved", "lead-a", null);
-    store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: 0, candidateRevision: 1,
-      draftSha256: createHash("sha256").update(seed).digest("hex"), verdict: "passed" } as never);
-    store.deploy(proposal.id, "lead-a");
-  } finally { store.close(); }
+  const proposal = await store.propose("issue-status", seed, "Seed.", "lead-a");
+  await store.decide(proposal.id, "approved", "lead-a", null);
+  await store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: 0, candidateRevision: 1,
+    draftSha256: createHash("sha256").update(seed).digest("hex"), verdict: "passed" } as never);
+  await store.deploy(proposal.id, "lead-a");
+  
 }
 
 test("Correct this drafts a revision of the run's skill; the proposal shows rounds, the base draft, highlights to resolve and the promotion gate", async () => {
   const draft = "Say whether the issue is stale. Idle 40 days means stale. Name alice@example.com.";
   await withStudio("commentCreate", issue, async (api, _propose, _sent, root) => {
-    promoteSeed(root);
+    await promoteSeed(root);
     const run = await api("requester", { action: "run", question: "Is issue 7 stale?" });
     expect(run.data.answer).toBe("Issue 7 is open.");
     const runs = async (who: keyof typeof tokens) => (await api(who, { action: "overview" })).data.runs;

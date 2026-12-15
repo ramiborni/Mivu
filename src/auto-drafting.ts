@@ -1,7 +1,7 @@
-import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { clock } from "./clock";
+import { collections, records, serialized } from "./records";
+import type { DocumentWrite } from "./store/types";
 import { correctionsTowardDraft, draftThreshold } from "./corrections";
 import { deliverEvent, dropDelivery, dueDeliveries, subscribedDestinations } from "./destinations";
 import { ToolError } from "./http-tool";
@@ -21,86 +21,63 @@ export type DraftingJob = {
   draftId: string | null; skillProposalId: string | null; error: string | null; message: string | null;
   createdAt: string; finishedAt: string | null;
 };
-type Row = Omit<DraftingJob, "correctionIds"> & { correctionIds: string; leaseId: string | null; leaseUntil: number | null };
-
+type Row = DraftingJob & { leaseId: string | null; leaseUntil: number | null };
 /** The actor an automatic draft runs as: it may draft from any correction, and it is credited on the proposal. */
 const mivu: SkillActor = { id: "mivu", role: "reviewer" };
 /** Most corrections one automatic draft takes, oldest first; the rest wait for the next revision. */
 export const maxDraftCorrections = 10;
 const leaseMs = 30 * 60_000;
 
-function open(root: string) {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("CREATE TABLE IF NOT EXISTS drafting_jobs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, skill TEXT NOT NULL, " +
-    "proposalId TEXT NOT NULL, correctionIds TEXT NOT NULL, state TEXT NOT NULL, leaseId TEXT, leaseUntil INTEGER, draftId TEXT, " +
-    "skillProposalId TEXT, error TEXT, message TEXT, createdAt TEXT NOT NULL, finishedAt TEXT)");
-  return db;
-}
-
-function show({ leaseId: _lease, leaseUntil: _until, ...row }: Row): DraftingJob {
-  return { ...row, correctionIds: JSON.parse(row.correctionIds) };
-}
+const jobs = (root: string) => records<Row>(root, collections.draftingJobs);
+const show = ({ leaseId: _lease, leaseUntil: _until, ...job }: Row): DraftingJob => job;
 
 /** Drafting jobs, newest first. */
-export function listDraftingJobs(root: string, workspace: string): DraftingJob[] {
-  const db = open(root);
-  try {
-    return db.query<Row, [string]>("SELECT * FROM drafting_jobs WHERE workspace = ? ORDER BY rowid DESC").all(workspace).map(show);
-  } finally { db.close(); }
+export async function listDraftingJobs(root: string, workspace: string): Promise<DraftingJob[]> {
+  return (await jobs(root).list(workspace)).map(show);
 }
 
-/** Workspaces with corrections or drafting jobs: the ones the scheduler checks for automatic drafting. */
-export function draftingWorkspaces(root: string): string[] {
-  const db = open(root);
-  try {
-    const hasCorrections = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'corrections'").get()!.n;
-    return db.query<{ workspace: string }, []>("SELECT workspace FROM drafting_jobs WHERE state IN ('queued', 'running')"
-      + (hasCorrections ? " UNION SELECT workspace FROM corrections" : "")).all().map(({ workspace }) => workspace);
-  } finally { db.close(); }
+/** Workspaces with corrections or open drafting jobs: the ones the scheduler checks for automatic drafting. */
+export async function draftingWorkspaces(root: string): Promise<string[]> {
+  const withCorrections = await records(root, collections.corrections).workspaces();
+  const withJobs = [];
+  for (const workspace of await jobs(root).workspaces()) {
+    if ((await jobs(root).list(workspace)).some((job) => job.state === "queued" || job.state === "running")) withJobs.push(workspace);
+  }
+  return [...new Set([...withJobs, ...withCorrections])];
 }
 
 /** A skill has an open proposal while one is pending, or approved and not yet promoted. */
-function openProposalSkills(root: string, workspace: string): Set<string> {
+async function openProposalSkills(root: string, workspace: string): Promise<Set<string>> {
   const store = openSkillStore(root, workspace);
-  try {
-    const active = new Map(store.active().map((item) => [item.skill, item.revision]));
-    return new Set(store.list().filter((proposal) => proposal.status === "pending"
-      || (proposal.status === "approved" && (proposal.revision ?? 0) > (active.get(proposal.skill) ?? 0))).map(({ skill }) => skill));
-  } finally { store.close(); }
+  const active = new Map((await store.active()).map((item) => [item.skill, item.revision]));
+  return new Set((await store.list()).filter((proposal) => proposal.status === "pending"
+    || (proposal.status === "approved" && (proposal.revision ?? 0) > (active.get(proposal.skill) ?? 0))).map(({ skill }) => skill));
 }
 
 /**
  * Queues one drafting job per active skill revision whose counted corrections reached the workspace threshold, unless the
  * threshold is 0, the skill has an open proposal, or a job for it is already queued or running. Returns the new jobs.
  */
-export function queueDraftingJobs(root: string, workspace: string): DraftingJob[] {
-  const threshold = draftThreshold(root, workspace);
+export async function queueDraftingJobs(root: string, workspace: string): Promise<DraftingJob[]> {
+  const threshold = await draftThreshold(root, workspace);
   if (threshold === 0) return [];
-  const store = openSkillStore(root, workspace);
-  let active: { skill: string; proposalId: string }[];
-  try { active = store.active(); } finally { store.close(); }
-  const busy = openProposalSkills(root, workspace);
+  const active = await openSkillStore(root, workspace).active();
+  const busy = await openProposalSkills(root, workspace);
   const queued: DraftingJob[] = [];
   for (const revision of active) {
     if (busy.has(revision.skill)) continue;
-    const counted = correctionsTowardDraft(root, workspace, revision);
+    const counted = await correctionsTowardDraft(root, workspace, revision);
     if (counted.length < threshold) continue;
-    const db = open(root);
-    try {
-      const job = db.transaction(() => {
-        const pending = db.query<{ n: number }, [string, string]>(
-          "SELECT COUNT(*) AS n FROM drafting_jobs WHERE workspace = ? AND skill = ? AND state IN ('queued', 'running')").get(workspace, revision.skill)!.n;
-        if (pending) return null;
-        const row: Row = { id: "draftjob-" + randomUUID(), workspace, skill: revision.skill, proposalId: revision.proposalId,
-          correctionIds: JSON.stringify(counted.slice(0, maxDraftCorrections).map(({ id }) => id)), state: "queued", leaseId: null, leaseUntil: null,
-          draftId: null, skillProposalId: null, error: null, message: null, createdAt: new Date(clock.now()).toISOString(), finishedAt: null };
-        db.run("INSERT INTO drafting_jobs (id, workspace, skill, proposalId, correctionIds, state, createdAt) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
-          [row.id, workspace, row.skill, row.proposalId, row.correctionIds, row.createdAt]);
-        return show(row);
-      }).immediate();
-      if (job) queued.push(job);
-    } finally { db.close(); }
+    const job = await serialized(root, workspace, collections.draftingJobs, async (documents) => {
+      const pending = (await documents.list<Row>(collections.draftingJobs, workspace))
+        .some(({ record }) => record.skill === revision.skill && (record.state === "queued" || record.state === "running"));
+      if (pending) return { writes: [], result: null };
+      const row: Row = { id: "draftjob-" + randomUUID(), workspace, skill: revision.skill, proposalId: revision.proposalId,
+        correctionIds: counted.slice(0, maxDraftCorrections).map(({ id }) => id), state: "queued", leaseId: null, leaseUntil: null,
+        draftId: null, skillProposalId: null, error: null, message: null, createdAt: new Date(clock.now()).toISOString(), finishedAt: null };
+      return { writes: [{ op: "insert", collection: collections.draftingJobs, workspace, id: row.id, record: row }], result: show(row) };
+    });
+    if (job) queued.push(job);
   }
   return queued;
 }
@@ -109,32 +86,29 @@ export function queueDraftingJobs(root: string, workspace: string): DraftingJob[
  * Claims one queued job under a lease, so two runtimes (or a runtime and a tick) never run it twice. A job whose lease
  * ran out while running (its process stopped) is marked failed rather than run again: drafting is never retried.
  */
-function claim(root: string, workspace: string): Row | null {
-  const db = open(root);
-  try {
-    return db.transaction(() => {
-      const now = clock.now();
-      db.run("UPDATE drafting_jobs SET state = 'failed', error = 'drafting_interrupted', message = 'The drafting process stopped before it finished.', "
-        + "finishedAt = ? WHERE workspace = ? AND state = 'running' AND leaseUntil <= ?", [new Date(now).toISOString(), workspace, now]);
-      const row = db.query<Row, [string]>("SELECT * FROM drafting_jobs WHERE workspace = ? AND state = 'queued' ORDER BY rowid LIMIT 1").get(workspace);
-      if (!row) return null;
-      const leaseId = randomUUID();
-      db.run("UPDATE drafting_jobs SET state = 'running', leaseId = ?, leaseUntil = ? WHERE id = ? AND state = 'queued'", [leaseId, now + leaseMs, row.id]);
-      return { ...row, state: "running" as const, leaseId, leaseUntil: now + leaseMs };
-    }).immediate();
-  } finally { db.close(); }
+function claim(root: string, workspace: string): Promise<Row | null> {
+  return serialized(root, workspace, collections.draftingJobs, async (documents) => {
+    const now = clock.now();
+    const all = await documents.list<Row>(collections.draftingJobs, workspace);
+    const writes: DocumentWrite[] = all.filter(({ record }) => record.state === "running" && (record.leaseUntil ?? 0) <= now)
+      .map(({ id, version, record }) => ({ op: "update", collection: collections.draftingJobs, workspace, id, version, record: { ...record,
+        state: "failed", error: "drafting_interrupted", message: "The drafting process stopped before it finished.", finishedAt: new Date(now).toISOString() } }));
+    const next = all.filter(({ record }) => record.state === "queued").at(-1);
+    if (!next) return { writes, result: null };
+    const running: Row = { ...next.record, state: "running", leaseId: randomUUID(), leaseUntil: now + leaseMs };
+    writes.push({ op: "update", collection: collections.draftingJobs, workspace, id: next.id, version: next.version, record: running });
+    return { writes, result: running };
+  });
 }
 
-function finish(root: string, job: Row, outcome: Pick<DraftingJob, "state" | "draftId" | "skillProposalId" | "error" | "message">) {
-  const db = open(root);
-  try {
-    const finishedAt = new Date(clock.now()).toISOString();
-    const change = db.run("UPDATE drafting_jobs SET state = ?, draftId = ?, skillProposalId = ?, error = ?, message = ?, finishedAt = ?, leaseUntil = NULL "
-      + "WHERE id = ? AND state = 'running' AND leaseId = ?",
-    [outcome.state, outcome.draftId, outcome.skillProposalId, outcome.error, outcome.message, finishedAt, job.id, job.leaseId]);
-    if (!change.changes) throw new ToolError("job_lease_lost", "Another worker owns this drafting job.");
-    return show({ ...job, ...outcome, finishedAt });
-  } finally { db.close(); }
+async function finish(root: string, job: Row, outcome: Pick<DraftingJob, "state" | "draftId" | "skillProposalId" | "error" | "message">) {
+  const finishedAt = new Date(clock.now()).toISOString();
+  const done = await jobs(root).change(job.workspace, job.id, (current) => {
+    if (current.state !== "running" || current.leaseId !== job.leaseId) throw new ToolError("job_lease_lost", "Another worker owns this drafting job.");
+    return { ...current, ...outcome, finishedAt, leaseUntil: null };
+  });
+  if (!done) throw new ToolError("job_lease_lost", "Another worker owns this drafting job.");
+  return show(done);
 }
 
 /**
@@ -142,10 +116,10 @@ function finish(root: string, job: Row, outcome: Pick<DraftingJob, "state" | "dr
  * `mivu (N corrections)`, and announces a proposal with `skill.drafted`. Returns null when nothing was queued.
  */
 export async function runDraftingJob(root: string, workspace: string): Promise<DraftingJob | null> {
-  queueDraftingJobs(root, workspace);
-  const job = claim(root, workspace);
+  await queueDraftingJobs(root, workspace);
+  const job = await claim(root, workspace);
   if (!job) return null;
-  const correctionIds = JSON.parse(job.correctionIds) as string[];
+  const { correctionIds } = job;
   let record: DraftRecord;
   try {
     record = await draftFromCorrections(root, workspace, mivu, correctionIds, { proposedBy: "mivu (" + correctionIds.length + " corrections)" });
@@ -185,7 +159,7 @@ export async function retryDraftedNotices(root: string, workspace: string) {
   const results: Record<string, unknown>[] = [];
   const due = await dueDeliveries(root, workspace, "skill.drafted");
   for (const { destination, subject } of due) {
-    const [record] = listDrafts(root, workspace, { proposalId: subject });
+    const [record] = await listDrafts(root, workspace, { proposalId: subject });
     if (!record) {
       await dropDelivery(root, workspace, destination, "skill.drafted", subject, "proposal_not_found");
       results.push({ proposalId: subject, destination, state: "dropped" });

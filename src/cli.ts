@@ -260,15 +260,15 @@ async function main(argv: string[]) {
     const context = { root, workspace, actor: await authorizeSkillActor(root, workspace) };
     const [id, text] = positionals;
     console.log(JSON.stringify(action === "add"
-      ? addFact(context, { scope: values.scope as FactScope, text: id, ...(values.user !== undefined ? { user: values.user } : {}) })
-      : action === "list" ? listFacts(context, { scope: values.scope as FactScope | undefined, user: values.user,
+      ? await addFact(context, { scope: values.scope as FactScope, text: id, ...(values.user !== undefined ? { user: values.user } : {}) })
+      : action === "list" ? await listFacts(context, { scope: values.scope as FactScope | undefined, user: values.user,
         state: values.state as FactState | "all" | undefined })
-      : action === "confirm" || action === "reject" ? decideFact(context, id, action === "confirm" ? "confirmed" : "rejected")
-      : action === "edit" ? editFact(context, id, text)
-      : action === "history" ? factHistory(context, id)
-      : action === "highlight" ? resolveFactHighlight(context, id, text, positionals[2])
-      : erase ? eraseUserFacts(context, values.user!)
-      : removeFact(context, id)));
+      : action === "confirm" || action === "reject" ? await decideFact(context, id, action === "confirm" ? "confirmed" : "rejected")
+      : action === "edit" ? await editFact(context, id, text)
+      : action === "history" ? await factHistory(context, id)
+      : action === "highlight" ? await resolveFactHighlight(context, id, text, positionals[2])
+      : erase ? await eraseUserFacts(context, values.user!)
+      : await removeFact(context, id)));
     return;
   }
   if (argv[0] === "action") {
@@ -309,7 +309,7 @@ async function main(argv: string[]) {
     }
     // A rejection with the draft flag drafts at once; the rejection and its correction stay recorded if drafting fails.
     const correction = action === "reject" && values.draft
-      ? listCorrections(root, workspace).find((item) => item.actionId === positionals[0]) : undefined;
+      ? (await listCorrections(root, workspace)).find((item) => item.actionId === positionals[0]) : undefined;
     console.log(JSON.stringify(correction ? { ...result, correctionId: correction.id,
       ...await draftAfterCorrection(root, workspace, actor, correction.id) } : result));
     return;
@@ -329,12 +329,12 @@ async function main(argv: string[]) {
     }
     const actor = await authorizeSkillActor(values.root, values.workspace);
     const [root, workspace, id] = [values.root, values.workspace, positionals[0]];
-    console.log(JSON.stringify(factAction ? correctionToFact({ root, workspace, actor }, id, { scope: values.scope as "user" | "workspace", text: values.text! })
-      : action === "list" ? listCorrections(root, workspace)
-      : action === "jobs" ? listDraftingJobs(root, workspace)
-      : action === "show" ? showCorrection(root, workspace, id)
+    console.log(JSON.stringify(factAction ? await correctionToFact({ root, workspace, actor }, id, { scope: values.scope as "user" | "workspace", text: values.text! })
+      : action === "list" ? await listCorrections(root, workspace)
+      : action === "jobs" ? await listDraftingJobs(root, workspace)
+      : action === "show" ? await showCorrection(root, workspace, id)
       : action === "suggest" ? await suggestVariations(root, workspace, actor, id)
-      : action === "drafts" ? listDrafts(root, workspace, { correctionId: id })
+      : action === "drafts" ? await listDrafts(root, workspace, { correctionId: id })
       : await draftFromCorrections(root, workspace, actor, positionals, {
         ...(values.accept ? { accept: values.accept.split(",").map((item) => item.trim()).filter(Boolean) } : {}),
         ...(values["held-out"] ? { heldOut: values["held-out"] } : {}) })));
@@ -344,7 +344,7 @@ async function main(argv: string[]) {
     const { values } = parseArgs({ args: argv.slice(2), options: { root: { type: "string" }, workspace: { type: "string" } } });
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace)) throw new ToolError("invalid_command", skillUsage);
     await authorizeSkillActor(values.root, values.workspace);
-    console.log(JSON.stringify(skillHealth(values.root, values.workspace)));
+    console.log(JSON.stringify(await skillHealth(values.root, values.workspace)));
     return;
   }
   if (argv[0] === "skill" && argv[1] === "threshold") {
@@ -353,8 +353,8 @@ async function main(argv: string[]) {
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace) || positionals.length > 1) throw new ToolError("invalid_command", skillUsage);
     const actor = await authorizeSkillActor(values.root, values.workspace);
     console.log(JSON.stringify(positionals.length
-      ? setDraftThreshold({ root: values.root, workspace: values.workspace, actor }, positionals[0])
-      : { threshold: draftThreshold(values.root, values.workspace) }));
+      ? await setDraftThreshold({ root: values.root, workspace: values.workspace, actor }, positionals[0])
+      : { threshold: await draftThreshold(values.root, values.workspace) }));
     return;
   }
   if (argv[0] === "run" && argv[1] === "correct") {
@@ -363,7 +363,7 @@ async function main(argv: string[]) {
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace) || positionals.length !== 1
       || values.correction === undefined) throw new ToolError("invalid_command", runUsage);
     const actor = await authorizeSkillActor(values.root, values.workspace);
-    const correction = correctRun(values.root, values.workspace, actor, positionals[0], values.correction);
+    const correction = await correctRun(values.root, values.workspace, actor, positionals[0], values.correction);
     // "Correct this" always drafts (variations are suggested and dropped; `mivu correction draft --accept` drafts again with
     // them). --no-draft only records the correction.
     console.log(JSON.stringify(values["no-draft"]

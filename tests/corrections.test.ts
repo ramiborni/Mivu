@@ -79,44 +79,43 @@ const answer = (turn: Turn) => {
 const proposeIssue = () => ({ calls: [{ name: "issueCreate", args: { repo: "mivu", body: { title: "Stale" } } }] });
 
 /** Promotes a skill through the store's own review steps, with a passing replay report for the exact draft. */
-function promoteSkill(root: string, skill: string, draft: string) {
+async function promoteSkill(root: string, skill: string, draft: string) {
   const store = openSkillStore(root, "team-a");
-  try {
-    const proposal = store.propose(skill, draft, "Seed.", "lead-a");
-    store.decide(proposal.id, "approved", "lead-a", null);
-    const approved = store.show(proposal.id);
-    store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: approved.baseRevision,
-      candidateRevision: approved.revision, draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
-    return store.deploy(proposal.id, "lead-a");
-  } finally { store.close(); }
+  const proposal = await store.propose(skill, draft, "Seed.", "lead-a");
+  await store.decide(proposal.id, "approved", "lead-a", null);
+  const approved = await store.show(proposal.id);
+  await store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: approved.baseRevision,
+    candidateRevision: approved.revision, draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
+  return await store.deploy(proposal.id, "lead-a");
+  
 }
 
 test("the requester corrects their run; the record links the run, its question and the skill it used", async () => {
   await withProject(answer, async ({ root }) => {
-    promoteSkill(root, "issue-status", "Say whether the issue is stale.");
+    await promoteSkill(root, "issue-status", "Say whether the issue is stale.");
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    const correction = correctRun(root, "team-a", contributor, run.id, "  Issue 7 has had no activity for 40 days, so it is stale.  ");
+    const correction = await correctRun(root, "team-a", contributor, run.id, "  Issue 7 has had no activity for 40 days, so it is stale.  ");
     expect(correction).toMatchObject({
       workspace: "team-a", source: "run", runId: run.id, actionId: null, author: "dev-a",
       correction: "Issue 7 has had no activity for 40 days, so it is stale.", suggestedBody: null, operation: null,
       draftRequested: true, question: "Is issue 7 stale?", skill: { skill: "issue-status", revision: 1 },
     });
     expect(Number.isNaN(Date.parse(correction.createdAt))).toBe(false);
-    expect(showCorrection(root, "team-a", correction.id)).toEqual(correction);
-    expect(listCorrections(root, "team-a")).toEqual([correction]);
+    expect(await showCorrection(root, "team-a", correction.id)).toEqual(correction);
+    expect(await listCorrections(root, "team-a")).toEqual([correction]);
   });
 }, 30_000);
 
 test("a reviewer may correct any run; another member is refused; bad input and unknown runs are reported", async () => {
   await withProject(answer, async ({ root }) => {
     const run = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
-    expect(() => correctRun(root, "team-a", peer, run.id, "Wrong.")).toThrow(expect.objectContaining({ code: "correction_denied" }));
-    expect(correctRun(root, "team-a", reviewer, run.id, "Wrong.")).toMatchObject({ author: "lead-a", skill: null });
-    expect(() => correctRun(root, "team-a", contributor, "missing", "Wrong.")).toThrow(expect.objectContaining({ code: "run_not_found" }));
-    expect(() => correctRun(root, "team-a", contributor, run.id, "   ")).toThrow(expect.objectContaining({ code: "invalid_correction" }));
-    expect(() => correctRun(root, "team-a", contributor, run.id, "x".repeat(2_001))).toThrow(expect.objectContaining({ code: "invalid_correction" }));
-    expect(() => showCorrection(root, "team-a", "missing")).toThrow(expect.objectContaining({ code: "correction_not_found" }));
-    expect(listCorrections(root, "team-a")).toHaveLength(1);
+    await expect(correctRun(root, "team-a", peer, run.id, "Wrong.")).rejects.toThrow(expect.objectContaining({ code: "correction_denied" }));
+    expect(await correctRun(root, "team-a", reviewer, run.id, "Wrong.")).toMatchObject({ author: "lead-a", skill: null });
+    await expect(correctRun(root, "team-a", contributor, "missing", "Wrong.")).rejects.toThrow(expect.objectContaining({ code: "run_not_found" }));
+    await expect(correctRun(root, "team-a", contributor, run.id, "   ")).rejects.toThrow(expect.objectContaining({ code: "invalid_correction" }));
+    await expect(correctRun(root, "team-a", contributor, run.id, "x".repeat(2_001))).rejects.toThrow(expect.objectContaining({ code: "invalid_correction" }));
+    await expect(showCorrection(root, "team-a", "missing")).rejects.toThrow(expect.objectContaining({ code: "correction_not_found" }));
+    expect(await listCorrections(root, "team-a")).toHaveLength(1);
   });
 }, 30_000);
 
@@ -126,7 +125,7 @@ test("rejecting with a reason, a corrected body and the draft flag stores a corr
     const rejected = await decidePendingAction(root, "team-a", reviewer, run.actionId, "rejected",
       { note: "Label it stale.", suggestedBody: { title: "Stale", labels: ["stale"] }, draft: true });
     expect(rejected).toMatchObject({ state: "rejected", note: "Label it stale." });
-    expect(listCorrections(root, "team-a")).toEqual([expect.objectContaining({
+    expect(await listCorrections(root, "team-a")).toEqual([expect.objectContaining({
       source: "rejection", runId: run.id, actionId: run.actionId, operation: "issueCreate", author: "lead-a",
       correction: "Label it stale.", suggestedBody: { title: "Stale", labels: ["stale"] }, draftRequested: true,
       question: "File the stale issue", skill: null,
@@ -144,10 +143,10 @@ test("rejection options are checked before the action is rejected", async () => 
     await expect(decidePendingAction(root, "team-a", reviewer, run.actionId, "approved", { draft: true } as never))
       .rejects.toMatchObject({ code: "invalid_correction" });
     expect((await showPendingAction(root, "team-a", run.actionId)).state).toBe("pending");
-    expect(listCorrections(root, "team-a")).toEqual([]);
+    expect(await listCorrections(root, "team-a")).toEqual([]);
     // A suggested body without a reason is still a correction; drafting is off unless asked.
     await decidePendingAction(root, "team-a", reviewer, run.actionId, "rejected", { suggestedBody: { title: "Stale issue" } });
-    expect(listCorrections(root, "team-a")).toEqual([expect.objectContaining({ correction: null, draftRequested: false })]);
+    expect(await listCorrections(root, "team-a")).toEqual([expect.objectContaining({ correction: null, draftRequested: false })]);
   });
 }, 30_000);
 
@@ -157,21 +156,21 @@ test("a plain rejection records no correction, and a body-less operation takes n
     await expect(decidePendingAction(root, "team-a", reviewer, first.actionId, "rejected", { suggestedBody: {} }))
       .rejects.toMatchObject({ code: "invalid_correction" });
     await decidePendingAction(root, "team-a", contributor, first.actionId, "rejected");
-    expect(listCorrections(root, "team-a")).toEqual([]);
+    expect(await listCorrections(root, "team-a")).toEqual([]);
   });
 }, 30_000);
 
 test("skill health counts runs that used each active skill and corrections against it", async () => {
   await withProject(answer, async ({ root }) => {
-    expect(skillHealth(root, "team-a")).toEqual([]);
+    expect(await skillHealth(root, "team-a")).toEqual([]);
     const plain = await runWorkspaceAgent(root, "team-a", contributor, "Before any skill");
-    correctRun(root, "team-a", contributor, plain.id, "Unrelated.");
-    promoteSkill(root, "issue-status", "Say whether the issue is stale.");
-    promoteSkill(root, "tone", "Be brief.");
+    await correctRun(root, "team-a", contributor, plain.id, "Unrelated.");
+    await promoteSkill(root, "issue-status", "Say whether the issue is stale.");
+    await promoteSkill(root, "tone", "Be brief.");
     const used = await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?");
     await runWorkspaceAgent(root, "team-a", contributor, "Is issue 8 stale?");
-    correctRun(root, "team-a", contributor, used.id, "It is stale.");
-    expect(skillHealth(root, "team-a")).toEqual([
+    await correctRun(root, "team-a", contributor, used.id, "It is stale.");
+    expect(await skillHealth(root, "team-a")).toEqual([
       { skill: "issue-status", proposalId: expect.any(String), revision: 1, runs: 2, corrections: 1, towardDraft: { corrections: 1, threshold: 3 } },
       { skill: "tone", proposalId: expect.any(String), revision: 1, runs: 0, corrections: 0, towardDraft: { corrections: 0, threshold: 3 } },
     ]);
@@ -186,22 +185,22 @@ const reporting = (turn: Turn) => {
 
 test("a run records the skills the model reports applying, kept only when active (#58)", async () => {
   await withProject(reporting, async ({ root, model }) => {
-    promoteSkill(root, "repo-status", "Call archived repositories **retired**.");
-    promoteSkill(root, "stale-work", "Two weeks idle is stale.");
+    await promoteSkill(root, "repo-status", "Call archived repositories **retired**.");
+    await promoteSkill(root, "stale-work", "Two weeks idle is stale.");
     // An unrelated skill whose name and bold term appear in the question is not counted when the model doesn't report it.
     const unrelated = await runWorkspaceAgent(root, "team-a", contributor, "Is the retired repo-status repo stale? report: none");
     expect(unrelated).toMatchObject({ answer: "Issue 7 is open.", skills: [] });
-    expect(correctRun(root, "team-a", contributor, unrelated.id, "Ask the owner.")).toMatchObject({ skill: null, skills: [] });
+    expect(await correctRun(root, "team-a", contributor, unrelated.id, "Ask the owner.")).toMatchObject({ skill: null, skills: [] });
     // A skill the model followed without echoing its words is counted, and the list stays out of the answer.
     const followed = await runWorkspaceAgent(root, "team-a", contributor, "Anything idle? report: stale-work");
     expect(followed).toMatchObject({ answer: "Issue 7 is open.",
       skills: [{ skill: "stale-work", proposalId: expect.any(String), revision: 1 }] });
-    expect(correctRun(root, "team-a", contributor, followed.id, "Thirty days.")).toMatchObject({ skill: { skill: "stale-work" } });
+    expect(await correctRun(root, "team-a", contributor, followed.id, "Thirty days.")).toMatchObject({ skill: { skill: "stale-work" } });
     // Unknown names are dropped; so are skills that are not active.
     expect((await runWorkspaceAgent(root, "team-a", contributor, "Issue 7? report: made-up, repo-status")).skills)
       .toMatchObject([{ skill: "repo-status" }]);
     const store = openSkillStore(root, "team-a");
-    try { store.propose("draft-only", "Not yet approved.", "Seed.", "lead-a"); } finally { store.close(); }
+    await store.propose("draft-only", "Not yet approved.", "Seed.", "lead-a");
     expect((await runWorkspaceAgent(root, "team-a", contributor, "Issue 7? report: draft-only")).skills).toEqual([]);
     // No list at all means no skills used.
     expect((await runWorkspaceAgent(root, "team-a", contributor, "Issue 7, stale-work?")).skills).toEqual([]);
@@ -213,7 +212,7 @@ test("a run records the skills the model reports applying, kept only when active
 test("a run that ends at a proposed write records the skills reported with the write (#58)", async () => {
   const reply = () => ({ ...proposeIssue(), text: "Skills used: issue-status" });
   await withProject(reply, async ({ root }) => {
-    promoteSkill(root, "issue-status", "File stale issues.");
+    await promoteSkill(root, "issue-status", "File stale issues.");
     const run = await runWorkspaceAgent(root, "team-a", contributor, "File the stale issue");
     expect(run).toMatchObject({ status: "pending_action", skills: [{ skill: "issue-status", revision: 1 }] });
     expect(run).not.toHaveProperty("reportedSkills");
@@ -298,25 +297,25 @@ test("runtime routes correct runs, list corrections and skill health with 0.2 st
 test("corrections count toward a draft of the exact revision they were made on, until a draft or a fact uses them (#82)", async () => {
   await withProject(answer, async ({ root, env }) => {
     // A run with no skill never counts.
-    correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, "Hello")).id, "No skill here.");
-    const first = promoteSkill(root, "issue-status", "Say whether the issue is stale.");
-    const toward = () => skillHealth(root, "team-a").find((item) => item.skill === "issue-status")!.towardDraft;
-    const correct = async (text: string) => correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?")).id, text);
+    await correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, "Hello")).id, "No skill here.");
+    const first = await promoteSkill(root, "issue-status", "Say whether the issue is stale.");
+    const toward = async () => (await skillHealth(root, "team-a")).find((item) => item.skill === "issue-status")!.towardDraft;
+    const correct = async (text: string) => await correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?")).id, text);
     const a = await correct("Thirty days idle is stale.");
     const b = await correct("Thirty days, not forty.");
     const c = await correct("I am away until March.");
-    expect(toward()).toEqual({ corrections: 3, threshold: 3 });
+    expect(await toward()).toEqual({ corrections: 3, threshold: 3 });
 
     // Turned into a fact: no longer counted. Drafted by hand: no longer counted.
-    correctionToFact({ root, workspace: "team-a", actor: reviewer }, c.id, { scope: "user", text: "Dev A is away until March" });
+    await correctionToFact({ root, workspace: "team-a", actor: reviewer }, c.id, { scope: "user", text: "Dev A is away until March" });
     await draftFromCorrection(root, "team-a", contributor, b.id);
-    expect(correctionsTowardDraft(root, "team-a", first).map(({ id }) => id)).toEqual([a.id]);
+    expect((await correctionsTowardDraft(root, "team-a", first)).map(({ id }) => id)).toEqual([a.id]);
 
     // A new revision starts the count again: corrections on the old one stay with it.
-    promoteSkill(root, "issue-status", "Say whether the issue is stale. Thirty days idle is stale.");
-    expect(toward()).toEqual({ corrections: 0, threshold: 3 });
+    await promoteSkill(root, "issue-status", "Say whether the issue is stale. Thirty days idle is stale.");
+    expect(await toward()).toEqual({ corrections: 0, threshold: 3 });
     await correct("Count weekends too.");
-    expect(toward().corrections).toBe(1);
+    expect((await toward()).corrections).toBe(1);
 
     // Reviewers set the threshold; 0 turns automatic drafting off; members may read it.
     const cli = async (args: string[], token: string) => {
@@ -329,6 +328,6 @@ test("corrections count toward a draft of the exact revision they were made on, 
     expect(await cli(["5"], "co-dev")).toMatchObject({ error: "skill_review_denied" });
     expect(await cli(["21"], "co-lead")).toMatchObject({ error: "invalid_threshold" });
     expect(await cli(["0"], "co-lead")).toEqual({ threshold: 0, updatedBy: "lead-a" });
-    expect(toward()).toEqual({ corrections: 1, threshold: 0 });
+    expect(await toward()).toEqual({ corrections: 1, threshold: 0 });
   });
 }, 90_000);

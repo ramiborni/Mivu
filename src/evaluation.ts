@@ -53,8 +53,8 @@ async function loadCases(file: string) {
   return { cases, digest: createHash("sha256").update(text).digest("hex") };
 }
 
-function references(root: string, workspace: string): SkillReference[] {
-  return activeSkills(root, workspace).map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
+async function references(root: string, workspace: string): Promise<SkillReference[]> {
+  return (await activeSkills(root, workspace)).map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
 }
 
 function usageTotals(calls: (ModelUsage | null)[], rates?: Rate) {
@@ -110,8 +110,8 @@ export async function evaluateWorkspaceLearning(config: EvaluationConfiguration)
   } catch (error) {
     if (!(error instanceof ToolError) || error.code !== "skill_access_denied") throw error;
   }
-  const active = references(root, workspace);
-  if (!active.length || references(root, controlWorkspace).length) {
+  const active = await references(root, workspace);
+  if (!active.length || (await references(root, controlWorkspace)).length) {
     throw new ToolError("invalid_evaluation_skills", "Promote a skill in the target workspace and use a control workspace without one.");
   }
 

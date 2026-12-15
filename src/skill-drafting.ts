@@ -1,9 +1,8 @@
-import { Database } from "bun:sqlite";
 import type { RecordedFact } from "./memory";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import type { LoopOutcome, Step } from "./agent-loop";
 import { clock } from "./clock";
+import { collections, records } from "./records";
 import { showCorrection, type Correction, type CorrectedSkill } from "./corrections";
 import type { Expectation } from "./expectations";
 import { isRecord, ToolError } from "./http-tool";
@@ -95,34 +94,12 @@ export type DraftContext = {
 };
 type OtherCorrection = Pick<DraftContext, "correction" | "trace" | "fixCase">;
 
-function open(root: string) {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, trace TEXT NOT NULL)");
-  db.run("CREATE TABLE IF NOT EXISTS correction_variations (correctionId TEXT NOT NULL, workspace TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (workspace, correctionId))");
-  db.run("CREATE TABLE IF NOT EXISTS correction_reads (correctionId TEXT NOT NULL, workspace TEXT NOT NULL, fixtures TEXT NOT NULL, PRIMARY KEY (workspace, correctionId))");
-  db.run("CREATE TABLE IF NOT EXISTS skill_drafts (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, correctionId TEXT NOT NULL, proposalId TEXT, record TEXT NOT NULL)");
-  return db;
-}
-
-function withDb<T>(root: string, fn: (db: Database) => T): T {
-  const db = open(root);
-  try { return fn(db); } finally { db.close(); }
-}
-
-function savedReads(db: Database, workspace: string, correctionId: string): unknown[] {
-  const row = db.query<{ fixtures: string }, [string, string]>(
-    "SELECT fixtures FROM correction_reads WHERE workspace = ? AND correctionId = ?").get(workspace, correctionId);
-  return row ? JSON.parse(row.fixtures) : [];
-}
+const correctionReads = (root: string) => records<{ fixtures: unknown[] }>(root, collections.reads);
 
 /** Saves reads performed for the fix case or a variation, merged with what another draft of this correction saved. */
-function saveCorrectionReads(root: string, workspace: string, correctionId: string, reads: Fixture[]) {
+async function saveCorrectionReads(root: string, workspace: string, correctionId: string, reads: Fixture[]) {
   if (!reads.length) return;
-  withDb(root, (db) => db.transaction(() => {
-    db.run("INSERT OR REPLACE INTO correction_reads (correctionId, workspace, fixtures) VALUES (?, ?, ?)",
-      [correctionId, workspace, JSON.stringify(mergeFixtures(savedReads(db, workspace, correctionId), reads))]);
-  })());
+  await correctionReads(root).merge(workspace, correctionId, (current) => ({ fixtures: mergeFixtures(current?.fixtures ?? [], reads) }));
 }
 
 /** Opens the workspace model with a spending tally; the cap (MIVU_MODEL_MAX_USD) covers every call made through it. */
@@ -188,10 +165,10 @@ function fixExpectation(correction: Correction): Expectation {
 }
 
 async function loadContext(root: string, workspace: string, correction: Correction, heldOutFile?: string): Promise<DraftContext> {
-  const { run, reads } = withDb(root, (db) => ({ run: db.query<{ trace: string }, [string, string]>(
-    "SELECT trace FROM agent_runs WHERE workspace = ? AND id = ?").get(workspace, correction.runId), reads: savedReads(db, workspace, correction.id) }));
+  const run = await records<Record<string, unknown>>(root, collections.runs).get(workspace, correction.runId);
+  const reads = (await correctionReads(root).get(workspace, correction.id))?.fixtures ?? [];
   if (!run) throw new ToolError("run_not_found", "The corrected run is no longer visible in the workspace.");
-  const trace = JSON.parse(run.trace) as Partial<LoopOutcome> & { startedAt?: string; actor?: string; memory?: { facts?: RecordedFact[] } };
+  const trace = run as Partial<LoopOutcome> & { startedAt?: string; actor?: string; memory?: { facts?: RecordedFact[] } };
   // The fix case replays with the facts the corrected run had, not with today's memory (#79).
   const facts = Array.isArray(trace.memory?.facts) && trace.memory.facts.length ? { facts: trace.memory.facts } : {};
   const steps = Array.isArray(trace.steps) ? trace.steps as Step[] : [];
@@ -199,9 +176,7 @@ async function loadContext(root: string, workspace: string, correction: Correcti
   // The revision target is fixed by the run: the first active skill it used, else a new skill named after the correction.
   let base: DraftContext["base"] = null;
   if (correction.skill) {
-    const store = openSkillStore(root, workspace);
-    try { base = { ref: correction.skill, draft: store.show(correction.skill.proposalId).draft }; }
-    finally { store.close(); }
+    base = { ref: correction.skill, draft: (await openSkillStore(root, workspace).show(correction.skill.proposalId)).draft };
   }
   const question = correction.question!;
   return heldOutCases(root, workspace, heldOutFile).then((heldOut) => ({
@@ -317,12 +292,12 @@ export async function draftRound(context: DraftContext, input: {
     for (const other of others) {
       const reads = fetched[other.fixCase.id] ?? [];
       other.fixCase.fixtures = mergeFixtures(other.fixCase.fixtures, reads);
-      saveCorrectionReads(context.root, context.workspace, other.correction.id, reads);
+      await saveCorrectionReads(context.root, context.workspace, other.correction.id, reads);
     }
     const otherIds = new Set(others.map((other) => other.fixCase.id));
     const reads = Object.entries(fetched).filter(([id]) => !otherIds.has(id)).flatMap(([, items]) => items);
     context.fixCase.fixtures = mergeFixtures(context.fixCase.fixtures, reads);
-    saveCorrectionReads(context.root, context.workspace, context.correction.id, reads);
+    await saveCorrectionReads(context.root, context.workspace, context.correction.id, reads);
     cases.fix = result(replay.cases[0]);
     if (others.length) cases.fixes = replay.cases.slice(1, 1 + others.length).map(result);
     cases.variations = replay.cases.slice(1 + others.length).map(result);
@@ -355,16 +330,16 @@ export function failingCases(round: Round): FailingCase[] {
 
 /** Suggests (once) and returns the variations for a correction. Stored, so the reviewer accepts or drops a fixed list. */
 export async function suggestVariations(root: string, workspace: string, actor: SkillActor, correctionId: string, model?: Model) {
-  const correction = showCorrection(root, workspace, correctionId);
+  const correction = await showCorrection(root, workspace, correctionId);
   authorize(correction, actor);
-  const stored = withDb(root, (db) => db.query<{ record: string }, [string, string]>(
-    "SELECT record FROM correction_variations WHERE workspace = ? AND correctionId = ?").get(workspace, correctionId));
-  if (stored) return JSON.parse(stored.record) as { correctionId: string; variations: Variation[] };
+  const suggested = records<{ correctionId: string; variations: Variation[] }>(root, collections.variations);
+  const stored = await suggested.get(workspace, correctionId);
+  if (stored) return stored;
   const context = await loadContext(root, workspace, correction);
   const variations = await suggest(context, model ?? openModel());
   const record = { correctionId, variations };
-  withDb(root, (db) => db.run("INSERT OR IGNORE INTO correction_variations (correctionId, workspace, record) VALUES (?, ?, ?)",
-    [correctionId, workspace, JSON.stringify(record)]));
+  // Another draft may have stored its suggestions first: the reviewer sees one fixed list either way.
+  if (!await suggested.insert(workspace, correctionId, record)) return (await suggested.get(workspace, correctionId))!;
   return record;
 }
 
@@ -388,7 +363,7 @@ export async function draftFromCorrections(root: string, workspace: string, acto
     throw new ToolError("invalid_request", "Supply one or more different correction IDs.");
   }
   const [correctionId] = correctionIds;
-  const corrections = correctionIds.map((id) => showCorrection(root, workspace, id));
+  const corrections = await Promise.all(correctionIds.map((id) => showCorrection(root, workspace, id)));
   // Before any model call: a rejection without the draft flag never reaches the model.
   for (const item of corrections) authorize(item, actor);
   const [correction, ...rest] = corrections;
@@ -434,14 +409,11 @@ export async function draftFromCorrections(root: string, workspace: string, acto
   const round = rounds.at(-1)!;
   let proposalId: string | null = null;
   if (round.passed) {
-    const store = openSkillStore(root, workspace);
-    try {
-      const summary = rest.length
-        ? "Drafted from " + corrections.length + " corrections: " + corrections.map((item) => item.id + ": " + (item.correction ?? "rejected " + item.operation)).join("; ")
-        : "Drafted from correction " + correction.id + ": " + (correction.correction ?? "rejected " + correction.operation);
-      proposalId = store.propose(context.skill, round.draft, summary.slice(0, 4_000), options.proposedBy ?? actor.id).id;
-    } finally { store.close(); }
-    recordLearning(root, workspace, { proposalId, correctionId, draft: round.draft, steps: context.trace.steps, fixCase: context.fixCase,
+    const summary = rest.length
+      ? "Drafted from " + corrections.length + " corrections: " + corrections.map((item) => item.id + ": " + (item.correction ?? "rejected " + item.operation)).join("; ")
+      : "Drafted from correction " + correction.id + ": " + (correction.correction ?? "rejected " + correction.operation);
+    proposalId = (await openSkillStore(root, workspace).propose(context.skill, round.draft, summary.slice(0, 4_000), options.proposedBy ?? actor.id)).id;
+    await recordLearning(root, workspace, { proposalId, correctionId, draft: round.draft, steps: context.trace.steps, fixCase: context.fixCase,
       ...(others.length ? { more: others.map((other) => ({ correctionId: other.correction.id, steps: other.trace.steps, fixCase: other.fixCase })) } : {}) });
   }
   const record: DraftRecord = {
@@ -450,17 +422,15 @@ export async function draftFromCorrections(root: string, workspace: string, acto
     createdBy: actor.id, createdAt: new Date(clock.now()).toISOString(), model: model.model, rounds,
     ...(stopped ? { stopped } : {}),
   };
-  withDb(root, (db) => db.run("INSERT INTO skill_drafts (id, workspace, correctionId, proposalId, record) VALUES (?, ?, ?, ?, ?)",
-    [record.id, workspace, correctionId, proposalId, JSON.stringify(record)]));
+  await records<DraftRecord>(root, collections.drafts).insert(workspace, record.id, record);
   return record;
 }
 
 /** Drafting records, newest first: all of a correction's, or the one that produced a proposal. */
-export function listDrafts(root: string, workspace: string, filter: { correctionId?: string; proposalId?: string } = {}): DraftRecord[] {
-  return withDb(root, (db) => db.query<{ record: string }, [string]>("SELECT record FROM skill_drafts WHERE workspace = ? ORDER BY rowid DESC")
-    .all(workspace).map(({ record }) => JSON.parse(record) as DraftRecord)
+export async function listDrafts(root: string, workspace: string, filter: { correctionId?: string; proposalId?: string } = {}): Promise<DraftRecord[]> {
+  return (await records<DraftRecord>(root, collections.drafts).list(workspace))
     .filter((record) => (!filter.correctionId || (record.correctionIds ?? [record.correctionId]).includes(filter.correctionId))
-      && (!filter.proposalId || record.proposalId === filter.proposalId)));
+      && (!filter.proposalId || record.proposalId === filter.proposalId));
 }
 
 /**

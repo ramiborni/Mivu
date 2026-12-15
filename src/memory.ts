@@ -1,11 +1,11 @@
-import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { ToolError } from "./http-tool";
 import type { SkillActor, WorkspaceContext } from "./skill-policy";
 import type { Step } from "./agent-loop";
 import { traceValues } from "./skill-learning";
 import { clock } from "./clock";
+import { collections, serialized, useDocuments } from "./records";
+import type { DocumentRepository, DocumentWrite } from "./store/types";
 
 /**
  * Memory: short facts about a user or about the workspace, kept apart from skills (#78).
@@ -48,20 +48,6 @@ export function memoryLimits() {
   };
 }
 
-function open(root: string) {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("CREATE TABLE IF NOT EXISTS memory_facts (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, scope TEXT NOT NULL, " +
-    "userId TEXT, state TEXT NOT NULL, record TEXT NOT NULL)");
-  db.run("CREATE INDEX IF NOT EXISTS memory_facts_scope ON memory_facts (workspace, scope, userId, state)");
-  return db;
-}
-
-function withDb<T>(root: string, fn: (db: Database) => T): T {
-  const db = open(root);
-  try { return db.transaction(() => fn(db)).immediate(); } finally { db.close(); }
-}
-
 /** Checks fact text: trimmed, one line, 1 to 280 characters. */
 export function readFactText(text: unknown): string {
   const value = typeof text === "string" ? text.trim() : "";
@@ -75,9 +61,6 @@ export function readFactText(text: unknown): string {
 const now = () => new Date(clock.now()).toISOString();
 const show = ({ history: _history, ...fact }: Stored): Fact => fact;
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-/** Newest first: by last change, then by insertion order. */
-const newestFirst = (rows: { record: string }[]) => rows.map(({ record }) => JSON.parse(record) as Stored)
-  .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
 /** Who may confirm (and therefore add confirmed, or edit without new review) a fact. */
 function mayConfirm(actor: SkillActor, fact: Pick<Fact, "scope" | "userId">) {
@@ -91,48 +74,49 @@ function mayChange(actor: SkillActor, fact: Pick<Fact, "scope" | "userId">) {
   return actor.role === "reviewer" || (fact.scope === "user" && fact.userId === actor.id);
 }
 
-function load(db: Database, workspace: string, id: string): Stored {
-  const row = db.query<{ record: string }, [string, string]>("SELECT record FROM memory_facts WHERE workspace = ? AND id = ?").get(workspace, id);
-  if (!row) throw new ToolError("fact_not_found", "No fact with this ID is visible in the workspace.");
-  return JSON.parse(row.record);
+/** The workspace's facts as stored, newest change first. */
+async function loadAll(documents: DocumentRepository, workspace: string): Promise<{ fact: Stored; version: number }[]> {
+  return (await documents.list<Stored>(collections.facts, workspace)).map(({ record, version }) => ({ fact: record, version }))
+    .sort((a, b) => b.fact.updatedAt.localeCompare(a.fact.updatedAt));
 }
-function visible(db: Database, actor: SkillActor, workspace: string, id: string): Stored {
-  const fact = load(db, workspace, id);
-  if (!maySee(actor, fact)) throw new ToolError("fact_not_found", "No fact with this ID is visible in the workspace.");
+
+/**
+ * One change to the workspace's facts. `decide` sees every fact (to check limits and duplicates) and returns the fact
+ * to store; the change is applied alone in the workspace (see `serialized`), as one SQLite transaction used to be.
+ */
+function changeFacts(root: string, workspace: string, decide: (facts: Stored[]) => Stored): Promise<Fact> {
+  return serialized(root, workspace, collections.facts, async (documents) => {
+    const next = decide((await loadAll(documents, workspace)).map(({ fact }) => fact));
+    return { writes: [{ op: "put", collection: collections.facts, workspace, id: next.id, record: next }], result: show(next) };
+  });
+}
+
+function visible(facts: Stored[], actor: SkillActor, id: string): Stored {
+  const fact = facts.find((item) => item.id === id);
+  if (!fact || !maySee(actor, fact)) throw new ToolError("fact_not_found", "No fact with this ID is visible in the workspace.");
   return fact;
-}
-function save(db: Database, workspace: string, fact: Stored) {
-  db.run("INSERT INTO memory_facts (id, workspace, scope, userId, state, record) VALUES (?, ?, ?, ?, ?, ?) " +
-    "ON CONFLICT (id) DO UPDATE SET state = excluded.state, record = excluded.record",
-  [fact.id, workspace, fact.scope, fact.userId, fact.state, JSON.stringify(fact)]);
-}
-function count(db: Database, workspace: string, where: string, ...args: string[]) {
-  return db.query<{ n: number }, string[]>("SELECT COUNT(*) AS n FROM memory_facts WHERE workspace = ? AND " + where).get(workspace, ...args)!.n;
 }
 
 /** Refuses a state change that would pass a limit. Nothing is ever evicted to make room. */
-function checkLimit(db: Database, workspace: string, fact: Pick<Fact, "scope" | "userId">, state: "proposed" | "confirmed") {
+function checkLimit(facts: Stored[], fact: Pick<Fact, "scope" | "userId">, state: "proposed" | "confirmed") {
   const limits = memoryLimits();
   if (state === "proposed") {
-    if (count(db, workspace, "state = 'proposed'") >= limits.proposed) {
+    if (facts.filter((item) => item.state === "proposed").length >= limits.proposed) {
       throw new ToolError("memory_limit_reached", `The workspace already has ${limits.proposed} facts waiting for confirmation.`);
     }
     return;
   }
-  const [used, limit] = fact.scope === "user"
-    ? [count(db, workspace, "scope = 'user' AND userId = ? AND state = 'confirmed'", fact.userId!), limits.userFacts]
-    : [count(db, workspace, "scope = 'workspace' AND state = 'confirmed'"), limits.workspaceFacts];
-  if (used >= limit) {
+  const confirmed = facts.filter((item) => item.state === "confirmed" && item.scope === fact.scope && (fact.scope === "workspace" || item.userId === fact.userId));
+  const limit = fact.scope === "user" ? limits.userFacts : limits.workspaceFacts;
+  if (confirmed.length >= limit) {
     throw new ToolError("memory_limit_reached", fact.scope === "user"
       ? `This user already has ${limit} confirmed facts. Remove one first.` : `The workspace already has ${limit} confirmed facts. Remove one first.`);
   }
 }
 
-function refuseDuplicate(db: Database, workspace: string, fact: Pick<Fact, "scope" | "userId" | "text">, except?: string) {
-  const rows = db.query<{ id: string; record: string }, [string, string, string | null]>(
-    "SELECT id, record FROM memory_facts WHERE workspace = ? AND scope = ? AND userId IS ? AND state IN ('proposed', 'confirmed')")
-    .all(workspace, fact.scope, fact.userId);
-  const match = rows.find((row) => row.id !== except && sameText((JSON.parse(row.record) as Fact).text, fact.text));
+function refuseDuplicate(facts: Stored[], fact: Pick<Fact, "scope" | "userId" | "text">, except?: string) {
+  const match = facts.find((item) => item.id !== except && item.scope === fact.scope && item.userId === fact.userId
+    && (item.state === "proposed" || item.state === "confirmed") && sameText(item.text, fact.text));
   if (match) throw new ToolError("fact_duplicate", "The same fact is already stored or waiting for confirmation (" + match.id + ").");
 }
 
@@ -142,7 +126,7 @@ export type AddFact = { scope: FactScope; text: string; user?: string; source?: 
  * Adds a fact. A user fact is about `user` (default: the actor); a member may add facts only about themselves, a
  * reviewer about anyone. The fact is confirmed at once when the actor may confirm it, and proposed otherwise.
  */
-export function addFact({ root, workspace, actor }: WorkspaceContext, input: AddFact): Fact {
+export function addFact({ root, workspace, actor }: WorkspaceContext, input: AddFact): Promise<Fact> {
   if (input.scope !== "user" && input.scope !== "workspace") throw new ToolError("invalid_fact", "The scope is user or workspace.");
   const text = readFactText(input.text);
   const userId = input.scope === "user" ? input.user ?? actor.id : null;
@@ -154,24 +138,23 @@ export function addFact({ root, workspace, actor }: WorkspaceContext, input: Add
   const source = input.source ?? { kind: "person" as const };
   // A fact the model proposes always waits for confirmation, whoever ran the model.
   const state = source.kind === "person" && mayConfirm(actor, target) ? "confirmed" : "proposed";
-  return withDb(root, (db) => {
-    refuseDuplicate(db, workspace, { ...target, text });
-    checkLimit(db, workspace, target, state);
+  return changeFacts(root, workspace, (facts) => {
+    refuseDuplicate(facts, { ...target, text });
+    checkLimit(facts, target, state);
     const at = now();
     const highlights = (input.highlights ?? []).filter((item) => text.includes(item.value))
       .map((item, index) => ({ id: "h" + (index + 1), ...item, decision: null, decidedBy: null }));
     const fact: Stored = { id: "fact-" + randomUUID(), ...target, text, state, source, createdBy: actor.id, createdAt: at, updatedAt: at,
       ...(highlights.length ? { highlights } : {}),
       history: [{ event: "added", actor: actor.id, at, text }, ...(state === "confirmed" ? [{ event: "confirmed" as const, actor: actor.id, at }] : [])] };
-    save(db, workspace, fact);
-    return show(fact);
+    return fact;
   });
 }
 
 /** Confirms or rejects a proposed fact: a reviewer for workspace facts, the user for their own. */
-export function decideFact({ root, workspace, actor }: WorkspaceContext, id: string, decision: "confirmed" | "rejected"): Fact {
-  return withDb(root, (db) => {
-    const fact = visible(db, actor, workspace, id);
+export function decideFact({ root, workspace, actor }: WorkspaceContext, id: string, decision: "confirmed" | "rejected"): Promise<Fact> {
+  return changeFacts(root, workspace, (facts) => {
+    const fact = visible(facts, actor, id);
     if (!mayConfirm(actor, fact)) {
       throw new ToolError("fact_denied", fact.scope === "workspace" ? "A workspace reviewer must decide on a workspace fact." : "Only the user this fact is about may decide on it.");
     }
@@ -181,11 +164,10 @@ export function decideFact({ root, workspace, actor }: WorkspaceContext, id: str
       throw new ToolError("highlights_unresolved", "Keep or remove each highlighted value before confirming: "
         + open.map((item) => item.id + " " + JSON.stringify(item.value)).join(", ") + ".");
     }
-    if (decision === "confirmed") checkLimit(db, workspace, fact, "confirmed");
+    if (decision === "confirmed") checkLimit(facts, fact, "confirmed");
     const at = now();
     const next: Stored = { ...fact, state: decision, updatedAt: at, history: [...fact.history, { event: decision, actor: actor.id, at }] };
-    save(db, workspace, next);
-    return show(next);
+    return next;
   });
 }
 
@@ -193,23 +175,22 @@ export function decideFact({ root, workspace, actor }: WorkspaceContext, id: str
  * Changes a fact's text. The user may edit their own facts and reviewers any fact. An edit by someone who may confirm
  * the fact keeps it confirmed; otherwise the edited fact waits for confirmation again.
  */
-export function editFact({ root, workspace, actor }: WorkspaceContext, id: string, text: string): Fact {
+export function editFact({ root, workspace, actor }: WorkspaceContext, id: string, text: string): Promise<Fact> {
   const value = readFactText(text);
-  return withDb(root, (db) => {
-    const fact = visible(db, actor, workspace, id);
+  return changeFacts(root, workspace, (facts) => {
+    const fact = visible(facts, actor, id);
     if (!mayChange(actor, fact)) throw new ToolError("fact_denied", "Only the user this fact is about or a reviewer may edit it.");
     if (fact.state !== "proposed" && fact.state !== "confirmed") throw new ToolError("fact_not_editable", "Only a proposed or confirmed fact can be edited.");
-    refuseDuplicate(db, workspace, { ...fact, text: value }, fact.id);
+    refuseDuplicate(facts, { ...fact, text: value }, fact.id);
     const state = fact.state === "confirmed" && mayConfirm(actor, fact) ? "confirmed" : "proposed";
-    if (state === "proposed" && fact.state !== "proposed") checkLimit(db, workspace, fact, "proposed");
+    if (state === "proposed" && fact.state !== "proposed") checkLimit(facts, fact, "proposed");
     const at = now();
     // A highlighted value the edit took out needs no decision any more.
     const highlights = fact.highlights?.map((item) => item.decision || value.includes(item.value) ? item
       : { ...item, decision: "remove" as const, decidedBy: actor.id });
     const next: Stored = { ...fact, text: value, state, updatedAt: at, ...(highlights ? { highlights } : {}),
       history: [...fact.history, { event: "edited", actor: actor.id, at, text: value }] };
-    save(db, workspace, next);
-    return show(next);
+    return next;
   });
 }
 
@@ -217,10 +198,10 @@ export function editFact({ root, workspace, actor }: WorkspaceContext, id: strin
  * Keeps or removes a highlighted value on a proposed fact. Whoever may confirm the fact decides. Remove takes the value
  * out of the text (the text must still say something); the change is kept in the fact's history as an edit.
  */
-export function resolveFactHighlight({ root, workspace, actor }: WorkspaceContext, id: string, highlightId: string, decision: string): Fact {
-  if (decision !== "keep" && decision !== "remove") throw new ToolError("invalid_request", "Resolve a highlight with keep or remove.");
-  return withDb(root, (db) => {
-    const fact = visible(db, actor, workspace, id);
+export function resolveFactHighlight({ root, workspace, actor }: WorkspaceContext, id: string, highlightId: string, decision: string): Promise<Fact> {
+  if (decision !== "keep" && decision !== "remove") return Promise.reject(new ToolError("invalid_request", "Resolve a highlight with keep or remove."));
+  return changeFacts(root, workspace, (facts) => {
+    const fact = visible(facts, actor, id);
     const highlight = fact.highlights?.find((item) => item.id === highlightId);
     if (!highlight) throw new ToolError("highlight_not_found", "No highlighted value with this ID is on the fact.");
     if (!mayConfirm(actor, fact)) throw new ToolError("fact_denied", "Only whoever may confirm this fact may resolve its highlights.");
@@ -236,21 +217,19 @@ export function resolveFactHighlight({ root, workspace, actor }: WorkspaceContex
     }
     const next: Stored = { ...fact, text, updatedAt: at, history,
       highlights: fact.highlights!.map((item) => item.id === highlightId ? { ...item, decision, decidedBy: actor.id } : item) };
-    save(db, workspace, next);
-    return show(next);
+    return next;
   });
 }
 
 /** Removes a fact from use, keeping its history: the user for their own facts, reviewers for any fact. */
-export function removeFact({ root, workspace, actor }: WorkspaceContext, id: string): Fact {
-  return withDb(root, (db) => {
-    const fact = visible(db, actor, workspace, id);
+export function removeFact({ root, workspace, actor }: WorkspaceContext, id: string): Promise<Fact> {
+  return changeFacts(root, workspace, (facts) => {
+    const fact = visible(facts, actor, id);
     if (!mayChange(actor, fact)) throw new ToolError("fact_denied", "Only the user this fact is about or a reviewer may remove it.");
-    if (fact.state === "removed") return show(fact);
+    if (fact.state === "removed") return fact;
     const at = now();
     const next: Stored = { ...fact, state: "removed", updatedAt: at, history: [...fact.history, { event: "removed", actor: actor.id, at }] };
-    save(db, workspace, next);
-    return show(next);
+    return next;
   });
 }
 
@@ -258,27 +237,28 @@ export function removeFact({ root, workspace, actor }: WorkspaceContext, id: str
  * Erases every fact about a user, history included, so nothing of their text remains. The user may erase their own
  * facts and a reviewer anyone's. Returns the erased fact IDs, which is all a run trace keeps of them afterwards.
  */
-export function eraseUserFacts({ root, workspace, actor }: WorkspaceContext, userId: string): { userId: string; erased: string[] } {
+export async function eraseUserFacts({ root, workspace, actor }: WorkspaceContext, userId: string): Promise<{ userId: string; erased: string[] }> {
   if (userId !== actor.id && actor.role !== "reviewer") throw new ToolError("fact_denied", "Only the user or a reviewer may erase a user's facts.");
-  return withDb(root, (db) => {
-    const ids = db.query<{ id: string }, [string, string]>("SELECT id FROM memory_facts WHERE workspace = ? AND scope = 'user' AND userId = ?")
-      .all(workspace, userId).map(({ id }) => id);
-    db.run("DELETE FROM memory_facts WHERE workspace = ? AND scope = 'user' AND userId = ?", [workspace, userId]);
-    scrubRecorded(db, workspace, new Set(ids));
-    return { userId, erased: ids };
+  return serialized(root, workspace, collections.facts, async (documents) => {
+    const ids = (await loadAll(documents, workspace)).filter(({ fact }) => fact.scope === "user" && fact.userId === userId).map(({ fact }) => fact.id);
+    const writes: DocumentWrite[] = ids.map((id) => ({ op: "remove", collection: collections.facts, workspace, id }));
+    writes.push(...await scrubRecorded(documents, workspace, new Set(ids)));
+    return { writes, result: { userId, erased: ids } };
   });
 }
 
 /**
- * Records that may hold a copy of a fact's text: run traces, and the replay cases built from them (draft records,
- * learning records, held-out cases). Each is a JSON column keyed by workspace.
+ * Areas whose records may hold a copy of a fact's text: run traces, and the replay cases built from them (draft records,
+ * learning records, held-out cases).
  */
-const recordedFactColumns = [["agent_runs", "trace"], ["skill_drafts", "record"], ["skill_learning", "record"], ["held_out_cases", "record"]] as const;
+const recordedFactAreas = [collections.runs, collections.drafts, collections.learning, collections.heldOut];
 
-/** Replaces every recorded copy of the given facts with `{ id, scope, removed: true }`, so only their IDs remain. */
-function scrubRecorded(db: Database, workspace: string, ids: ReadonlySet<string>) {
-  if (!ids.size) return;
-  const tables = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => name));
+/**
+ * The writes that replace every recorded copy of the given facts with `{ id, scope, removed: true }`, so only their IDs
+ * remain. Each is conditional on the record's version, so the erasure is planned again if one changed meanwhile.
+ */
+async function scrubRecorded(documents: DocumentRepository, workspace: string, ids: ReadonlySet<string>): Promise<DocumentWrite[]> {
+  if (!ids.size) return [];
   const scrub = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(scrub);
     if (!value || typeof value !== "object") return value;
@@ -286,15 +266,15 @@ function scrubRecorded(db: Database, workspace: string, ids: ReadonlySet<string>
     if (typeof record.id === "string" && ids.has(record.id) && "text" in record) return { id: record.id, scope: record.scope, removed: true };
     return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, scrub(item)]));
   };
-  for (const [table, column] of recordedFactColumns) {
-    if (!tables.has(table)) continue;
-    const rows = db.query<{ rowid: number; value: string }, [string]>(
-      `SELECT rowid, ${column} AS value FROM ${table} WHERE workspace = ? AND ${column} LIKE '%"fact-%'`).all(workspace);
-    for (const row of rows) {
-      if (![...ids].some((id) => row.value.includes(id))) continue;
-      db.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, [JSON.stringify(scrub(JSON.parse(row.value))), row.rowid]);
+  const writes: DocumentWrite[] = [];
+  for (const collection of recordedFactAreas) {
+    for (const entry of await documents.list(collection, workspace)) {
+      const text = JSON.stringify(entry.record);
+      if (![...ids].some((id) => text.includes(id))) continue;
+      writes.push({ op: "update", collection, workspace, id: entry.id, version: entry.version, record: scrub(entry.record) });
     }
   }
+  return writes;
 }
 
 export type FactFilter = { scope?: FactScope; user?: string; state?: FactState | "all" };
@@ -303,17 +283,16 @@ export type FactFilter = { scope?: FactScope; user?: string; state?: FactState |
  * Facts the actor may see, newest first. By default only proposed and confirmed facts are listed; `state` narrows it
  * or, with `all`, includes rejected and removed ones.
  */
-export function listFacts({ root, workspace, actor }: WorkspaceContext, filter: FactFilter = {}): Fact[] {
-  const db = open(root);
-  try {
-    return newestFirst(db.query<{ record: string }, [string]>("SELECT record FROM memory_facts WHERE workspace = ? ORDER BY rowid DESC").all(workspace))
-      .filter((fact) => maySee(actor, fact)
-        && (filter.scope === undefined || fact.scope === filter.scope)
-        && (filter.user === undefined || fact.userId === filter.user)
-        && (filter.state === "all" || (filter.state === undefined ? fact.state === "proposed" || fact.state === "confirmed" : fact.state === filter.state)))
-      .map(show);
-  } finally { db.close(); }
+export async function listFacts({ root, workspace, actor }: WorkspaceContext, filter: FactFilter = {}): Promise<Fact[]> {
+  return (await storedFacts(root, workspace))
+    .filter((fact) => maySee(actor, fact)
+      && (filter.scope === undefined || fact.scope === filter.scope)
+      && (filter.user === undefined || fact.userId === filter.user)
+      && (filter.state === "all" || (filter.state === undefined ? fact.state === "proposed" || fact.state === "confirmed" : fact.state === filter.state)))
+    .map(show);
 }
+
+const storedFacts = async (root: string, workspace: string) => (await useDocuments(root, (documents) => loadAll(documents, workspace))).map(({ fact }) => fact);
 
 /**
  * Why `actor` cannot take each step on a fact, or null when they can: Studio shows these as disabled buttons with the
@@ -335,32 +314,22 @@ export function factBlocks(actor: SkillActor, fact: Fact) {
 }
 
 /** The current state of each fact ID that still exists; erased facts are absent. Run views use it to mark facts removed since. */
-export function factStates(root: string, workspace: string, ids: readonly string[]): Map<string, FactState> {
+export async function factStates(root: string, workspace: string, ids: readonly string[]): Promise<Map<string, FactState>> {
   if (!ids.length) return new Map();
-  const db = open(root);
-  try {
-    const rows = db.query<{ id: string; state: FactState }, string[]>(
-      `SELECT id, state FROM memory_facts WHERE workspace = ? AND id IN (${ids.map(() => "?").join(", ")})`).all(workspace, ...ids);
-    return new Map(rows.map((row) => [row.id, row.state]));
-  } finally { db.close(); }
+  const wanted = new Set(ids);
+  return new Map((await storedFacts(root, workspace)).filter((fact) => wanted.has(fact.id)).map((fact) => [fact.id, fact.state]));
 }
 
 /** A fact with its full history of who added, decided, edited or removed it, and when. */
-export function factHistory({ root, workspace, actor }: WorkspaceContext, id: string): Fact & { history: FactEvent[] } {
-  const db = open(root);
-  try { return visible(db, actor, workspace, id); } finally { db.close(); }
+export async function factHistory({ root, workspace, actor }: WorkspaceContext, id: string): Promise<Fact & { history: FactEvent[] }> {
+  return visible(await storedFacts(root, workspace), actor, id);
 }
 
 /** Confirmed facts a run by `userId` may use: the user's own and the workspace's, newest first. Never another user's. */
-export function confirmedFactsFor(root: string, workspace: string, userId: string): { user: Fact[]; workspace: Fact[] } {
-  const db = open(root);
-  try {
-    const rows = db.query<{ record: string }, [string, string]>(
-      "SELECT record FROM memory_facts WHERE workspace = ? AND state = 'confirmed' AND (scope = 'workspace' OR (scope = 'user' AND userId = ?)) ORDER BY rowid DESC")
-      .all(workspace, userId);
-    const facts = newestFirst(rows).map(show);
-    return { user: facts.filter((fact) => fact.scope === "user"), workspace: facts.filter((fact) => fact.scope === "workspace") };
-  } finally { db.close(); }
+export async function confirmedFactsFor(root: string, workspace: string, userId: string): Promise<{ user: Fact[]; workspace: Fact[] }> {
+  const facts = (await storedFacts(root, workspace)).filter((fact) => fact.state === "confirmed"
+    && (fact.scope === "workspace" || fact.userId === userId)).map(show);
+  return { user: facts.filter((fact) => fact.scope === "user"), workspace: facts.filter((fact) => fact.scope === "workspace") };
 }
 
 /** A fact as recorded with a run or a replay case. An erased fact keeps only its ID and scope, marked removed. */
@@ -370,9 +339,9 @@ export type RecordedFact = { id?: string; scope: FactScope; text: string } | { i
  * The confirmed facts one run by `userId` carries in its prompt: per scope, newest first, up to the configured number of
  * facts and characters. Returns the included facts (to record with the run) and how many were left out per scope.
  */
-export function promptFacts(root: string, workspace: string, userId: string) {
+export async function promptFacts(root: string, workspace: string, userId: string) {
   const { promptFacts: maxFacts, promptChars: maxChars } = memoryLimits();
-  const { user, workspace: shared } = confirmedFactsFor(root, workspace, userId);
+  const { user, workspace: shared } = await confirmedFactsFor(root, workspace, userId);
   const take = (facts: Fact[]) => {
     const included: RecordedFact[] = [];
     let used = 0;
@@ -417,12 +386,12 @@ export const rememberDefinition = {
  */
 export function rememberHandler(context: WorkspaceContext, runId: string, steps: () => readonly Step[]) {
   let proposed = 0;
-  return (args: ReadonlyMap<string, string>) => {
+  return async (args: ReadonlyMap<string, string>) => {
     if (proposed >= maxRememberedPerRun) {
       return { refused: "remember_limit", message: "This run already proposed " + maxRememberedPerRun + " facts, the most one run may." };
     }
     try {
-      const fact = addFact(context, { scope: args.get("scope") as FactScope, text: args.get("text") ?? "",
+      const fact = await addFact(context, { scope: args.get("scope") as FactScope, text: args.get("text") ?? "",
         source: { kind: "model", runId }, highlights: traceValues([...steps()]) });
       proposed += 1;
       return { proposedFact: fact.id, state: fact.state, message: "Proposed. It is used only after a person confirms it." };

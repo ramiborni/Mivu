@@ -40,19 +40,15 @@ export async function skillCommand(argv: string[]) {
       throw new ToolError("invalid_skill_draft", "A draft must contain between 1 and 16000 characters of Markdown.");
     }
     const store = openSkillStore(values.root, values.workspace);
-    try {
-      return store.propose(skill, draft, correction, actor.id);
-    } finally {
-      store.close();
-    }
+    return store.propose(skill, draft, correction, actor.id);
+    
   }
 
   if (action === "highlight") {
     // mivu skill highlight <proposal> --highlight <id> --decision keep|remove
     if (positionals.length !== 1 || !values.highlight || !values.decision) throw new ToolError("invalid_command", skillUsage);
     const store = openSkillStore(values.root, values.workspace);
-    try { return await resolveHighlight(values.root, values.workspace, store, actor, positionals[0], values.highlight, values.decision); }
-    finally { store.close(); }
+    return await resolveHighlight(values.root, values.workspace, store, actor, positionals[0], values.highlight, values.decision);
   }
   if (values.highlight !== undefined || values.decision !== undefined) throw new ToolError("invalid_command", skillUsage);
   const decision = action === "approve" || action === "reject";
@@ -67,26 +63,22 @@ export async function skillCommand(argv: string[]) {
   }
   if (decision || deployment) requireReviewer(actor);
   const store = openSkillStore(values.root, values.workspace);
-  try {
-    if (action === "list") return store.list();
-    if (action === "active") return store.active().map(({ draft: _draft, ...revision }) => revision);
-    if (deployment) return await deployGated(values.root, values.workspace, store, positionals[0], actor.id, action === "rollback");
-    if (action === "show") {
-      const proposal = store.show(positionals[0]);
-      const replays = store.replays(proposal.id);
-      const drafting = listDrafts(values.root, values.workspace, { proposalId: proposal.id })[0];
-      const learning = learningOf(values.root, values.workspace, proposal.id);
-      return { ...proposal, ...(replays.length ? { replays } : {}), ...(drafting ? { drafting } : {}), ...(learning ? { highlights: learning.highlights } : {}) };
-    }
-    if (action === "replay" && !values.cases) return await replayLearned(values.root, values.workspace, store, positionals[0]);
-    if (action === "replay" && values.cases) {
-      const proposal = store.show(positionals[0]);
-      const report = await replaySkill(values.root, values.workspace, proposal, values.cases);
-      store.saveReplay(report);
-      return report;
-    }
-    return approveOrReject(values.root, values.workspace, store, positionals[0], action === "approve" ? "approved" : "rejected", actor.id, values.note ?? null);
-  } finally {
-    store.close();
+  if (action === "list") return await store.list();
+  if (action === "active") return (await store.active()).map(({ draft: _draft, ...revision }) => revision);
+  if (deployment) return await deployGated(values.root, values.workspace, store, positionals[0], actor.id, action === "rollback");
+  if (action === "show") {
+    const proposal = await store.show(positionals[0]);
+    const replays = await store.replays(proposal.id);
+    const drafting = (await listDrafts(values.root, values.workspace, { proposalId: proposal.id }))[0];
+    const learning = await learningOf(values.root, values.workspace, proposal.id);
+    return { ...proposal, ...(replays.length ? { replays } : {}), ...(drafting ? { drafting } : {}), ...(learning ? { highlights: learning.highlights } : {}) };
   }
+  if (action === "replay" && !values.cases) return await replayLearned(values.root, values.workspace, store, positionals[0]);
+  if (action === "replay" && values.cases) {
+    const proposal = await store.show(positionals[0]);
+    const report = await replaySkill(values.root, values.workspace, proposal, values.cases);
+    await store.saveReplay(report);
+    return report;
+  }
+  return await approveOrReject(values.root, values.workspace, store, positionals[0], action === "approve" ? "approved" : "rejected", actor.id, values.note ?? null);
 }

@@ -4,7 +4,7 @@ import { agentMessages, runAgentLoop, type LoopOutcome, type Step, type WriteSki
 import { promptFacts, rememberDefinition, rememberHandler, shownFacts } from "./memory";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openModel, type ModelUsage } from "./model";
-import { openOperations } from "./operations";
+import { saveRun } from "./operations";
 import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import type { SkillActor } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
@@ -35,11 +35,7 @@ export type WorkspaceRunOptions = {
   };
 };
 
-export function activeSkills(root: string, workspace: string) {
-  const store = openSkillStore(root, workspace);
-  try { return store.active(); }
-  finally { store.close(); }
-}
+export const activeSkills = (root: string, workspace: string) => openSkillStore(root, workspace).active();
 
 /**
  * The skills a run used are the ones the model reported in its final answer (#58), kept only when they name a skill
@@ -54,14 +50,14 @@ export async function runWorkspaceAgent(
 ) {
   const id = randomUUID();
   const startedAt = new Date().toISOString();
-  const deployed = activeSkills(root, workspace);
+  const deployed = await activeSkills(root, workspace);
   const { review } = options;
   const applied = review?.skillEnabled === false ? [] : deployed;
   let outcome: LoopOutcome;
   // The confirmed facts this run carries (#79): recorded with the run so a case built from it replays with the same facts.
-  let memory: ReturnType<typeof promptFacts> = { facts: [], leftOut: { user: 0, workspace: 0 } };
+  let memory: Awaited<ReturnType<typeof promptFacts>> = { facts: [], leftOut: { user: 0, workspace: 0 } };
   try {
-    memory = promptFacts(root, workspace, actor.id);
+    memory = await promptFacts(root, workspace, actor.id);
     if (review && !isDeepStrictEqual(review.expectedSkills,
       deployed.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision })))) {
       throw new ToolError("evaluation_skill_changed", "The active skills changed while the evaluation was running.");
@@ -104,8 +100,6 @@ export async function runWorkspaceAgent(
     .map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
   const trace = { id, workspace, actor: actor.id, mode: "native" as const, startedAt, finishedAt: new Date().toISOString(),
     question, skills, ...(memory.facts.length || memory.leftOut.user || memory.leftOut.workspace ? { memory } : {}), ...result };
-  const operations = openOperations(root, workspace);
-  try { operations.saveRun(id, trace); }
-  finally { operations.close(); }
+  await saveRun(root, workspace, trace);
   return trace;
 }

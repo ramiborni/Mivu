@@ -104,7 +104,8 @@ function readArguments(text: string) {
   return values;
 }
 
-function stringArguments(values: Record<string, unknown>) {
+/** Tool arguments as the host call takes them, or null when one is not a string, finite number or boolean. */
+export function stringArguments(values: Record<string, unknown>) {
   const args = new Map<string, string>();
   for (const [name, value] of Object.entries(values)) {
     if (typeof value === "string") args.set(name, value);

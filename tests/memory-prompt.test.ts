@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { withStore } from "../src/store";
+import { collections } from "../src/records";
+import { showRun } from "../src/operations";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,10 +64,10 @@ const agentPrompts = (model: ReturnType<typeof startScriptedModel>, from = 0) =>
 
 test("a run carries the user's and the workspace's confirmed facts as context, never another user's, and records them", async () => {
   await withProject(async (root, model) => {
-    const short = addFact(ctx(root, lena), { scope: "user", text: "Lena wants summaries under 100 words" });
-    const stale = addFact(ctx(root, lead), { scope: "workspace", text: "Stale means 30 days without activity" });
-    addFact(ctx(root, omar), { scope: "user", text: "Omar wants long reports" });
-    addFact(ctx(root, lena), { scope: "workspace", text: "Proposed and not yet confirmed" });
+    const short = await addFact(ctx(root, lena), { scope: "user", text: "Lena wants summaries under 100 words" });
+    const stale = await addFact(ctx(root, lead), { scope: "workspace", text: "Stale means 30 days without activity" });
+    await addFact(ctx(root, omar), { scope: "user", text: "Omar wants long reports" });
+    await addFact(ctx(root, lena), { scope: "workspace", text: "Proposed and not yet confirmed" });
 
     const run: any = await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?");
     const [system] = agentPrompts(model);
@@ -86,8 +88,8 @@ test("a run carries the user's and the workspace's confirmed facts as context, n
     expect(omars).not.toContain("Lena wants");
 
     // A run with no facts carries no memory block and records nothing.
-    removeFact(ctx(root, lead), stale.id);
-    removeFact(ctx(root, lena), short.id);
+    await removeFact(ctx(root, lead), stale.id);
+    await removeFact(ctx(root, lena), short.id);
     const bare: any = await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?");
     expect(agentPrompts(model).at(-1)).not.toContain("Remembered facts");
     expect(bare.memory).toBeUndefined();
@@ -96,16 +98,16 @@ test("a run carries the user's and the workspace's confirmed facts as context, n
 
 test("each scope is capped by count and characters, newest first, and the run records how many were left out", async () => {
   await withProject(async (root, model) => {
-    for (const n of [1, 2, 3]) addFact(ctx(root, lena), { scope: "user", text: "Lena fact " + n + " " + "x".repeat(20) });
-    addFact(ctx(root, lead), { scope: "workspace", text: "Workspace fact" });
+    for (const n of [1, 2, 3]) await addFact(ctx(root, lena), { scope: "user", text: "Lena fact " + n + " " + "x".repeat(20) });
+    await addFact(ctx(root, lead), { scope: "workspace", text: "Workspace fact" });
     const run: any = await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?");
     expect(run.memory.facts.filter((fact: any) => fact.scope === "user").map((fact: any) => fact.text.slice(0, 11))).toEqual(["Lena fact 3", "Lena fact 2"]);
     expect(run.memory.leftOut).toEqual({ user: 1, workspace: 0 });
     expect(agentPrompts(model).at(-1)).not.toContain("Lena fact 1");
   }, { MIVU_MEMORY_PROMPT_FACTS: "2" });
   await withProject(async (root) => {
-    addFact(ctx(root, lena), { scope: "user", text: "a".repeat(30) });
-    addFact(ctx(root, lena), { scope: "user", text: "b".repeat(30) });
+    await addFact(ctx(root, lena), { scope: "user", text: "a".repeat(30) });
+    await addFact(ctx(root, lena), { scope: "user", text: "b".repeat(30) });
     const run: any = await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?");
     expect(run.memory).toMatchObject({ facts: [{ text: "b".repeat(30) }], leftOut: { user: 1, workspace: 0 } });
   }, { MIVU_MEMORY_PROMPT_CHARS: "40" });
@@ -113,14 +115,14 @@ test("each scope is capped by count and characters, newest first, and the run re
 
 test("replays use the facts recorded with each case, never live memory, and erasing a user scrubs recorded copies", async () => {
   await withProject(async (root, model) => {
-    const fact = addFact(ctx(root, lena), { scope: "user", text: "Lena counts 40 days without activity as stale" });
+    const fact = await addFact(ctx(root, lena), { scope: "user", text: "Lena counts 40 days without activity as stale" });
     const run: any = await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?");
     expect(run.answer).toContain("stale");
-    const correction = correctRun(root, "team-a", lena, run.id, "Say plainly that it is stale.");
+    const correction = await correctRun(root, "team-a", lena, run.id, "Say plainly that it is stale.");
 
     // Memory changes after the run: the fact is edited and a new workspace fact appears. Replays must not see either.
-    editFact(ctx(root, lena), fact.id, "Lena counts 90 days as stale");
-    addFact(ctx(root, lead), { scope: "workspace", text: "Live workspace fact" });
+    await editFact(ctx(root, lena), fact.id, "Lena counts 90 days as stale");
+    await addFact(ctx(root, lead), { scope: "workspace", text: "Live workspace fact" });
     const heldOut = join(root, "held-out.json");
     await Bun.write(heldOut, JSON.stringify({ schemaVersion: 2, cases: [
       { id: "with-facts", question: "Is issue 7 stale?", requester: "lena", fixtures: [],
@@ -139,17 +141,13 @@ test("replays use the facts recorded with each case, never live memory, and eras
       expect.objectContaining({ id: "with-facts", baselinePassed: true }), expect.objectContaining({ id: "no-facts", baselinePassed: true })]));
 
     // Erasing Lena's facts leaves their IDs in recorded runs and cases, marked removed, and none of their text.
-    expect(eraseUserFacts(ctx(root, lead), "lena").erased).toEqual([fact.id]);
-    const db = new Database(join(root, ".mivu", "operations.sqlite"));
-    try {
-      const recorded = [
-        ...db.query<{ v: string }, []>("SELECT trace AS v FROM agent_runs").all(),
-        ...db.query<{ v: string }, []>("SELECT record AS v FROM skill_drafts").all(),
-      ].map(({ v }) => v).join("\n");
-      expect(recorded).toContain(fact.id);
-      expect(recorded).not.toContain("Lena counts");
-      const trace = JSON.parse(db.query<{ trace: string }, [string]>("SELECT trace FROM agent_runs WHERE id = ?").get(run.id)!.trace);
-      expect(trace.memory.facts).toEqual([{ id: fact.id, scope: "user", removed: true }]);
-    } finally { db.close(); }
+    expect((await eraseUserFacts(ctx(root, lead), "lena")).erased).toEqual([fact.id]);
+    const recorded = await withStore(root, async ({ documents }) => [
+      ...await documents.list(collections.runs, "team-a"), ...await documents.list(collections.drafts, "team-a"),
+      ...await documents.list(collections.learning, "team-a"), ...await documents.list(collections.heldOut, "team-a"),
+    ].map(({ record }) => JSON.stringify(record)).join("\n"));
+    expect(recorded).toContain(fact.id);
+    expect(recorded).not.toContain("Lena counts");
+    expect((await showRun(root, "team-a", run.id)).memory).toMatchObject({ facts: [{ id: fact.id, scope: "user", removed: true }] });
   });
 }, 90_000);

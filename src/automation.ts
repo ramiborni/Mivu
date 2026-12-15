@@ -1,5 +1,5 @@
 import { openHttpToolSession, ToolError } from "./http-tool";
-import { automations, isRunnable, openOperations, reconcilableJobStates, type JobRefusal } from "./operations";
+import { automations, isRunnable, reconcilableJobStates, showRun, type JobRefusal } from "./operations";
 import { retryDraftedNotices, runDraftingJob } from "./auto-drafting";
 import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
 import { wasDenied } from "./expectations";
@@ -7,6 +7,7 @@ import { runWorkspaceAgent } from "./workspace-agent";
 import { approveScheduleDestination, deliverEvent, proposeScheduleDestination, retryingDeliveries, scheduleDestination } from "./destinations";
 import { proposeAction, retryWaitingNotices, writeToolDefinitions } from "./pending-actions";
 import { clock } from "./clock";
+import { stringArguments } from "./agent-loop";
 import { withStore } from "./store";
 
 export type AutomationAction = "propose" | "allow" | "activate" | "list" | "jobs" | "tick" | "resume" | "approve" | "reject" | "deliver" | "reconcile" | "route" | "run";
@@ -68,9 +69,8 @@ function automationWrites(root: string, workspace: string, owner: SkillActor, al
 }
 
 /** The steps of a recorded run, whose completed reads a delivery repeats. */
-function recordedSteps(root: string, workspace: string, runId: string) {
-  const runs = openOperations(root, workspace);
-  try { return runs.run(runId).steps ?? []; } finally { runs.close(); }
+async function recordedSteps(root: string, workspace: string, runId: string) {
+  return (await showRun(root, workspace, runId)).steps ?? [];
 }
 
 /** Adds the next run time as an ISO string; null while the schedule is not runnable. */
@@ -210,8 +210,9 @@ export async function automationAction(root: string, workspace: string, actor: S
   if (!owner.hostTokenEnv || !Bun.env[owner.hostTokenEnv]) throw new ToolError("missing_host_identity", "The owner has no host credential.");
   // Repeat the read calls the notification was based on, so a revoked host permission blocks delivery.
   const session = await openHttpToolSession(root, owner.hostTokenEnv);
-  const reads = (job.runId ? recordedSteps(root, workspace, job.runId) : []).filter((step) => step.status === "completed");
-  for (const step of reads) await session.call(step.tool, new Map(Object.entries(step.args)));
+  const reads = (job.runId ? await recordedSteps(root, workspace, job.runId) : []).filter((step) => step.status === "completed");
+  // The same arguments the recorded call sent, converted as the agent loop converted them.
+  for (const step of reads) await session.call(step.tool, stringArguments(step.args) ?? new Map());
   if (route) return await sendWebhook();
   await store.recordFixtureReceipt(job.id, job.notification);
   return options.simulateUncertain ? store.uncertain(job.id) : store.delivered(job.id, job.id);

@@ -95,7 +95,7 @@ async function correctedRun(root: string, host: Host) {
   const run = await runWorkspaceAgent(root, "team-a", requester, "What is the state of issue 7?");
   expect(run.steps.map((step) => step.tool)).toEqual(["getIssue"]);
   host.requests.length = 0;
-  return correctRun(root, "team-a", requester, run.id, "Also mention issue eight.");
+  return await correctRun(root, "team-a", requester, run.id, "Also mention issue eight.");
 }
 
 test("a draft that needs a read the case lacks fetches it as the requester, passes, and saves it into the fix case only", async () => {
@@ -112,7 +112,7 @@ test("a draft that needs a read the case lacks fetches it as the requester, pass
     expect(host.requests.filter((item) => item.path === "/repos/mivu/issues/8")).toEqual([
       { method: "GET", path: "/repos/mivu/issues/8", token: "Bearer dev-host" }, { method: "GET", path: "/repos/mivu/issues/8", token: "Bearer dev-host" }]);
     expect(host.requests.every((item) => item.method === "GET" && item.token === "Bearer dev-host")).toBe(true);
-    const fixtures = learningOf(root, "team-a", record.proposalId!)!.fixCase.fixtures as any[];
+    const fixtures = (await learningOf(root, "team-a", record.proposalId!))!.fixCase.fixtures as any[];
     expect(fixtures.map((item) => item.args.id)).toEqual(["7", "8"]);
     expect(fixtures[1].result).toEqual({ number: 8, title: "issue eight" });
     // The held-out case got its own read, saved into that case only.
@@ -131,11 +131,10 @@ test("a saved read is reused without the host", async () => {
     expect(record.status).toBe("proposed");
     host.stop();
     const store = openSkillStore(root, "team-a");
-    try {
-      const report: any = await replayLearned(root, "team-a", store, record.proposalId!);
-      expect(report.cases[0]).toMatchObject({ id: "fix", candidatePassed: true });
-      expect(report.summary.errors).toEqual([]);
-    } finally { store.close(); }
+    const report: any = await replayLearned(root, "team-a", store, record.proposalId!);
+    expect(report.cases[0]).toMatchObject({ id: "fix", candidatePassed: true });
+    expect(report.summary.errors).toEqual([]);
+    
   });
 }, 60_000);
 

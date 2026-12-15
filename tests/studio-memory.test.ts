@@ -4,10 +4,10 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
 import { withEnv } from "./runtime-harness";
 import { startStudio } from "../src/studio";
-import { openOperations } from "../src/operations";
+import { saveRun } from "../src/operations";
+import { collections, records } from "../src/records";
 import { openSkillStore } from "../src/skill-store";
 import { correctRun } from "../src/corrections";
 import { addFact } from "../src/memory";
@@ -82,7 +82,7 @@ test("members and reviewers manage facts from Studio, and each blocked step carr
 
 test("a proposed fact with copied values is confirmed only after each value is kept or removed", async () => {
   await withStudio(async (api, root) => {
-    const proposed = addFact({ root, workspace: "team-a", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "Lena's manager is ana@example.com.",
+    const proposed = await addFact({ root, workspace: "team-a", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "Lena's manager is ana@example.com.",
       source: { kind: "model", runId: "run-1" }, highlights: [{ value: "ana@example.com", source: "getUser" }] });
     const listed = (await api("requester", { action: "overview" })).data.facts[0];
     expect(listed).toMatchObject({ state: "proposed", blocked: { confirm: "Keep or remove each highlighted value before confirming.", highlight: null } });
@@ -97,11 +97,8 @@ test("a proposed fact with copied values is confirmed only after each value is k
 test("the run view marks facts removed or erased since, and only reviewers set the drafting threshold", async () => {
   await withStudio(async (api, root) => {
     const fact = (await api("requester", { action: "memory-add", scope: "user", text: "I work on the mobile app." })).data;
-    const ops = openOperations(root, "team-a");
-    try {
-      ops.saveRun("run-1", { id: "run-1", workspace: "team-a", actor: "dev-a", question: "Hi", status: "completed", answer: "Hello.", steps: [],
+    await saveRun(root, "team-a", { id: "run-1", workspace: "team-a", actor: "dev-a", question: "Hi", status: "completed", answer: "Hello.", steps: [],
         memory: { facts: [{ id: fact.id, scope: "user", text: fact.text }, { id: "fact-gone", scope: "user", removed: true }], leftOut: { user: 0, workspace: 1 } } });
-    } finally { ops.close(); }
     const states = async () => (await api("requester", { action: "overview" })).data.runs[0].memory.facts.map((item: any) => item.now);
     expect(await states()).toEqual(["confirmed", "erased"]);
     await api("requester", { action: "memory-remove", id: fact.id });
@@ -116,24 +113,15 @@ test("the run view marks facts removed or erased since, and only reviewers set t
 
 test("an automatic proposal lists its source corrections, and who may turn each into a fact", async () => {
   await withStudio(async (api, root) => {
-    const ops = openOperations(root, "team-a");
-    try {
-      for (const id of ["run-1", "run-2"]) ops.saveRun(id, { id, workspace: "team-a", actor: "dev-a", question: "Is issue 7 stale?", status: "completed", answer: "No.", steps: [] });
-    } finally { ops.close(); }
+    for (const id of ["run-1", "run-2"]) await saveRun(root, "team-a", { id, workspace: "team-a", actor: "dev-a", question: "Is issue 7 stale?", status: "completed", answer: "No.", steps: [] });
     const dev = { id: "dev-a", role: "contributor" as const };
-    const first = correctRun(root, "team-a", dev, "run-1", "Issues idle for 40 days are stale.");
-    const second = correctRun(root, "team-a", dev, "run-2", "Count from the last comment, not the last edit.");
+    const first = await correctRun(root, "team-a", dev, "run-1", "Issues idle for 40 days are stale.");
+    const second = await correctRun(root, "team-a", dev, "run-2", "Count from the last comment, not the last edit.");
     const store = openSkillStore(root, "team-a");
     let proposalId: string;
-    try { proposalId = store.propose("issue-status", "# issue-status\nIssues idle for 40 days are stale.", first.correction!, "mivu (2 corrections)").id; }
-    finally { store.close(); }
-    const db = new Database(join(root, ".mivu", "operations.sqlite"));
-    try {
-      db.run("CREATE TABLE IF NOT EXISTS skill_drafts (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, correctionId TEXT NOT NULL, proposalId TEXT, record TEXT NOT NULL)");
-      db.run("INSERT INTO skill_drafts (id, workspace, correctionId, proposalId, record) VALUES (?, ?, ?, ?, ?)", ["d-1", "team-a", first.id, proposalId,
-        JSON.stringify({ id: "d-1", correctionId: first.id, correctionIds: [first.id, second.id], status: "proposed", proposalId, skill: "issue-status",
-          revises: null, createdBy: "mivu", createdAt: new Date().toISOString(), model: "scripted", rounds: [] })]);
-    } finally { db.close(); }
+    proposalId = (await store.propose("issue-status", "# issue-status\nIssues idle for 40 days are stale.", first.correction!, "mivu (2 corrections)")).id;
+    await records(root, collections.drafts).insert("team-a", "d-1", { id: "d-1", workspace: "team-a", correctionId: first.id, correctionIds: [first.id, second.id], status: "proposed", proposalId, skill: "issue-status",
+          revises: null, createdBy: "mivu", createdAt: new Date().toISOString(), model: "scripted", rounds: [] });
 
     const shown = async (who: keyof typeof tokens) => (await api(who, { action: "skill-show", id: proposalId })).data;
     const asOther = await shown("other");

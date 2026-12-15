@@ -3,7 +3,8 @@ export type Turn = { system: string; question: string; toolResults: any[]; paylo
 /** Calls may carry text alongside them, such as the "Skills used:" line sent with a proposed write. */
 export type Reply = { calls: { name: string; args: Record<string, unknown> | string }[]; text?: string } | { answer: string };
 
-export function startScriptedModel(reply: (turn: Turn) => Reply | Response) {
+/** `reply` may be async, for a script that changes something (such as promoting a skill) between two model turns. */
+export function startScriptedModel(reply: (turn: Turn) => Reply | Response | Promise<Reply | Response>) {
   const requests: any[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -22,7 +23,7 @@ export function startScriptedModel(reply: (turn: Turn) => Reply | Response) {
         }),
         payload, headers: request.headers,
       };
-      const result = reply(turn);
+      const result = await reply(turn);
       if (result instanceof Response) return result;
       const message = "answer" in result ? { content: result.answer } : {
         content: result.text ?? null,

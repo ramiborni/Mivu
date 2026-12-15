@@ -62,7 +62,7 @@ test("the model proposes facts that wait for confirmation, at most 3 per run, du
     { scope: "user", text: "One fact too many" },
   ];
   await withProject(rememberer(plan), async (root, model) => {
-    addFact(ctx(root, lead), { scope: "workspace", text: "Stale means 30 days without activity" });
+    await addFact(ctx(root, lead), { scope: "workspace", text: "Stale means 30 days without activity" });
     const run: any = await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?");
     expect(offered(model.requests[0])).toEqual(["getIssue", "remember"]);
     const results = run.steps.filter((step: any) => step.tool === "remember").map((step: any) => step.result);
@@ -75,12 +75,12 @@ test("the model proposes facts that wait for confirmation, at most 3 per run, du
     expect(told.some((content: string) => content.includes("fact_duplicate"))).toBe(true);
 
     // Lena's own user fact still waits: the model never confirms, even for the user it ran as.
-    const mine = listFacts(ctx(root, lena), { scope: "user" });
+    const mine = await listFacts(ctx(root, lena), { scope: "user" });
     expect(mine.map((fact) => [fact.text, fact.state, fact.source])).toEqual([
       ["Lena reviews on Mondays", "proposed", { kind: "model", runId: run.id }],
       ["Lena wants short triage summaries", "proposed", { kind: "model", runId: run.id }],
     ]);
-    expect(decideFact(ctx(root, lena), mine[1].id, "confirmed").state).toBe("confirmed");
+    expect((await decideFact(ctx(root, lena), mine[1].id, "confirmed")).state).toBe("confirmed");
   });
   const many = [1, 2, 3, 4].map((n) => ({ scope: "user", text: "Fact number " + n }));
   await withProject(rememberer(many), async (root) => {
@@ -95,42 +95,42 @@ test("automation and evaluation runs are not offered the tool", async () => {
     await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?",
       { automation: { allowedWrites: new Set(), propose: async () => ({ skipped: "write_not_allowed", message: "No." }) } });
     expect(offered(model.requests[0])).toEqual(["getIssue"]);
-    expect(listFacts(ctx(root, lead), { state: "all" })).toEqual([]);
+    expect(await listFacts(ctx(root, lead), { state: "all" })).toEqual([]);
   });
 }, 60_000);
 
 test("values copied from tool results are highlighted, and confirming waits until each is kept or removed", async () => {
   await withProject(rememberer([{ scope: "workspace", text: "Escalate Platform Core issues to lena.k@example.com" }]), async (root, model, env) => {
     await runWorkspaceAgent(root, "team-a", lena, "Who handles issue 7?");
-    const [fact] = listFacts(ctx(root, lead));
+    const [fact] = await listFacts(ctx(root, lead));
     expect(fact.highlights).toEqual([
       { id: "h1", value: "lena.k@example.com", source: "getIssue (step 1) result.reporter", decision: null, decidedBy: null },
       { id: "h2", value: "Platform Core", source: "getIssue (step 1) result.team", decision: null, decidedBy: null },
     ]);
-    expect(() => decideFact(ctx(root, lead), fact.id, "confirmed")).toThrow(expect.objectContaining({ code: "highlights_unresolved" }));
-    expect(() => resolveFactHighlight(ctx(root, lena), fact.id, "h1", "remove")).toThrow(expect.objectContaining({ code: "fact_denied" }));
-    const removed = resolveFactHighlight(ctx(root, lead), fact.id, "h1", "remove");
+    await expect(decideFact(ctx(root, lead), fact.id, "confirmed")).rejects.toThrow(expect.objectContaining({ code: "highlights_unresolved" }));
+    await expect(resolveFactHighlight(ctx(root, lena), fact.id, "h1", "remove")).rejects.toThrow(expect.objectContaining({ code: "fact_denied" }));
+    const removed = await resolveFactHighlight(ctx(root, lead), fact.id, "h1", "remove");
     expect(removed.text).toBe("Escalate Platform Core issues to");
     // The CLI resolves the other one; then the fact can be confirmed.
     const kept = await runJson([process.execPath, "run", "--silent", "mivu", "memory", "highlight", fact.id, "h2", "keep",
       "--root", root, "--workspace", "team-a"], { ...env, MIVU_SKILLS_TOKEN: "mr-lead" }, project);
     expect(kept.highlights.map((item: any) => item.decision)).toEqual(["remove", "keep"]);
-    editFact(ctx(root, lead), fact.id, "Escalate Platform Core issues to the team lead");
-    expect(decideFact(ctx(root, lead), fact.id, "confirmed").state).toBe("confirmed");
+    await editFact(ctx(root, lead), fact.id, "Escalate Platform Core issues to the team lead");
+    expect((await decideFact(ctx(root, lead), fact.id, "confirmed")).state).toBe("confirmed");
     expect(model.requests.length).toBeGreaterThan(0);
   });
 }, 60_000);
 
 test("a fact a person types is never highlighted", async () => {
   await withProject(rememberer([]), async (root) => {
-    expect(addFact(ctx(root, lead), { scope: "workspace", text: "Email lena.k@example.com for Platform Core" }).highlights).toBeUndefined();
+    expect((await addFact(ctx(root, lead), { scope: "workspace", text: "Email lena.k@example.com for Platform Core" })).highlights).toBeUndefined();
   });
 }, 30_000);
 
 test("a person turns a correction that is really a fact into a proposed fact, once", async () => {
   await withProject(rememberer([]), async (root, _model, env) => {
     const run: any = await runWorkspaceAgent(root, "team-a", lena, "Who reviews issue 7?");
-    const correction = correctRun(root, "team-a", lena, run.id, "I am on leave until March, ask Omar.");
+    const correction = await correctRun(root, "team-a", lena, run.id, "I am on leave until March, ask Omar.");
     const cli = async (args: string[], token: string) => {
       const child = Bun.spawn([process.execPath, "run", "--silent", "mivu", "correction", ...args, "--root", root, "--workspace", "team-a"],
         { cwd: project, env: { ...env, MIVU_SKILLS_TOKEN: token }, stdout: "pipe", stderr: "pipe" });
@@ -146,10 +146,10 @@ test("a person turns a correction that is really a fact into a proposed fact, on
     expect(made.fact).toMatchObject({ scope: "user", userId: "lena", state: "proposed", text: "Lena is on leave until March",
       source: { kind: "correction", correctionId: correction.id }, createdBy: "lead-a" });
     expect(made.correction.factId).toBe(made.fact.id);
-    expect(showCorrection(root, "team-a", correction.id).factId).toBe(made.fact.id);
+    expect((await showCorrection(root, "team-a", correction.id)).factId).toBe(made.fact.id);
     expect(await cli(["fact", correction.id, "--scope", "user", "--text", "Again"], "mr-lena")).toMatchObject({ error: "correction_already_fact" });
     // Lena confirms the fact about herself.
-    expect(decideFact(ctx(root, lena), made.fact.id, "confirmed").state).toBe("confirmed");
+    expect((await decideFact(ctx(root, lena), made.fact.id, "confirmed")).state).toBe("confirmed");
   });
 }, 60_000);
 
@@ -195,7 +195,7 @@ test("the runtime API manages memory, corrections into facts, the threshold and 
 
       // A correction becomes a fact; the threshold and drafting jobs are readable, the threshold settable by reviewers.
       const run: any = await runWorkspaceAgent(root, "team-a", lena, "Who reviews?");
-      const correction = correctRun(root, "team-a", lena, run.id, "I am away until March.");
+      const correction = await correctRun(root, "team-a", lena, run.id, "I am away until March.");
       const fact = await call("/corrections/" + correction.id + "/fact", { body: { scope: "user", text: "Lena is away until March" } });
       expect(fact.body).toMatchObject({ fact: { state: "proposed", source: { kind: "correction" } }, correction: { factId: fact.body.fact.id } });
       expect((await call("/corrections/" + correction.id + "/fact", { body: { scope: "user", text: "Again" } })).status).toBe(409);

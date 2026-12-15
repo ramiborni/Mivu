@@ -1,9 +1,9 @@
-import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { ToolError } from "./http-tool";
 import { clock } from "./clock";
 import { withStore, type Store } from "./store";
+import { collections, records } from "./records";
+import type { Step } from "./agent-loop";
 
 import type { AutomationRecord, JobRecord, JobRefusal, JobState } from "./store/types";
 export type { JobRefusal, JobState } from "./store/types";
@@ -182,23 +182,22 @@ export function automations(root: string, workspace: string) {
   };
 }
 
-/** Recorded agent runs. They move to the store with corrections and drafts. */
-export function openOperations(root: string, workspace: string) {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, trace TEXT NOT NULL)");
-  return {
-    close: () => db.close(),
-    saveRun(id: string, trace: object) {
-      db.run("INSERT INTO agent_runs (id, workspace, trace) VALUES (?, ?, ?)", [id, workspace, JSON.stringify(trace)]);
-    },
-    runs: () => db.query<{ trace: string }, [string]>("SELECT trace FROM agent_runs WHERE workspace = ? ORDER BY rowid DESC")
-      .all(workspace).map(({ trace }) => JSON.parse(trace)),
-    run(id: string) {
-      const row = db.query<{ trace: string }, [string, string]>("SELECT trace FROM agent_runs WHERE workspace = ? AND id = ?")
-        .get(workspace, id);
-      if (!row) throw new ToolError("run_not_found", "No run with this ID is visible in the workspace.");
-      return JSON.parse(row.trace) as { steps?: { tool: string; args: Record<string, string>; status: string }[] };
-    },
-  };
+/** A run as recorded: its trace, whose shape `workspace-agent` defines. */
+export type RecordedRun = { id: string; actor?: string; question?: string; status?: string; answer?: string; startedAt?: string;
+  steps?: Step[]; memory?: unknown; [key: string]: unknown };
+
+const runs = (root: string) => records<RecordedRun>(root, collections.runs);
+
+/** Stores a finished run's trace under its ID. */
+export async function saveRun(root: string, workspace: string, trace: RecordedRun) {
+  await runs(root).insert(workspace, trace.id, trace);
+}
+
+/** The workspace's runs, newest first. */
+export const listRuns = (root: string, workspace: string): Promise<RecordedRun[]> => runs(root).list(workspace);
+
+export async function showRun(root: string, workspace: string, id: string): Promise<RecordedRun> {
+  const run = await runs(root).get(workspace, id);
+  if (!run) throw new ToolError("run_not_found", "No run with this ID is visible in the workspace.");
+  return run;
 }

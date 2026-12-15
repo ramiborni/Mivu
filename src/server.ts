@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { automationAction, type AutomationAction } from "./automation";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
-import { openOperations } from "./operations";
+import { listRuns, saveRun } from "./operations";
 import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, showCorrection, skillHealth } from "./corrections";
 import { draftAfterCorrection, draftFromCorrections, listDrafts, suggestVariations } from "./skill-drafting";
 import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, resolveFactHighlight, type FactScope, type FactState } from "./memory";
@@ -155,9 +155,7 @@ async function runTool(root: string, workspace: string, actor: SkillActor,
   }
   const trace = { id, workspace, actor: actor.id, mode: input.mode, startedAt, finishedAt: new Date().toISOString(),
     ...(input.mode === "external" ? { question: input.question } : {}), skills: [], tool, args, ...outcome };
-  const operations = openOperations(root, workspace);
-  try { operations.saveRun(id, trace); }
-  finally { operations.close(); }
+  await saveRun(root, workspace, trace);
   return trace;
 }
 
@@ -202,9 +200,7 @@ export function startRuntimeServer(root: string, port = 0,
       try {
         const actor = await authorizeSkillActor(root, workspace, token);
         if (request.method === "GET") {
-          const operations = openOperations(root, workspace);
-          try { return json(operations.runs()); }
-          finally { operations.close(); }
+          return json(await listRuns(root, workspace));
         }
         const body: unknown = await request.json().catch(() => undefined);
         if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
@@ -296,7 +292,7 @@ async function handleAction(root: string, request: Request, workspace: string, i
       ...(note === undefined ? {} : { note: note as string }), ...(suggestedBody === undefined ? {} : { suggestedBody }),
       ...(draft === undefined ? {} : { draft: draft as boolean }), ...(judge === undefined ? {} : { judge: judge as boolean }) });
     // A rejection with the draft flag drafts at once; a drafting failure is reported next to the recorded rejection.
-    const correction = draft === true ? listCorrections(root, workspace).find((item) => item.actionId === id) : undefined;
+    const correction = draft === true ? (await listCorrections(root, workspace)).find((item) => item.actionId === id) : undefined;
     return json(correction ? { ...decided, correctionId: correction.id, ...await draftAfterCorrection(root, workspace, actor, correction.id) } : decided);
   } catch (error) {
     return failed(error);
@@ -315,8 +311,7 @@ async function handleHighlight(root: string, request: Request, workspace: string
       throw new ToolError("invalid_request", "Supply a decision: keep or remove.");
     }
     const store = openSkillStore(root, workspace);
-    try { return json(await resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision)); }
-    finally { store.close(); }
+    return json(await resolveHighlight(root, workspace, store, actor, proposalId, highlightId, body.decision));
   } catch (error) {
     return failed(error);
   }
@@ -331,15 +326,15 @@ async function handleCorrection(root: string, request: Request, workspace: strin
   if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
   try {
     const actor = await authorizeSkillActor(root, workspace, token);
-    if (health) return json(skillHealth(root, workspace));
-    if (id && verb === "drafts") return json(listDrafts(root, workspace, { correctionId: id }));
+    if (health) return json(await skillHealth(root, workspace));
+    if (id && verb === "drafts") return json(await listDrafts(root, workspace, { correctionId: id }));
     if (id && verb === "fact") {
       const body: unknown = await request.json().catch(() => undefined);
       if (!isRecord(body) || (body.scope !== "user" && body.scope !== "workspace") || typeof body.text !== "string"
         || Object.keys(body).some((key) => key !== "scope" && key !== "text")) {
         throw new ToolError("invalid_request", "Supply a scope of user or workspace and the fact's text.");
       }
-      return json(correctionToFact({ root, workspace, actor }, id, { scope: body.scope, text: body.text }));
+      return json(await correctionToFact({ root, workspace, actor }, id, { scope: body.scope, text: body.text }));
     }
     if (id && verb) {
       const body: unknown = await request.json().catch(() => undefined);
@@ -354,13 +349,13 @@ async function handleCorrection(root: string, request: Request, workspace: strin
       return json(verb === "suggest" ? await suggestVariations(root, workspace, actor, id)
         : await draftFromCorrections(root, workspace, actor, [id, ...(others as string[] | undefined ?? [])], accept ? { accept: accept as string[] } : {}));
     }
-    if (!runId) return json(id ? showCorrection(root, workspace, id) : listCorrections(root, workspace));
+    if (!runId) return json(id ? await showCorrection(root, workspace, id) : await listCorrections(root, workspace));
     const body: unknown = await request.json().catch(() => undefined);
     if (!isRecord(body) || typeof body.correction !== "string" || (body.draft !== undefined && typeof body.draft !== "boolean")
       || Object.keys(body).some((key) => key !== "correction" && key !== "draft")) {
       throw new ToolError("invalid_request", "Supply a correction and an optional boolean draft (default true).");
     }
-    const correction = correctRun(root, workspace, actor, runId, body.correction);
+    const correction = await correctRun(root, workspace, actor, runId, body.correction);
     // "Correct this" always drafts unless the body says {draft: false}; the correction stays recorded if drafting fails.
     return json(body.draft === false ? correction : { ...correction, ...await draftAfterCorrection(root, workspace, actor, correction.id) });
   } catch (error) {
@@ -383,15 +378,15 @@ async function handleMemory(root: string, request: Request, workspace: string, i
   if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
   try {
     const context = { root, workspace, actor: await authorizeSkillActor(root, workspace, token) };
-    if (userId) return json(eraseUserFacts(context, userId));
-    if (request.method === "GET" && id) return json(factHistory(context, id));
+    if (userId) return json(await eraseUserFacts(context, userId));
+    if (request.method === "GET" && id) return json(await factHistory(context, id));
     if (request.method === "GET") {
       const params = new URL(request.url).searchParams;
       const scope = params.get("scope"), user = params.get("user"), state = params.get("state");
       if ((scope !== null && !factScopes.has(scope)) || (state !== null && !factStates.has(state))) {
         throw new ToolError("invalid_request", "Filter by a scope of user or workspace and a fact state.");
       }
-      return json(listFacts(context, { ...(scope ? { scope: scope as FactScope } : {}), ...(user ? { user } : {}),
+      return json(await listFacts(context, { ...(scope ? { scope: scope as FactScope } : {}), ...(user ? { user } : {}),
         ...(state ? { state: state as FactState | "all" } : {}) }));
     }
     const body: unknown = await request.json().catch(() => undefined);
@@ -402,18 +397,18 @@ async function handleMemory(root: string, request: Request, workspace: string, i
         || !only("scope", "text", "user")) {
         throw new ToolError("invalid_request", "Supply a scope of user or workspace, the fact's text, and for a user fact an optional user.");
       }
-      return json(addFact(context, { scope: body.scope as FactScope, text: body.text, ...(body.user !== undefined ? { user: body.user as string } : {}) }));
+      return json(await addFact(context, { scope: body.scope as FactScope, text: body.text, ...(body.user !== undefined ? { user: body.user as string } : {}) }));
     }
     if (highlightId) {
       if (typeof body.decision !== "string" || !only("decision")) throw new ToolError("invalid_request", "Supply a decision: keep or remove.");
-      return json(resolveFactHighlight(context, id, highlightId, body.decision));
+      return json(await resolveFactHighlight(context, id, highlightId, body.decision));
     }
     if (verb === "edit") {
       if (typeof body.text !== "string" || !only("text")) throw new ToolError("invalid_request", "Supply the fact's new text.");
-      return json(editFact(context, id, body.text));
+      return json(await editFact(context, id, body.text));
     }
     if (!only()) throw new ToolError("invalid_request", "Expected an empty JSON object.");
-    return json(verb === "remove" ? removeFact(context, id) : decideFact(context, id, verb === "confirm" ? "confirmed" : "rejected"));
+    return json(verb === "remove" ? await removeFact(context, id) : await decideFact(context, id, verb === "confirm" ? "confirmed" : "rejected"));
   } catch (error) {
     return failed(error);
   }
@@ -429,11 +424,11 @@ async function handleDrafting(root: string, request: Request, workspace: string,
   if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
   try {
     const actor = await authorizeSkillActor(root, workspace, token);
-    if (!threshold) return json(listDraftingJobs(root, workspace));
-    if (request.method === "GET") return json({ threshold: draftThreshold(root, workspace) });
+    if (!threshold) return json(await listDraftingJobs(root, workspace));
+    if (request.method === "GET") return json({ threshold: await draftThreshold(root, workspace) });
     const body: unknown = await request.json().catch(() => undefined);
     if (!isRecord(body) || Object.keys(body).some((key) => key !== "threshold")) throw new ToolError("invalid_request", "Supply a threshold.");
-    return json(setDraftThreshold({ root, workspace, actor }, body.threshold));
+    return json(await setDraftThreshold({ root, workspace, actor }, body.threshold));
   } catch (error) {
     return failed(error);
   }

@@ -1,8 +1,8 @@
-import type { Db, MongoClient } from "mongodb";
+import type { ClientSession, Db, MongoClient } from "mongodb";
 import { ToolError } from "../../http-tool";
 import { tablePrefix } from "../config";
 import { nextSortKey } from "../sort-key";
-import type { ActionChange, ActionRecord, ActionRepository, AutomationRecord, AutomationRepository, DeliveryRecord, DestinationRecord,
+import type { ActionChange, ActionRecord, ActionRepository, DocumentRecord, DocumentRepository, DocumentWrite, AutomationRecord, AutomationRepository, DeliveryRecord, DestinationRecord,
   DestinationRepository, JobRecord, ScheduleRouteRecord, Store } from "../types";
 
 const c = (name: string) => tablePrefix + name;
@@ -31,6 +31,13 @@ const migrations: { name: string; up: (db: Db) => Promise<void> }[] = [
       await db.collection(c("automation_jobs")).createIndex({ workspace: 1, automationId: 1, dueAt: 1 }, { unique: true });
       await db.collection(c("automation_jobs")).createIndex({ workspace: 1, state: 1 });
       await db.collection(c("fixture_receipts")).createIndex({ workspace: 1, jobId: 1 }, { unique: true });
+    },
+  },
+  {
+    name: "0003_documents",
+    async up(db) {
+      await db.collection(c("documents")).createIndex({ collection: 1, workspace: 1, id: 1 }, { unique: true });
+      await db.collection(c("documents")).createIndex({ collection: 1, workspace: 1, sortKey: -1 });
     },
   },
 ];
@@ -276,6 +283,60 @@ function mongoAutomations(db: Db): AutomationRepository {
   };
 }
 
+/** A document's record is JSON text, so keys starting with `$` or holding dots are kept exactly. */
+type Doc = { collection: string; workspace: string; id: string; record: string; version: number; sortKey: string };
+const toDocument = <T>(doc: Doc): DocumentRecord<T> => ({ collection: doc.collection, workspace: doc.workspace, id: doc.id,
+  record: JSON.parse(doc.record), version: doc.version, cursor: doc.sortKey });
+class Precondition extends Error {}
+
+function mongoDocuments(client: MongoClient, db: Db): DocumentRepository {
+  const documents = db.collection<Doc>(c("documents"));
+  async function apply(write: DocumentWrite, session?: ClientSession) {
+    const key = { collection: write.collection, workspace: write.workspace, id: write.id };
+    if (write.op === "remove") return void await documents.deleteOne(key, { session });
+    const record = JSON.stringify(write.record);
+    if (write.op === "update") {
+      const result = await documents.updateOne({ ...key, version: write.version }, { $set: { record }, $inc: { version: 1 } }, { session });
+      if (result.matchedCount !== 1) throw new Precondition();
+      return;
+    }
+    if (write.op === "put") {
+      await documents.updateOne(key, { $set: { record }, $inc: { version: 1 }, $setOnInsert: { sortKey: nextSortKey() } }, { upsert: true, session });
+      return;
+    }
+    try { await documents.insertOne({ ...key, record, version: 1, sortKey: nextSortKey() }, { session }); }
+    catch (error) { if (duplicate(error)) throw new Precondition(); throw error; }
+  }
+  const attempt = async (work: () => Promise<void>) => {
+    try { await work(); return true; } catch (error) { if (error instanceof Precondition) return false; throw error; }
+  };
+  return {
+    async get(collection, workspace, id) {
+      const doc = await documents.findOne({ collection, workspace, id });
+      return doc ? toDocument(doc) : null;
+    },
+    async list(collection, workspace, page = {}) {
+      const cursor = documents.find({ collection, workspace, ...(page.after !== undefined ? { sortKey: { $lt: page.after } } : {}) }).sort({ sortKey: -1 });
+      if (page.limit !== undefined) cursor.limit(page.limit);
+      return (await cursor.toArray()).map((doc) => toDocument(doc));
+    },
+    async workspaces(collection) {
+      return documents.distinct("workspace", { collection });
+    },
+    insert: (collection, workspace, id, record) => attempt(() => apply({ op: "insert", collection, workspace, id, record })),
+    async put(collection, workspace, id, record) { await apply({ op: "put", collection, workspace, id, record }); },
+    update: (collection, workspace, id, version, record) => attempt(() => apply({ op: "update", collection, workspace, id, version, record })),
+    async remove(collection, workspace, id) { await apply({ op: "remove", collection, workspace, id }); },
+    async write(writes) {
+      if (!writes.length) return true;
+      const session = client.startSession();
+      try {
+        return await attempt(() => session.withTransaction(async () => { for (const write of writes) await apply(write, session); }).then(() => undefined));
+      } finally { await session.endSession(); }
+    },
+  };
+}
+
 /**
  * Connects to MongoDB 6 or later and applies migrations. The database is the URL's path, or `mivu` when it has none.
  * Later areas need multi-document transactions, so the deployment must be a replica set (a single-node one is enough).
@@ -293,5 +354,6 @@ export async function openMongoStore(url: string): Promise<Store & { client: Mon
     await client.close();
     throw error;
   }
-  return { kind: "mongodb", client, destinations: mongoDestinations(db), actions: mongoActions(db), automations: mongoAutomations(db) };
+  return { kind: "mongodb", client, destinations: mongoDestinations(db), actions: mongoActions(db), automations: mongoAutomations(db),
+    documents: mongoDocuments(client, db) };
 }

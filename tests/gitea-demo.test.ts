@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
+import { collections, records } from "../src/records";
 
 const root = join(import.meta.dir, "..");
 const cached = join(root, ".demo", "bin");
@@ -317,12 +317,11 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
       .toEqual([[false, true], [false, true], [false, true], [true, true], [true, true]]);
     await carol(["skill", "approve", autoId]);
     expect(await carol(["skill", "promote", autoId])).toMatchObject({ skill: staleName, revision: 2 });
-    const heldOut = new Database(join(project, ".mivu", "operations.sqlite"), { readonly: true });
-    try {
-      const ids = heldOut.query<{ id: string }, [string]>("SELECT id FROM held_out_cases WHERE workspace = ? ORDER BY rowid").all("acme").map(({ id }) => id);
+    {
+      const ids = (await records(project, collections.heldOut).list("acme")).reverse().map((item: any) => item.id);
       expect(ids).toHaveLength(4);
       expect(ids.slice(1)).toEqual([expect.stringMatching(/^fix-[0-9a-f-]{12}$/), expect.stringMatching(/^fix-.*-2$/), expect.stringMatching(/^fix-.*-3$/)]);
-    } finally { heldOut.close(); }
+    }
     expect(await acme(["run", webQuestion])).toMatchObject({
       answer: "Stale: #1 Migrate the landing page (60 days idle); #2 Compress the hero images (45 days idle).", skills: [{ skill: staleName, revision: 2 }] });
     expect((await lena(["run", webQuestion])).answer).toBe("Stale: #1 (60 days idle); #2 (45 days idle).");

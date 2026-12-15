@@ -235,7 +235,7 @@ export type ReplayOptions = { requireRequester?: boolean };
 
 async function replayParsed(root: string, workspace: string, proposal: Revision, definitions: ToolDefinition[],
   cases: ReplayCase[], digest: string, model: Model, options: ReplayOptions = {}) {
-  const active = activeSkills(root, workspace);
+  const active = await activeSkills(root, workspace);
   const baselineSkills: AppliedSkill[] = active;
   const candidateSkills: AppliedSkill[] = [
     ...active.filter((item) => item.skill !== proposal.skill),
