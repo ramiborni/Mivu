@@ -163,12 +163,12 @@ try {
     await Bun.sleep(200);
   }
 
-  step("Creating users alice, carol (acme), bob (globex), and eve (no organization)");
-  const [alice, carol, bob, eve] = [await user("alice"), await user("carol"), await user("bob"), await user("eve")];
+  step("Creating users alice, carol, lena (acme), bob (globex), and eve (no organization)");
+  const [alice, carol, lena, bob, eve] = [await user("alice"), await user("carol"), await user("lena"), await user("bob"), await user("eve")];
   await api("POST", "/orgs", alice.basic, { username: "acme", visibility: "private" });
   await api("POST", "/orgs", bob.basic, { username: "globex", visibility: "private" });
   const teams = await api("GET", "/orgs/acme/teams", alice.basic) as { id: number; name: string }[];
-  await api("PUT", `/teams/${teams.find((team) => team.name === "Owners")!.id}/members/carol`, alice.basic);
+  for (const member of ["carol", "lena"]) await api("PUT", `/teams/${teams.find((team) => team.name === "Owners")!.id}/members/${member}`, alice.basic);
 
   step("Creating private repositories");
   await repo("acme", alice, "billing-api", "Invoicing and payment API", { issues: 2 });
@@ -205,9 +205,10 @@ try {
   const env: Record<string, string> = {
     MIVU_GITEA_URL: base,
     MIVU_GITEA_TOKEN: alice.token,
-    GITEA_TOKEN_ALICE: alice.token, GITEA_TOKEN_CAROL: carol.token, GITEA_TOKEN_BOB: bob.token, GITEA_TOKEN_EVE: eve.token,
+    GITEA_TOKEN_ALICE: alice.token, GITEA_TOKEN_CAROL: carol.token, GITEA_TOKEN_LENA: lena.token, GITEA_TOKEN_BOB: bob.token, GITEA_TOKEN_EVE: eve.token,
     MIVU_ACME_ALICE: "acme-alice-" + randomBytes(8).toString("hex"),
     MIVU_ACME_CAROL: "acme-carol-" + randomBytes(8).toString("hex"),
+    MIVU_ACME_LENA: "acme-lena-" + randomBytes(8).toString("hex"),
     MIVU_ACME_EVE: "acme-eve-" + randomBytes(8).toString("hex"),
     MIVU_GLOBEX_BOB: "globex-bob-" + randomBytes(8).toString("hex"),
   };
@@ -230,6 +231,7 @@ try {
       acme: [
         { id: "alice", role: "contributor", tokenEnv: "MIVU_ACME_ALICE", hostTokenEnv: "GITEA_TOKEN_ALICE" },
         { id: "carol", role: "reviewer", tokenEnv: "MIVU_ACME_CAROL", hostTokenEnv: "GITEA_TOKEN_CAROL" },
+        { id: "lena", role: "contributor", tokenEnv: "MIVU_ACME_LENA", hostTokenEnv: "GITEA_TOKEN_LENA" },
         { id: "eve", role: "contributor", tokenEnv: "MIVU_ACME_EVE", hostTokenEnv: "GITEA_TOKEN_EVE" },
       ],
       globex: [
