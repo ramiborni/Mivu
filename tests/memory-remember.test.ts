@@ -1,0 +1,125 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { project, runJson, withEnv } from "./runtime-harness";
+import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
+import { runWorkspaceAgent } from "../src/workspace-agent";
+import { addFact, decideFact, editFact, listFacts, resolveFactHighlight } from "../src/memory";
+import type { ContractApproval } from "../src/binding-registry";
+
+const sha = "a".repeat(64);
+const getIssue = { method: "GET", path: "/repos/{repo}/issues/{id}", baseUrlEnv: "TEST_MR_HOST_URL", bearerTokenEnv: "TEST_MR_HOST_TOKEN", query: [] };
+const approval: ContractApproval = { source: { path: "openapi.json", sha256: sha }, binding: getIssue as never, inputs: [],
+  auth: { fingerprint: sha, schemes: ["Token"], mappedBearer: null } };
+const lena = { id: "lena", role: "contributor" as const, hostTokenEnv: "TEST_MR_HOST_TOKEN" };
+const lead = { id: "lead-a", role: "reviewer" as const, hostTokenEnv: "TEST_MR_HOST_TOKEN" };
+const ctx = (root: string, actor: typeof lena | typeof lead) => ({ root, workspace: "team-a", actor });
+
+/** Reads issue 7, then makes each `remember` call in `plan` one turn at a time, then answers. */
+function rememberer(plan: { scope: string; text: string }[]) {
+  return (turn: Turn): Reply => {
+    const done = turn.toolResults.length;
+    if (done === 0) return { calls: [{ name: "getIssue", args: { repo: "mivu", id: "7" } }] };
+    if (done <= plan.length) return { calls: [{ name: "remember", args: plan[done - 1] }] };
+    return { answer: "Done." };
+  };
+}
+
+async function withProject(reply: (turn: Turn) => Reply, run: (root: string, model: ReturnType<typeof startScriptedModel>, env: Record<string, string | undefined>) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), "mivu-remember-"));
+  const host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ id: 7, reporter: "lena.k@example.com", team: "Platform Core" }) });
+  const model = startScriptedModel(reply);
+  try {
+    await mkdir(join(root, ".mivu"));
+    await Bun.write(join(root, ".mivu", "skill-policy.json"), JSON.stringify({ schemaVersion: 1, workspaces: { "team-a": [
+      { id: "lena", role: "contributor", tokenEnv: "TEST_MR_LENA", hostTokenEnv: "TEST_MR_HOST_TOKEN" },
+      { id: "lead-a", role: "reviewer", tokenEnv: "TEST_MR_LEAD", hostTokenEnv: "TEST_MR_HOST_TOKEN" },
+    ] } }));
+    await Bun.write(join(root, ".mivu", "bindings.json"), JSON.stringify({ schemaVersion: 1, tools: { getIssue },
+      contractSync: { revision: "r1", approvals: { getIssue: approval } } }));
+    const vars = { TEST_MR_LENA: "mr-lena", TEST_MR_LEAD: "mr-lead", TEST_MR_HOST_TOKEN: "host", TEST_MR_HOST_URL: host.url.origin,
+      MIVU_MODEL: "remember-scripted", MIVU_MODEL_API_KEY: "unused", MIVU_MODEL_BASE_URL: model.url };
+    await withEnv(vars, () => run(root, model, { ...process.env, ...vars }));
+  } finally {
+    model.stop();
+    host.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+const offered = (request: any) => (request.tools ?? []).map((tool: any) => tool.function.name);
+
+test("the model proposes facts that wait for confirmation, at most 3 per run, duplicates refused and the model told", async () => {
+  const plan = [
+    { scope: "user", text: "Lena wants short triage summaries" },
+    { scope: "user", text: "lena wants SHORT triage summaries" },
+    { scope: "workspace", text: "Stale means 30 days without activity" },
+    { scope: "user", text: "Lena reviews on Mondays" },
+    { scope: "user", text: "One fact too many" },
+  ];
+  await withProject(rememberer(plan), async (root, model) => {
+    addFact(ctx(root, lead), { scope: "workspace", text: "Stale means 30 days without activity" });
+    const run: any = await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?");
+    expect(offered(model.requests[0])).toEqual(["getIssue", "remember"]);
+    const results = run.steps.filter((step: any) => step.tool === "remember").map((step: any) => step.result);
+    expect(results[0]).toMatchObject({ state: "proposed", proposedFact: expect.stringMatching(/^fact-/) });
+    expect(results[1]).toMatchObject({ refused: "fact_duplicate" });
+    expect(results[2]).toMatchObject({ refused: "fact_duplicate" });
+    expect(results[3]).toMatchObject({ state: "proposed" });
+    // The tool result the model read says so.
+    const told = model.requests.at(-1).messages.filter((message: any) => message.role === "tool").map((message: any) => message.content);
+    expect(told.some((content: string) => content.includes("fact_duplicate"))).toBe(true);
+
+    // Lena's own user fact still waits: the model never confirms, even for the user it ran as.
+    const mine = listFacts(ctx(root, lena), { scope: "user" });
+    expect(mine.map((fact) => [fact.text, fact.state, fact.source])).toEqual([
+      ["Lena reviews on Mondays", "proposed", { kind: "model", runId: run.id }],
+      ["Lena wants short triage summaries", "proposed", { kind: "model", runId: run.id }],
+    ]);
+    expect(decideFact(ctx(root, lena), mine[1].id, "confirmed").state).toBe("confirmed");
+  });
+  const many = [1, 2, 3, 4].map((n) => ({ scope: "user", text: "Fact number " + n }));
+  await withProject(rememberer(many), async (root) => {
+    const run: any = await runWorkspaceAgent(root, "team-a", lena, "Remember these");
+    const results = run.steps.filter((step: any) => step.tool === "remember").map((step: any) => step.result);
+    expect(results.map((result: any) => result.refused ?? result.state)).toEqual(["proposed", "proposed", "proposed", "remember_limit"]);
+  });
+}, 60_000);
+
+test("automation and evaluation runs are not offered the tool", async () => {
+  await withProject(rememberer([{ scope: "user", text: "Never stored" }]), async (root, model) => {
+    await runWorkspaceAgent(root, "team-a", lena, "Is issue 7 stale?",
+      { automation: { allowedWrites: new Set(), propose: async () => ({ skipped: "write_not_allowed", message: "No." }) } });
+    expect(offered(model.requests[0])).toEqual(["getIssue"]);
+    expect(listFacts(ctx(root, lead), { state: "all" })).toEqual([]);
+  });
+}, 60_000);
+
+test("values copied from tool results are highlighted, and confirming waits until each is kept or removed", async () => {
+  await withProject(rememberer([{ scope: "workspace", text: "Escalate Platform Core issues to lena.k@example.com" }]), async (root, model, env) => {
+    await runWorkspaceAgent(root, "team-a", lena, "Who handles issue 7?");
+    const [fact] = listFacts(ctx(root, lead));
+    expect(fact.highlights).toEqual([
+      { id: "h1", value: "lena.k@example.com", source: "getIssue (step 1) result.reporter", decision: null, decidedBy: null },
+      { id: "h2", value: "Platform Core", source: "getIssue (step 1) result.team", decision: null, decidedBy: null },
+    ]);
+    expect(() => decideFact(ctx(root, lead), fact.id, "confirmed")).toThrow(expect.objectContaining({ code: "highlights_unresolved" }));
+    expect(() => resolveFactHighlight(ctx(root, lena), fact.id, "h1", "remove")).toThrow(expect.objectContaining({ code: "fact_denied" }));
+    const removed = resolveFactHighlight(ctx(root, lead), fact.id, "h1", "remove");
+    expect(removed.text).toBe("Escalate Platform Core issues to");
+    // The CLI resolves the other one; then the fact can be confirmed.
+    const kept = await runJson([process.execPath, "run", "--silent", "mivu", "memory", "highlight", fact.id, "h2", "keep",
+      "--root", root, "--workspace", "team-a"], { ...env, MIVU_SKILLS_TOKEN: "mr-lead" }, project);
+    expect(kept.highlights.map((item: any) => item.decision)).toEqual(["remove", "keep"]);
+    editFact(ctx(root, lead), fact.id, "Escalate Platform Core issues to the team lead");
+    expect(decideFact(ctx(root, lead), fact.id, "confirmed").state).toBe("confirmed");
+    expect(model.requests.length).toBeGreaterThan(0);
+  });
+}, 60_000);
+
+test("a fact a person types is never highlighted", async () => {
+  await withProject(rememberer([]), async (root) => {
+    expect(addFact(ctx(root, lead), { scope: "workspace", text: "Email lena.k@example.com for Platform Core" }).highlights).toBeUndefined();
+  });
+}, 30_000);
