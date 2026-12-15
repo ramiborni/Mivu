@@ -183,13 +183,16 @@ export function setDraftThreshold({ root, workspace, actor }: WorkspaceContext, 
   } finally { db.close(); }
 }
 
-/** Correction IDs some draft (made by hand or automatically) already used. */
+/** Correction IDs a draft (made by hand or automatically) or an automatic drafting job (#84, even a failed one) already took. */
 function draftedCorrections(db: Database, workspace: string): Set<string> {
-  const exists = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'skill_drafts'").get()!.n;
-  if (!exists) return new Set();
-  return new Set(db.query<{ record: string }, [string]>("SELECT record FROM skill_drafts WHERE workspace = ?").all(workspace)
+  const tables = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('skill_drafts', 'drafting_jobs')")
+    .all().map(({ name }) => name));
+  const drafted = tables.has("skill_drafts") ? db.query<{ record: string }, [string]>("SELECT record FROM skill_drafts WHERE workspace = ?").all(workspace)
     .flatMap(({ record }) => { const draft = JSON.parse(record) as { correctionId: string; correctionIds?: string[] };
-      return draft.correctionIds ?? [draft.correctionId]; }));
+      return draft.correctionIds ?? [draft.correctionId]; }) : [];
+  const jobs = tables.has("drafting_jobs") ? db.query<{ correctionIds: string }, [string]>("SELECT correctionIds FROM drafting_jobs WHERE workspace = ?")
+    .all(workspace).flatMap(({ correctionIds }) => JSON.parse(correctionIds) as string[]) : [];
+  return new Set([...drafted, ...jobs]);
 }
 
 /**

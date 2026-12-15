@@ -8,7 +8,7 @@ import { requireReviewer, type SkillActor } from "./skill-policy";
 
 import { clock } from "./clock";
 
-export const webhookEvents = ["notification.approved", "action.waiting"] as const;
+export const webhookEvents = ["notification.approved", "action.waiting", "skill.drafted"] as const;
 export type WebhookEvent = (typeof webhookEvents)[number];
 const overlapMs = 24 * 60 * 60 * 1000;
 const destinationName = /^[a-z0-9][a-z0-9_-]{0,63}$/;

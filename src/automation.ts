@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { isRunnable, openOperations, reconcilableJobStates } from "./operations";
+import { retryDraftedNotices, runDraftingJob } from "./auto-drafting";
 import { loadWorkspaceActor, requireReviewer, type SkillActor } from "./skill-policy";
 import { wasDenied } from "./expectations";
 import { runWorkspaceAgent } from "./workspace-agent";
@@ -180,7 +181,9 @@ export async function automationAction(root: string, workspace: string, actor: S
       const result: Record<string, unknown> = ready
         ? await automationAction(root, workspace, actor, "deliver", ready.id) as Record<string, unknown>
         : await runDueJob(root, workspace);
-      return retries.length ? { ...result, retries } : result;
+      // One automatic drafting job per tick, after the schedule's work (#84).
+      const drafting = await runDraftingJob(root, workspace);
+      return { ...result, ...(retries.length ? { retries } : {}), ...(drafting ? { drafting } : {}) };
     }
     if (!input) throw new ToolError("invalid_command", "Supply an automation or job ID.");
     if (action === "activate") {
@@ -257,7 +260,8 @@ export async function retryDueDeliveries(root: string, workspace: string) {
       results.push({ id, error: error.code });
     }
   }
-  // action.waiting deliveries have no job; they retry on the same schedule (#44, #45).
+  // action.waiting deliveries have no job; they retry on the same schedule (#44, #45), as do skill.drafted ones (#84).
   results.push(...await retryWaitingNotices(root, workspace));
+  results.push(...await retryDraftedNotices(root, workspace));
   return results;
 }
