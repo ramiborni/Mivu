@@ -11,6 +11,8 @@ import { openOperations } from "../src/operations";
 import { openSkillStore } from "../src/skill-store";
 import { recordLearning } from "../src/skill-learning";
 import { destinationAction } from "../src/destinations";
+import { correctRun } from "../src/corrections";
+import { addFact } from "../src/memory";
 
 const repo = resolve(import.meta.dir, "..");
 const candidates = [process.env.MIVU_BROWSER,
@@ -168,6 +170,9 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
       }))()`);
       expect(page).toEqual({ rounds: 2, approve: true, reason: true, keep: true, columns: ["before", "after"], grewOver20: false });
       await fits();
+      await ev(`[...document.querySelectorAll("[aria-label='Source corrections'] button")].find((b) => b.textContent === "Make a fact").click(); true`);
+      await until(`!!document.querySelector("[aria-label='Source corrections'] .fact-form textarea")`, "the correction-to-fact form");
+      await fits();
       const shots = process.env.MIVU_STUDIO_SCREENSHOTS;
       if (shots && width === 390) {
         await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
@@ -193,8 +198,38 @@ describe.skipIf(!browser)("Studio at phone widths in a headless browser", () => 
 
     test(`${width}×${height} run with the Correct this form open`, async () => {
       await open(width, height, "dev-a", "Runs", `[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Correct this"))`);
+      await ev(`document.querySelector(".run-facts summary").click(); true`);
+      expect(await ev(`[...document.querySelectorAll(".run-facts li")].map((li) => li.className + ":" + li.textContent)`))
+        .toEqual([":userdev-a reviews the mobile repo.", "gone:userText erasederased"]);
       await ev(`[...document.querySelectorAll("button")].find((b) => b.textContent.includes("Correct this")).click(); true`);
       await until(`!!document.querySelector(".correct-form textarea")`, "the correction form");
+      await fits();
+    }, 30_000);
+
+    test(`${width}×${height} memory: proposed fact in the inbox with a copied value, the Memory page with history open`, async () => {
+      await open(width, height, "dev-a", "Pending actions", `!!document.querySelector("[aria-label='Facts to confirm'] .fact.proposed")`);
+      const inbox = await ev(`(() => {
+        const fact = document.querySelector("[aria-label='Facts to confirm'] .fact.proposed");
+        const confirm = [...fact.querySelectorAll("button")].find((b) => b.textContent.includes("Confirm"));
+        return { value: fact.querySelector(".highlight-value")?.textContent, confirm: confirm.disabled, reason: fact.querySelector(".blocked-reason")?.textContent };
+      })()`);
+      expect(inbox).toEqual({ value: "alice@example.com", confirm: true, reason: "Keep or remove each highlighted value before confirming." });
+      await fits();
+      await open(width, height, "dev-a", "Memory", `document.querySelectorAll(".memory .fact").length === 3 && !!document.querySelector(".add-fact textarea")`);
+      expect(await ev(`[...document.querySelectorAll(".nav-item")].find((b) => b.textContent.includes("Memory")).querySelector(".badge")?.textContent`)).toBe("1");
+      await ev(`[...document.querySelectorAll(".memory .fact button")].find((b) => b.textContent === "History").click(); true`);
+      await until(`!!document.querySelector(".fact-history li")`, "the fact history");
+      await fits();
+      const shots = process.env.MIVU_STUDIO_SCREENSHOTS;
+      if (shots && width === 390) {
+        const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+        writeFileSync(join(shots, "studio-memory-phone.png"), Buffer.from(data, "base64"));
+      }
+    }, 30_000);
+
+    test(`${width}×${height} skills: threshold progress and the reviewer's threshold form`, async () => {
+      await open(width, height, "lead", "Skills", `!!document.querySelector(".threshold input")`);
+      expect(await ev(`document.querySelector(".threshold strong")?.textContent`)).toBe("3");
       await fits();
     }, 30_000);
 
@@ -262,18 +297,26 @@ async function seedInbox(root: string) {
  */
 function seedLearning(root: string) {
   const lead = { id: "lead", role: "reviewer" as const };
+  const known = addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a reviews the mobile repo." });
   const ops = openOperations(root, "acme");
   let scheduleId: string;
   try {
     const at = new Date().toISOString();
     ops.saveRun("run-phone-3", { id: "run-phone-3", workspace: "acme", actor: "dev-a", question: "Which issues in mivu have been idle for more than a month?",
       status: "completed", answer: "Issue 7 is open and was last updated by alice@example.com.", startedAt: at, finishedAt: at, steps: [],
-      skills: [{ skill: "issue-status", proposalId: "seed", revision: 1 }] });
+      skills: [{ skill: "issue-status", proposalId: "seed", revision: 1 }],
+      memory: { facts: [{ id: known.id, scope: "user", text: known.text }, { id: "fact-erased", scope: "user", removed: true }],
+        leftOut: { user: 0, workspace: 0 } } });
     scheduleId = ops.propose("dev-a", "Label issues idle for 40 days as stale", 1440, ["commentCreate"]).id;
     ops.activate(scheduleId, "lead");
     ops.pause(scheduleId, "20 of this schedule's actions are waiting for a decision (limit 20).");
     ops.activate(ops.propose("dev-a", "Summarise issues opened today", 60, []).id, "lead");
   } finally { ops.close(); }
+  const correction = correctRun(root, "acme", { id: "dev-a", role: "contributor" }, "run-phone-3", "Issues idle for 40 days are stale, not 30.");
+  // A confirmed workspace fact and a fact the agent proposed about dev-a, with a copied value to keep or remove.
+  addFact({ root, workspace: "acme", actor: lead }, { scope: "workspace", text: "The mivu repository counts staleness from the last comment." });
+  addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a's lead is alice@example.com.",
+    source: { kind: "model", runId: "run-phone-3" }, highlights: [{ value: "alice@example.com", source: "getIssue" }] });
   destinationAction(root, "acme", lead, "add", { name: "ops", url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
 
   // A passing draft stays within the 20% growth limit, so the report never shows a passing round that grew more.
@@ -286,7 +329,7 @@ function seedLearning(root: string) {
     store.decide(baseId, "approved", "lead", null);
     proposalId = store.propose("issue-status", draft, "Issues idle for 40 days are stale, not 30.", "dev-a").id;
   } finally { store.close(); }
-  recordLearning(root, "acme", { proposalId, correctionId: "c-phone", draft, fixCase: { id: "fix", question: "Is issue 7 stale?", fixtures: [], expect: { judge: "40 days" } },
+  recordLearning(root, "acme", { proposalId, correctionId: correction.id, draft, fixCase: { id: "fix", question: "Is issue 7 stale?", fixtures: [], expect: { judge: "40 days" } },
     steps: [{ tool: "getIssue", args: {}, status: "completed", result: { assignee: "alice@example.com" } }] as never });
   const fix = (before: boolean, after: boolean) => ({ id: "fix", question: "Which issues in mivu have been idle for more than a month?", baselinePassed: before, candidatePassed: after,
     failures: after ? [] : ["judged: still uses 30 days"], judged: { pass: after, reason: "Checked." }, answer: null, steps: [] });
@@ -294,12 +337,12 @@ function seedLearning(root: string) {
   const heldOut = [{ id: "closed-issue", baselinePassed: true, candidatePassed: true, regressed: false }];
   const round = (after: boolean, size: number) => ({ draft, passed: after, violations: [], size: { before: seed.length, after: size, change: size - seed.length, growth: (size - seed.length) / seed.length },
     cases: { fix: fix(false, after), variations: [variation(after)], heldOut }, cost: { inputTokens: 2140, outputTokens: 310, usd: 0.0041 } });
-  const record = { id: "d-phone", workspace: "acme", correctionId: "c-phone", status: "proposed", proposalId, skill: "issue-status",
+  const record = { id: "d-phone", workspace: "acme", correctionId: correction.id, status: "proposed", proposalId, skill: "issue-status",
     revises: { skill: "issue-status", proposalId: baseId, revision: 1 }, variations: { suggested: [], accepted: ["v1"] }, createdBy: "dev-a",
     createdAt: new Date().toISOString(), model: "scripted", rounds: [round(false, seed.length + 4), round(true, draft.length)] };
   const db = new Database(join(root, ".mivu", "operations.sqlite"));
   try {
     db.run("CREATE TABLE IF NOT EXISTS skill_drafts (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, correctionId TEXT NOT NULL, proposalId TEXT, record TEXT NOT NULL)");
-    db.run("INSERT INTO skill_drafts (id, workspace, correctionId, proposalId, record) VALUES (?, ?, ?, ?, ?)", [record.id, "acme", "c-phone", proposalId, JSON.stringify(record)]);
+    db.run("INSERT INTO skill_drafts (id, workspace, correctionId, proposalId, record) VALUES (?, ?, ?, ?, ?)", [record.id, "acme", correction.id, proposalId, JSON.stringify(record)]);
   } finally { db.close(); }
 }
