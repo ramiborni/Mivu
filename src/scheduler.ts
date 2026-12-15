@@ -16,7 +16,7 @@ export function startScheduler(root: string, intervalMs = defaultSchedulerInterv
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function sweep() {
-    const scheduled = new Set(scheduledWorkspaces(root));
+    const scheduled = new Set(await scheduledWorkspaces(root));
     for (const workspace of new Set([...scheduled, ...draftingWorkspaces(root)])) {
       // Webhook deliveries whose stored retry time has come (#44).
       try { await retryDueDeliveries(root, workspace); }

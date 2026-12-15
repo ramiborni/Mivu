@@ -196,7 +196,7 @@ test("the CLI approves by sending and reconciles an uncertain action as not done
       "--root", root, "--workspace", "team-a"], { ...Bun.env, MIVU_SKILLS_TOKEN: token }, project);
     expect(await cli("ex-dev", "approve", run.actionId)).toMatchObject({ state: "uncertain" });
     expect(await cli("ex-lead", "reconcile", run.actionId, "--not-done")).toMatchObject({ state: "failed", reconciliation: { outcome: "not_done", by: "lead-a" } });
-    expect(showPendingAction(root, "team-a", run.actionId).state).toBe("failed");
+    expect((await showPendingAction(root, "team-a", run.actionId)).state).toBe("failed");
     expect(writes(seen)).toHaveLength(1);
   });
 }, 30_000);
@@ -220,6 +220,6 @@ test("approval is refused when the operation's body schema changed after the act
     await Bun.write(file, JSON.stringify(manifest));
     await expect(decidePendingAction(root, "team-a", reviewer, run.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_stale" });
     expect(writes(seen)).toHaveLength(0);
-    expect(showPendingAction(root, "team-a", run.actionId).state).toBe("pending");
+    expect((await showPendingAction(root, "team-a", run.actionId)).state).toBe("pending");
   });
 }, 30_000);

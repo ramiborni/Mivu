@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
+import { withStore } from "../src/store";
 import { proposeAction } from "../src/pending-actions";
 import { orderAgent, startScriptedModel } from "./scripted-model";
 import { launchServer, project, runJson } from "./runtime-harness";
@@ -116,9 +116,10 @@ async function seedActions() {
   const propose = async () => (await proposeAction(root, "demo-a", requester, "sdk-run", "noteCreate",
     { workspaceId: "demo-a", orderId: "ord-100", body: { text: "Customer called." } })).id;
   const [approve, reject, uncertain] = [await propose(), await propose(), await propose()];
-  const db = new Database(join(root, ".mivu", "operations.sqlite"));
-  try { db.run("UPDATE pending_actions SET state = 'uncertain', decidedBy = 'operator-a', decidedAt = createdAt WHERE id = ?", [uncertain]); }
-  finally { db.close(); }
+  await withStore(root, async ({ actions }) => {
+    const { createdAt } = (await actions.get("demo-a", uncertain))!;
+    await actions.update("demo-a", uncertain, { state: "pending" }, { state: "uncertain", decidedBy: "operator-a", decidedAt: createdAt });
+  });
   return { MIVU_SDK_APPROVE_ACTION: approve, MIVU_SDK_REJECT_ACTION: reject, MIVU_SDK_UNCERTAIN_ACTION: uncertain };
 }
 

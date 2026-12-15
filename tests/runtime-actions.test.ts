@@ -136,10 +136,11 @@ test("only a reviewer reconciles an uncertain action, and only uncertain actions
     const id = await propose("noteCreate");
     expect((await call(actions + "/" + id + "/reconcile", { body: { outcome: "done" }, token: "ra-lead" })))
       .toEqual({ status: 409, body: { error: "pending_action_not_uncertain", message: expect.any(String) } });
-    const { Database } = await import("bun:sqlite");
-    const db = new Database(join(root, ".mivu", "operations.sqlite"));
-    db.run("UPDATE pending_actions SET state = 'uncertain', decidedBy = 'dev-a', decidedAt = createdAt WHERE id = ?", [id]);
-    db.close();
+    const { withStore } = await import("../src/store");
+    await withStore(root, async ({ actions }) => {
+      const { workspace, createdAt } = (await actions.get("team-a", id))!;
+      await actions.update(workspace, id, { state: "pending" }, { state: "uncertain", decidedBy: "dev-a", decidedAt: createdAt });
+    });
     expect((await call(actions + "/" + id + "/reconcile", { body: { outcome: "maybe" }, token: "ra-lead" })).status).toBe(400);
     expect((await call(actions + "/" + id + "/reconcile", { body: { outcome: "done" } })).status).toBe(403);
     const reconciled = await call(actions + "/" + id + "/reconcile", { body: { outcome: "not_done" }, token: "ra-lead" });

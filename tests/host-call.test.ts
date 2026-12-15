@@ -700,7 +700,9 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       const revoked = await runCli(["automation", "deliver", job.id, "--root", project, "--workspace", "demo-a"], reader, baseUrl,
         { ...configuration, MIVU_SKILLS_TOKEN: "reviewer-a", MIVU_FIXTURE_READER_A_TOKEN: viewer });
       expect(JSON.parse(revoked.stderr)).toMatchObject({ error: "host_denied", status: 403 });
-      expect(await Bun.file(join(project, ".mivu", "fixture-notifications.sqlite")).exists()).toBe(false);
+      const { withStore } = await import("../src/store");
+      const receipt = (id: string) => withStore(project, ({ automations }) => automations.fixtureReceipt("demo-a", id));
+      expect(await receipt(job.id)).toBeNull();
       const uncertain = await result("automation", ["deliver", job.id, "--simulate-uncertain"]);
       expect(uncertain).toMatchObject({ state: "uncertain", receipt: null });
       const reconciled = await result("automation", ["reconcile", job.id]);
@@ -712,11 +714,8 @@ test("rehearses Phase 1 across workspaces and resumes an approved notification o
       expect((await result("automation", ["reject", rejectedJob.id])).state).toBe("rejected");
       const rejectedDelivery = await call("automation", ["deliver", rejectedJob.id]);
       expect(JSON.parse(rejectedDelivery.stderr).error).toBe("job_delivery_denied");
-      const { Database } = await import("bun:sqlite");
-      const receipts = new Database(join(project, ".mivu", "fixture-notifications.sqlite"), { readonly: true });
-      try {
-        expect(receipts.query("SELECT operationId FROM receipts").all()).toEqual([{ operationId: job.id }]);
-      } finally { receipts.close(); }
+      expect(await receipt(job.id)).toBe(job.notification);
+      expect(await receipt(rejectedJob.id)).toBeNull();
       console.log(JSON.stringify({
         phase: 1, elapsedMs: Math.round(performance.now() - started),
         revisions: [firstRun.skills[0].revision, secondRun.skills[0].revision, 1],

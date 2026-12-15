@@ -94,7 +94,7 @@ test("an evaluation run captures the proposal without storing it or writing to t
       { review: { skillEnabled: false, expectedSkills: [], onUsage: () => {} } });
     expect(trace).toMatchObject({ status: "pending_action", actionId: null,
       steps: [{ tool: "issueCreate", status: "proposed", actionId: null, args: { repo: "mivu", body: { title: "Stale" } } }] });
-    expect(listPendingActions(root, "team-a")).toEqual([]);
+    expect((await listPendingActions(root, "team-a"))).toEqual([]);
     expect(hostRequests).toEqual([]);
     expect(grade(readExpectation({ write: { operation: "issueCreate", body: { title: "Stale" } } })!, trace).passed).toBe(true);
   });
@@ -112,7 +112,7 @@ test("a replay offers writes as proposals, never stores them, and never reaches 
       expect(report.cases[0]).toMatchObject({ baselinePassed: true, candidatePassed: true,
         candidate: { status: "pending_action", actionId: null, steps: [{ tool: "issueCreate", status: "proposed" }] } });
       expect(report.cases[1].candidate.failures).toEqual(["unexpected proposed write: issueCreate"]);
-      expect(listPendingActions(root, "team-a")).toEqual([]);
+      expect((await listPendingActions(root, "team-a"))).toEqual([]);
       expect(hostRequests).toEqual([]);
     });
 }, 30_000);

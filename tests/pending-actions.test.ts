@@ -10,7 +10,7 @@ import { manualClock, useClock } from "../src/clock";
 import { destinationAction } from "../src/destinations";
 import { settleActionNotices } from "../src/pending-actions";
 import { startWebhookReceiver } from "./webhook-receiver";
-import { openOperations } from "../src/operations";
+import { automations } from "../src/operations";
 import { readRegistry, withRegistryLock, type ContractApproval } from "../src/binding-registry";
 
 const sha = "a".repeat(64);
@@ -92,7 +92,7 @@ test("a proposal ends the run with a pending action and sends nothing to the hos
   await withProject(proposeIssue, async (root, hostRequests) => {
     const run = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
     expect(run).toMatchObject({ status: "pending_action", steps: [{ tool: "issueCreate", status: "proposed" }] });
-    const action = showPendingAction(root, "team-a", (run as any).actionId);
+    const action = (await showPendingAction(root, "team-a", (run as any).actionId));
     expect(action).toMatchObject({
       id: (run as any).actionId, workspace: "team-a", runId: run.id, operation: "issueCreate", method: "POST",
       path: "/repos/mivu/issues", body: { title: "Stale", labels: ["triage"] }, risk: "medium", reviewerRequired: false,
@@ -108,7 +108,7 @@ test("an invalid body fails the run with a clear error and stores nothing", asyn
   await withProject(() => ({ calls: [{ name: "issueCreate", args: { repo: "mivu", body: { title: 7 } } }] }), async (root) => {
     const run = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
     expect(run).toMatchObject({ status: "failed", error: "invalid_action_body", message: "$.title must be string" });
-    expect(listPendingActions(root, "team-a")).toEqual([]);
+    expect((await listPendingActions(root, "team-a"))).toEqual([]);
   });
 }, 30_000);
 
@@ -121,9 +121,9 @@ test("the requester may approve a medium-risk action, but not a high-risk one", 
   });
   await withProject(proposeDelete, async (root) => {
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "Delete the repo");
-    expect(showPendingAction(root, "team-a", run.actionId)).toMatchObject({ risk: "high", body: null, path: "/repos/mivu" });
+    expect((await showPendingAction(root, "team-a", run.actionId))).toMatchObject({ risk: "high", body: null, path: "/repos/mivu" });
     await expect(decidePendingAction(root, "team-a", contributor, run.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_review_denied" });
-    expect(showPendingAction(root, "team-a", run.actionId).state).toBe("pending");
+    expect((await showPendingAction(root, "team-a", run.actionId)).state).toBe("pending");
   });
 }, 30_000);
 
@@ -147,7 +147,7 @@ test("reviewer-required applies at any risk level", async () => {
         contractSync: { revision: "r2", approvals: { ...manifest.contractSync!.approvals, issueCreate: record } } }, result: null };
     });
     const second: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
-    expect(showPendingAction(root, "team-a", second.actionId).reviewerRequired).toBe(true);
+    expect((await showPendingAction(root, "team-a", second.actionId)).reviewerRequired).toBe(true);
     await expect(decidePendingAction(root, "team-a", contributor, second.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_review_denied" });
     expect((await decidePendingAction(root, "team-a", reviewer, second.actionId, "approved")).state).toBe("done");
     // The first action was pinned before the change, so its approval re-check refuses it.
@@ -161,9 +161,9 @@ test("advancing the injected clock past an action's expiry expires it without sl
   try {
     await withProject(proposeIssue, async (root) => {
       const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
-      expect(showPendingAction(root, "team-a", run.actionId)).toMatchObject({ state: "pending", createdAt: "2026-12-01T09:00:00.000Z" });
+      expect((await showPendingAction(root, "team-a", run.actionId))).toMatchObject({ state: "pending", createdAt: "2026-12-01T09:00:00.000Z" });
       clock.advance(24 * 3600_000 + 1);
-      expect(listPendingActions(root, "team-a")[0].state).toBe("expired");
+      expect((await listPendingActions(root, "team-a"))[0].state).toBe("expired");
       await expect(decidePendingAction(root, "team-a", contributor, run.actionId, "approved"))
         .rejects.toMatchObject({ code: "pending_action_expired" });
     });
@@ -175,20 +175,21 @@ test("automation due times and job leases follow the injected clock", async () =
   const clock = manualClock(Date.parse("2026-12-01T09:00:00Z"));
   const restore = useClock(clock);
   await mkdir(join(root, ".mivu"));
-  const ops = openOperations(root, "team-a");
+  const ops = automations(root, "team-a");
   try {
-    const schedule = ops.activate(ops.propose("dev-a", "Anything stale?", 60).id);
+    const schedule = await ops.activate((await ops.propose("dev-a", "Anything stale?", 60)).id);
     expect(schedule.nextDueAt).toBe(clock.now());
-    const first = ops.claim()!;
+    const first = (await ops.claim())!;
     expect(first.leaseUntil).toBe(clock.now() + 120_000);
-    expect(ops.claim()).toBeNull();
+    expect(await ops.claim()).toBeNull();
     clock.advance(120_000);
-    const reclaimed = ops.claim()!;
+    const reclaimed = (await ops.claim())!;
     expect(reclaimed.id).toBe(first.id);
-    ops.finish(reclaimed, null, null);
+    await expect(ops.finish(first, null, null)).rejects.toMatchObject({ code: "job_lease_lost" });
+    await ops.finish(reclaimed, null, null);
     clock.advance(3600_000);
-    expect(ops.claim()!.dueAt).toBe(Date.parse("2026-12-01T10:00:00Z"));
-  } finally { ops.close(); restore(); await rm(root, { recursive: true, force: true }); }
+    expect((await ops.claim())!.dueAt).toBe(Date.parse("2026-12-01T10:00:00Z"));
+  } finally { restore(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("a pending action expires after 24 hours", async () => {
@@ -197,8 +198,8 @@ test("a pending action expires after 24 hours", async () => {
     const later = Date.now() + 24 * 3600_000 + 1;
     await expect(decidePendingAction(root, "team-a", contributor, run.actionId, "approved", { now: later }))
       .rejects.toMatchObject({ code: "pending_action_expired" });
-    expect(showPendingAction(root, "team-a", run.actionId, later).state).toBe("expired");
-    expect(listPendingActions(root, "team-a", later)[0].state).toBe("expired");
+    expect((await showPendingAction(root, "team-a", run.actionId, later)).state).toBe("expired");
+    expect((await listPendingActions(root, "team-a", later))[0].state).toBe("expired");
   });
 }, 30_000);
 
@@ -212,7 +213,7 @@ test("a contract change between proposal and approval refuses the approval", asy
           issueCreate: { ...approval("issueCreate", "medium"), binding: changed as never } } } }, result: null };
     });
     await expect(decidePendingAction(root, "team-a", contributor, run.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_stale" });
-    expect(showPendingAction(root, "team-a", run.actionId).state).toBe("pending");
+    expect((await showPendingAction(root, "team-a", run.actionId)).state).toBe("pending");
     expect((await readRegistry(root)).manifest.writes).toBeDefined();
   });
 }, 30_000);
@@ -231,8 +232,8 @@ test("rejection is recorded, and a decided action cannot be decided again", asyn
 test("pending actions are never visible from another workspace", async () => {
   await withProject(proposeIssue, async (root) => {
     const run: any = await runWorkspaceAgent(root, "team-a", contributor, "File an issue");
-    expect(listPendingActions(root, "team-b")).toEqual([]);
-    expect(() => showPendingAction(root, "team-b", run.actionId)).toThrow(expect.objectContaining({ code: "pending_action_not_found" }));
+    expect((await listPendingActions(root, "team-b"))).toEqual([]);
+    await expect(showPendingAction(root, "team-b", run.actionId)).rejects.toThrow(expect.objectContaining({ code: "pending_action_not_found" }));
     const outsider = { id: "lead-b", role: "reviewer" as const };
     await expect(decidePendingAction(root, "team-b", outsider, run.actionId, "approved")).rejects.toMatchObject({ code: "pending_action_not_found" });
   });
@@ -262,7 +263,7 @@ test("a proposal repeating a pending request, or one done in the last 24 hours, 
     expect(second).toMatchObject({ state: "pending", duplicateOf: [first.id] });
     const other = await proposeAction(root, "team-a", contributor, "run-3", "issueCreate", { repo: "mivu", body: { title: "Other" } }, now + 2_000);
     expect(other.duplicateOf).toEqual([]);
-    expect(listPendingActions(root, "team-a")).toHaveLength(3);
+    expect((await listPendingActions(root, "team-a"))).toHaveLength(3);
     await decidePendingAction(root, "team-a", contributor, first.id, "approved", { now: now + 3_000 });
     await decidePendingAction(root, "team-a", contributor, second.id, "rejected", { now: now + 3_000 });
     const third = await proposeAction(root, "team-a", contributor, "run-4", "issueCreate", issue, now + 2 * 3600_000);

@@ -8,7 +8,7 @@ import { skillsLine, startScriptedModel, type Reply, type Turn } from "./scripte
 import { startStudio } from "../src/studio";
 import { createHash } from "node:crypto";
 import { openSkillStore } from "../src/skill-store";
-import { openOperations } from "../src/operations";
+import { automations } from "../src/operations";
 import type { ContractApproval, RiskLevel } from "../src/binding-registry";
 
 const sha = "c".repeat(64);
@@ -272,13 +272,10 @@ test("rejecting with a reason, a suggested body and Draft a skill drafts at once
 
 test("automations show the write allowlist, next run and pause reason; the owner or a reviewer resumes, other members see why not", async () => {
   await withStudio("commentCreate", () => Response.json({}), async (api, _propose, _sent, root) => {
-    const store = openOperations(root, "team-a");
-    let id: string;
-    try {
-      id = store.propose("dev-a", "Label stale issues", 60, ["commentCreate"]).id;
-      store.activate(id, "lead-a");
-      store.pause(id, "20 of this schedule's actions are waiting for a decision (limit 20).");
-    } finally { store.close(); }
+    const store = automations(root, "team-a");
+    const { id } = await store.propose("dev-a", "Label stale issues", 60, ["commentCreate"]);
+    await store.activate(id, "lead-a");
+    await store.pause(id, "20 of this schedule's actions are waiting for a decision (limit 20).");
     const schedule = async (who: keyof typeof tokens) => (await api(who, { action: "overview" })).data.schedules[0];
     expect(await schedule("requester")).toMatchObject({ id, status: "paused", writes: ["commentCreate"], writesApprovedBy: "lead-a",
       pausedReason: "20 of this schedule's actions are waiting for a decision (limit 20).", nextRunAt: null, blocked: { resume: null } });
@@ -293,12 +290,9 @@ test("automations show the write allowlist, next run and pause reason; the owner
 
 test("Run now: the owner or a reviewer runs an active schedule at once, other members see why not, and a paused one is refused (#59)", async () => {
   await withStudio("commentCreate", () => Response.json({}), async (api, _propose, _sent, root) => {
-    const store = openOperations(root, "team-a");
-    let id: string;
-    try {
-      id = store.propose("dev-a", "Label stale issues", 60, []).id;
-      store.activate(id, "lead-a");
-    } finally { store.close(); }
+    const store = automations(root, "team-a");
+    const { id } = await store.propose("dev-a", "Label stale issues", 60, []);
+    await store.activate(id, "lead-a");
     const schedule = async (who: keyof typeof tokens) => (await api(who, { action: "overview" })).data.schedules[0];
     expect((await schedule("requester")).blocked.run).toBeNull();
     expect((await schedule("reviewer")).blocked.run).toBeNull();
@@ -308,8 +302,7 @@ test("Run now: the owner or a reviewer runs an active schedule at once, other me
     expect(await api("requester", { action: "automation-run", id })).toMatchObject({ status: 200, data: { automationId: id } });
     expect(await api("reviewer", { action: "automation-run", id })).toMatchObject({ status: 200, data: { automationId: id } });
     expect((await schedule("requester")).nextRunAt).toBe(before);
-    const paused = openOperations(root, "team-a");
-    try { paused.pause(id, "Paused for the test."); } finally { paused.close(); }
+    await store.pause(id, "Paused for the test.");
     expect((await schedule("requester")).blocked.run).toBe("Only an active schedule can run; this one is a draft or paused.");
     expect(await api("requester", { action: "automation-run", id })).toMatchObject({ status: 409, data: { error: "automation_not_active" } });
   }, () => ({ answer: "Nothing is stale." }));

@@ -7,7 +7,7 @@ import { sql } from "kysely";
 import { closeStores, withStore, type Store } from "../src/store";
 import { storeConfig } from "../src/store/config";
 import { openKysely } from "../src/store/sql/dialects";
-import type { DestinationRecord } from "../src/store/types";
+import type { ActionRecord, AutomationRecord, DestinationRecord, JobRecord } from "../src/store/types";
 
 /**
  * The storage conformance suite: every database Mivu supports must pass exactly the same checks. SQLite always runs;
@@ -56,6 +56,24 @@ const destination = (workspace: string, name: string, fields: Partial<Destinatio
   workspace, name, url: "https://hooks.example.com/" + name, events: ["notification.approved"], allowPrivate: false,
   secret: "whsec_" + name, previousSecret: null, previousSecretExpiresAt: null, createdBy: "lead-a",
   createdAt: "2026-12-15T10:00:00.000Z", ...fields,
+});
+
+const action = (workspace: string, id: string, fields: Partial<ActionRecord> = {}): ActionRecord => ({
+  id, workspace, runId: "run-1", operation: "labelIssue", method: "POST", path: "/repos/acme/infra/issues/1/labels",
+  pathArgs: { owner: "acme", repo: "infra", index: "1" }, body: { labels: ["stale"], note: { nested: [1, 2] } }, risk: "medium",
+  reviewerRequired: false, requestedBy: "dev-a", approvalDigest: "sha256:abc", state: "pending",
+  createdAt: "2026-12-15T10:00:00.000Z", expiresAt: "2026-12-16T10:00:00.000Z", decidedBy: null, decidedAt: null, note: null,
+  receipt: null, reconciliation: null, duplicateOf: [], origin: null, ...fields,
+});
+
+const schedule = (workspace: string, id: string, fields: Partial<AutomationRecord> = {}): AutomationRecord => ({
+  id, workspace, owner: "dev-a", question: "Which issues are stale?", everyMinutes: 60, timezone: "UTC", status: "draft",
+  nextDueAt: null, pausedReason: null, pausedAt: null, writes: [], writesApprovedBy: null, writesApprovedAt: null, ...fields,
+});
+
+const job = (workspace: string, id: string, fields: Partial<JobRecord> = {}): JobRecord => ({
+  id, workspace, automationId: "auto-1", dueAt: 1_797_000_000_000, state: "running", leaseId: "lease-1", leaseUntil: 1_797_000_120_000,
+  runId: null, notification: null, decidedBy: null, decidedAt: null, receipt: null, actionIds: [], refusals: [], ...fields,
 });
 
 for (const target of targets) {
@@ -184,6 +202,124 @@ for (const target of targets) {
         await destinations.approveRoute("team-a", "auto-1");
         expect(await destinations.route("team-a", "auto-1")).toEqual({ destination: null, proposed: null, proposedBy: null });
         expect(await destinations.route("team-b", "auto-1")).toBeNull();
+      });
+    });
+
+    test("actions: kept as stored, newest first (insertion order breaks a tie), expire, and find the same request", async () => {
+      if (!reachable) return;
+      await use(async ({ actions }) => {
+        await actions.insert(action("team-a", "act-1"));
+        await actions.insert(action("team-a", "act-2", { origin: { automationId: "auto-1", jobId: "job-1" }, body: null }));
+        await actions.insert(action("team-a", "act-3", { createdAt: "2026-12-15T09:00:00.000Z", expiresAt: "2026-12-15T09:30:00.000Z" }));
+        await actions.insert(action("team-b", "act-4"));
+        expect(await actions.get("team-a", "act-1")).toEqual(action("team-a", "act-1"));
+        expect(await actions.get("team-a", "act-2")).toEqual(action("team-a", "act-2", { origin: { automationId: "auto-1", jobId: "job-1" }, body: null }));
+        expect(await actions.get("team-b", "act-1")).toBeNull();
+        expect((await actions.list("team-a")).map(({ id }) => id)).toEqual(["act-2", "act-1", "act-3"]);
+
+        await actions.expire("team-a", "2026-12-15T09:30:00.000Z");
+        expect((await actions.get("team-a", "act-3"))!.state).toBe("expired");
+        expect((await actions.get("team-a", "act-1"))!.state).toBe("pending");
+
+        const request = { operation: "labelIssue", method: "POST" as const, path: "/repos/acme/infra/issues/1/labels" };
+        expect((await actions.sameRequest("team-a", request, "2026-12-15T11:00:00.000Z", "2026-12-14T11:00:00.000Z")).map(({ id }) => id))
+          .toEqual(["act-1", "act-2"]);
+        expect(await actions.sameRequest("team-a", request, "2026-12-16T10:00:00.000Z", "2026-12-15T10:00:00.000Z")).toEqual([]);
+        expect(await actions.countPending("team-a", "auto-1", "2026-12-15T11:00:00.000Z")).toBe(1);
+        expect(await actions.countPending("team-a", "auto-2", "2026-12-15T11:00:00.000Z")).toBe(0);
+      });
+    });
+
+    test("actions: only one of several concurrent approvals wins, and a decision respects expiry", async () => {
+      if (!reachable) return;
+      await use(async ({ actions }) => {
+        await actions.insert(action("team-a", "act-9"));
+        const at = "2026-12-15T11:00:00.000Z";
+        const wins = await Promise.all(Array.from({ length: 8 }, (_, index) => actions.update("team-a", "act-9",
+          { state: "pending", unexpiredAt: at }, { state: "executing", decidedBy: "lead-" + index, decidedAt: at, note: null })));
+        expect(wins.filter(Boolean).length).toBe(1);
+        const receipt = { status: 201, response: { id: 7, labels: ["stale"] }, error: null, approvedBy: "lead-a", at, idempotencyKey: "act-9" };
+        expect(await actions.update("team-a", "act-9", { state: "executing" }, { state: "done", receipt })).toBe(true);
+        expect(await actions.get("team-a", "act-9")).toMatchObject({ state: "done", receipt });
+        expect(await actions.update("team-a", "act-9", { state: "executing" }, { state: "failed" })).toBe(false);
+
+        await actions.insert(action("team-a", "act-10"));
+        expect(await actions.update("team-a", "act-10", { state: "pending", unexpiredAt: "2026-12-16T10:00:00.000Z" }, { state: "rejected" })).toBe(false);
+        expect(await actions.update("team-a", "act-10", { state: "pending", unexpiredAt: "2026-12-16T09:59:59.999Z" },
+          { state: "rejected", decidedBy: "dev-a", decidedAt: at, note: "Wrong label." })).toBe(true);
+        expect(await actions.get("team-a", "act-10")).toMatchObject({ state: "rejected", note: "Wrong label.", decidedBy: "dev-a" });
+        const reconciliation = { outcome: "done" as const, by: "lead-a", at, check: { operation: "getIssue", response: { labels: [] }, error: null } };
+        await actions.insert(action("team-a", "act-11", { state: "uncertain" }));
+        expect(await actions.update("team-a", "act-11", { state: "uncertain" }, { state: "done", reconciliation })).toBe(true);
+        expect((await actions.get("team-a", "act-11"))!.reconciliation).toEqual(reconciliation);
+      });
+    });
+
+    test("actions: bodies and host answers come back exactly, whatever their keys", async () => {
+      if (!reachable) return;
+      await use(async ({ actions }) => {
+        const body = { $ref: "#/x", "a.b": [1, 2.5, -3, 2 ** 53 - 1], nested: { $set: { "": "empty key" } }, text: "Ünïcode ✓ \u0000", none: null };
+        await actions.insert(action("team-a", "act-20", { body }));
+        expect((await actions.get("team-a", "act-20"))!.body).toEqual(body);
+        const receipt = { status: 200, response: { $id: "7", "x.y": { $gt: 1 } }, error: null, approvedBy: "lead-a", at: "2026-12-15T11:00:00.000Z", idempotencyKey: null };
+        await actions.update("team-a", "act-20", { state: "pending" }, { state: "executing" });
+        expect(await actions.update("team-a", "act-20", { state: "executing" }, { state: "done", receipt })).toBe(true);
+        expect((await actions.get("team-a", "act-20"))!.receipt).toEqual(receipt);
+        expect((await actions.list("team-a")).find(({ id }) => id === "act-20")!.body).toEqual(body);
+      });
+    });
+
+    test("automations: schedules change only in the expected status, newest first", async () => {
+      if (!reachable) return;
+      await use(async ({ automations }) => {
+        await automations.insertSchedule(schedule("team-a", "auto-1", { writes: ["labelIssue"] }));
+        await automations.insertSchedule(schedule("team-a", "auto-2"));
+        await automations.insertSchedule(schedule("team-b", "auto-3"));
+        expect((await automations.schedules("team-a")).map(({ id }) => id)).toEqual(["auto-2", "auto-1"]);
+        expect(await automations.schedule("team-a", "auto-1")).toEqual(schedule("team-a", "auto-1", { writes: ["labelIssue"] }));
+        expect(await automations.schedule("team-b", "auto-1")).toBeNull();
+
+        expect(await automations.updateSchedule("team-a", "auto-1", "active", { status: "paused" })).toBe(false);
+        expect(await automations.updateSchedule("team-a", "auto-1", "draft", { status: "active", nextDueAt: 1_797_000_000_000,
+          writesApprovedBy: "lead-a", writesApprovedAt: "2026-12-15T10:00:00.000Z" })).toBe(true);
+        expect(await automations.updateSchedule("team-a", "auto-2", null, { writes: ["a", "b"], pausedReason: "Because." })).toBe(true);
+        expect(await automations.schedule("team-a", "auto-2")).toMatchObject({ writes: ["a", "b"], pausedReason: "Because.", status: "draft" });
+        expect(await automations.updateSchedule("team-a", "missing", null, { status: "active" })).toBe(false);
+
+        expect(await automations.dueSchedule("team-a", 1_796_999_999_999)).toBeNull();
+        expect((await automations.dueSchedule("team-a", 1_797_000_000_000))!.id).toBe("auto-1");
+        expect(await automations.scheduledWorkspaces()).toEqual(["team-a"]);
+      });
+    });
+
+    test("automations: of several workers claiming the same due time, one inserts the job and one advances the schedule", async () => {
+      if (!reachable) return;
+      await use(async ({ automations }) => {
+        await automations.insertSchedule(schedule("team-a", "auto-7", { status: "active", nextDueAt: 1_797_000_000_000 }));
+        const inserted = await Promise.all(Array.from({ length: 8 }, (_, index) => automations.insertJob(job("team-a", "job-" + index,
+          { automationId: "auto-7", leaseId: "lease-" + index }))));
+        expect(inserted.filter(Boolean).length).toBe(1);
+        const advanced = await Promise.all(Array.from({ length: 8 }, () => automations.advanceSchedule("team-a", "auto-7", 1_797_000_000_000, 1_797_003_600_000)));
+        expect(advanced.filter(Boolean).length).toBe(1);
+        expect((await automations.schedule("team-a", "auto-7"))!.nextDueAt).toBe(1_797_003_600_000);
+
+        const [stored] = await automations.jobs("team-a");
+        expect(await automations.strandedJob("team-a", stored.leaseUntil - 1)).toBeNull();
+        expect((await automations.strandedJob("team-a", stored.leaseUntil))!.id).toBe(stored.id);
+        // A worker holding a stale lease cannot finish the job.
+        expect(await automations.updateJob("team-a", stored.id, { states: ["running"], leaseId: "someone-else" }, { state: "failed" })).toBe(false);
+        expect(await automations.updateJob("team-a", stored.id, { states: ["running"], leaseId: stored.leaseId }, { state: "waiting_approval",
+          runId: "run-7", notification: "Two issues are stale.", actionIds: ["act-1"], refusals: [{ operation: "deleteRepo", reason: "write_not_allowed" }] }))
+          .toBe(true);
+        expect(await automations.job("team-a", stored.id)).toMatchObject({ state: "waiting_approval", runId: "run-7", notification: "Two issues are stale.",
+          actionIds: ["act-1"], refusals: [{ operation: "deleteRepo", reason: "write_not_allowed" }] });
+        expect(await automations.updateJob("team-a", stored.id, { states: ["approved", "uncertain"] }, { state: "delivered" })).toBe(false);
+        expect(await automations.job("team-b", stored.id)).toBeNull();
+
+        await automations.recordFixtureReceipt("team-a", stored.id, "first");
+        await automations.recordFixtureReceipt("team-a", stored.id, "second");
+        expect(await automations.fixtureReceipt("team-a", stored.id)).toBe("first");
+        expect(await automations.fixtureReceipt("team-b", stored.id)).toBeNull();
       });
     });
   });

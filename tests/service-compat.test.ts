@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { withStore } from "../src/store";
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,11 +82,11 @@ test("TypeScript and Python clients run the same workflow and separate workers r
     const schedule = await contributor.automation(workspace, { action: "propose", input: "Report order ord-100 every 60 minutes." }) as { id: string };
     await reviewer.automation(workspace, { action: "activate", input: schedule.id });
     // Set up a running job as if a worker died after it claimed the schedule. Expiry avoids using a wall-clock sleep.
-    const db = new Database(join(configDir, "operations.sqlite"));
-    db.run("INSERT INTO automation_jobs (id, workspace, automationId, dueAt, state, leaseId, leaseUntil) VALUES (?, ?, ?, ?, 'running', ?, ?)",
-      ["abandoned-job", workspace, schedule.id, 1, "dead-worker", 1]);
-    db.run("UPDATE automations SET nextDueAt = ? WHERE id = ?", [Date.now() + 60 * 60_000, schedule.id]);
-    db.close();
+    await withStore(root, async ({ automations }) => {
+      await automations.insertJob({ id: "abandoned-job", workspace, automationId: schedule.id, dueAt: 1, state: "running", leaseId: "dead-worker",
+        leaseUntil: 1, runId: null, notification: null, decidedBy: null, decidedAt: null, receipt: null, actionIds: [], refusals: [] });
+      await automations.updateSchedule(workspace, schedule.id, "active", { nextDueAt: Date.now() + 60 * 60_000 });
+    });
 
     const ticks = await Promise.all([worker("tick"), worker("tick")]);
     expect(ticks.filter((result) => result.status === "idle")).toHaveLength(1);
@@ -108,9 +108,8 @@ test("TypeScript and Python clients run the same workflow and separate workers r
     const delivered = await resumed.automation(workspace, { action: "reconcile", input: "abandoned-job" });
     expect(delivered).toMatchObject({ state: "delivered", receipt: "abandoned-job" });
     expect(await worker("deliver", "abandoned-job")).toMatchObject({ state: "delivered", receipt: "abandoned-job" });
-    const receipts = new Database(join(configDir, "fixture-notifications.sqlite"), { readonly: true });
-    try { expect(receipts.query("SELECT operationId FROM receipts").all()).toEqual([{ operationId: "abandoned-job" }]); }
-    finally { receipts.close(); }
+    const job = (await resumed.automation(workspace, { action: "jobs" }) as { id: string; notification: string }[])[0];
+    expect(await withStore(root, ({ automations }) => automations.fixtureReceipt(workspace, "abandoned-job"))).toBe(job.notification);
     expect(await readFile(join(configDir, "runtime-policy.json"), "utf8")).not.toContain(contributorToken);
   } finally {
     await service?.close();

@@ -1,7 +1,9 @@
 import type { Db, MongoClient } from "mongodb";
 import { ToolError } from "../../http-tool";
 import { tablePrefix } from "../config";
-import type { DeliveryRecord, DestinationRecord, DestinationRepository, ScheduleRouteRecord, Store } from "../types";
+import { nextSortKey } from "../sort-key";
+import type { ActionChange, ActionRecord, ActionRepository, AutomationRecord, AutomationRepository, DeliveryRecord, DestinationRecord,
+  DestinationRepository, JobRecord, ScheduleRouteRecord, Store } from "../types";
 
 const c = (name: string) => tablePrefix + name;
 const duplicate = (error: unknown) => (error as { code?: unknown } | null)?.code === 11000;
@@ -16,6 +18,19 @@ const migrations: { name: string; up: (db: Db) => Promise<void> }[] = [
       await db.collection(c("webhook_deliveries")).createIndex({ workspace: 1, destination: 1, event: 1, subject: 1 }, { unique: true });
       await db.collection(c("webhook_deliveries")).createIndex({ workspace: 1, event: 1, state: 1 });
       await db.collection(c("schedule_routes")).createIndex({ workspace: 1, automationId: 1 }, { unique: true });
+    },
+  },
+  {
+    name: "0002_actions_and_automations",
+    async up(db) {
+      await db.collection(c("actions")).createIndex({ workspace: 1, state: 1 });
+      await db.collection(c("actions")).createIndex({ workspace: 1, operation: 1, method: 1 });
+      await db.collection(c("actions")).createIndex({ workspace: 1, "origin.automationId": 1, state: 1 });
+      await db.collection(c("actions")).createIndex({ workspace: 1, createdAt: -1, sortKey: -1 });
+      await db.collection(c("automations")).createIndex({ workspace: 1, status: 1, nextDueAt: 1 });
+      await db.collection(c("automation_jobs")).createIndex({ workspace: 1, automationId: 1, dueAt: 1 }, { unique: true });
+      await db.collection(c("automation_jobs")).createIndex({ workspace: 1, state: 1 });
+      await db.collection(c("fixture_receipts")).createIndex({ workspace: 1, jobId: 1 }, { unique: true });
     },
   },
 ];
@@ -142,6 +157,126 @@ function mongoDestinations(db: Db): DestinationRepository {
 }
 
 /**
+ * The body, receipt and reconciliation hold JSON written by the model and the host, whose keys may start with `$` or
+ * contain dots, which MongoDB refuses or reads as paths. They are kept as JSON text, as in SQL, and parsed when read.
+ */
+type Opaque = "body" | "receipt" | "reconciliation";
+type ActionDoc = Omit<ActionRecord, "id" | Opaque> & { _id: string; sortKey: string } & { [K in Opaque]: string | null };
+const text = (value: unknown) => value === null || value === undefined ? null : JSON.stringify(value);
+const fromText = (value: string | null) => value === null ? null : JSON.parse(value);
+const toAction = ({ _id, sortKey, body, receipt, reconciliation, ...doc }: ActionDoc): ActionRecord =>
+  ({ id: _id, ...doc, body: fromText(body), receipt: fromText(receipt), reconciliation: fromText(reconciliation) });
+/** A change in its stored form: the opaque fields as text. */
+function actionChange(change: ActionChange) {
+  const { body, receipt, reconciliation, ...rest } = change as ActionChange & { body?: unknown };
+  return { ...rest, ...(receipt !== undefined ? { receipt: text(receipt) } : {}), ...(reconciliation !== undefined ? { reconciliation: text(reconciliation) } : {}) };
+}
+
+function mongoActions(db: Db): ActionRepository {
+  const actions = db.collection<ActionDoc>(c("actions"));
+  return {
+    async insert({ id, body, receipt, reconciliation, ...record }) {
+      await actions.insertOne({ _id: id, ...record, body: text(body), receipt: text(receipt), reconciliation: text(reconciliation), sortKey: nextSortKey() });
+    },
+    async get(workspace, id) {
+      const doc = await actions.findOne({ _id: id, workspace });
+      return doc ? toAction(doc) : null;
+    },
+    async list(workspace) {
+      return (await actions.find({ workspace }).sort({ createdAt: -1, sortKey: -1 }).toArray()).map(toAction);
+    },
+    async expire(workspace, now) {
+      await actions.updateMany({ workspace, state: "pending", expiresAt: { $lte: now } }, { $set: { state: "expired" } });
+    },
+    async sameRequest(workspace, request, now, doneSince) {
+      return (await actions.find({ workspace, operation: request.operation, method: request.method, path: request.path, $or: [
+        { state: { $in: ["pending", "executing"] }, expiresAt: { $gt: now } },
+        { state: "done", decidedAt: { $gte: doneSince } },
+      ] }).sort({ createdAt: 1, sortKey: 1 }).toArray()).map(toAction);
+    },
+    async update(workspace, id, expected, change) {
+      const filter = { _id: id, workspace, state: expected.state, ...(expected.unexpiredAt !== undefined ? { expiresAt: { $gt: expected.unexpiredAt } } : {}) };
+      return (await actions.updateOne(filter, { $set: actionChange(change) })).matchedCount === 1;
+    },
+    async countPending(workspace, automationId, now) {
+      return actions.countDocuments({ workspace, "origin.automationId": automationId, state: "pending", expiresAt: { $gt: now } });
+    },
+  };
+}
+
+type AutomationDoc = Omit<AutomationRecord, "id"> & { _id: string; sortKey: string };
+type JobDoc = Omit<JobRecord, "id"> & { _id: string; sortKey: string };
+const toAutomation = ({ _id, sortKey, ...doc }: AutomationDoc): AutomationRecord => ({ id: _id, ...doc });
+const toJob = ({ _id, sortKey, ...doc }: JobDoc): JobRecord => ({ id: _id, ...doc });
+
+function mongoAutomations(db: Db): AutomationRepository {
+  const automations = db.collection<AutomationDoc>(c("automations"));
+  const jobs = db.collection<JobDoc>(c("automation_jobs"));
+  const receipts = db.collection<{ workspace: string; jobId: string; notification: string }>(c("fixture_receipts"));
+  return {
+    async insertSchedule({ id, ...record }) {
+      await automations.insertOne({ _id: id, ...record, sortKey: nextSortKey() });
+    },
+    async schedule(workspace, id) {
+      const doc = await automations.findOne({ _id: id, workspace });
+      return doc ? toAutomation(doc) : null;
+    },
+    async schedules(workspace) {
+      return (await automations.find({ workspace }).sort({ sortKey: -1 }).toArray()).map(toAutomation);
+    },
+    async updateSchedule(workspace, id, status, change) {
+      return (await automations.updateOne({ _id: id, workspace, ...(status !== null ? { status } : {}) }, { $set: change })).matchedCount === 1;
+    },
+    async dueSchedule(workspace, now) {
+      const [doc] = await automations.find({ workspace, status: "active", nextDueAt: { $ne: null, $lte: now } })
+        .sort({ nextDueAt: 1, _id: 1 }).limit(1).toArray();
+      return doc ? toAutomation(doc) : null;
+    },
+    async advanceSchedule(workspace, id, from, to) {
+      return (await automations.updateOne({ _id: id, workspace, status: "active", nextDueAt: from }, { $set: { nextDueAt: to } })).matchedCount === 1;
+    },
+
+    async insertJob({ id, ...record }) {
+      try {
+        await jobs.insertOne({ _id: id, ...record, sortKey: nextSortKey() });
+        return true;
+      } catch (error) {
+        if (duplicate(error)) return false;
+        throw error;
+      }
+    },
+    async job(workspace, id) {
+      const doc = await jobs.findOne({ _id: id, workspace });
+      return doc ? toJob(doc) : null;
+    },
+    async jobs(workspace) {
+      return (await jobs.find({ workspace }).sort({ sortKey: -1 }).toArray()).map(toJob);
+    },
+    async strandedJob(workspace, now) {
+      const [doc] = await jobs.find({ workspace, state: "running", leaseUntil: { $lte: now } }).sort({ dueAt: 1, _id: 1 }).limit(1).toArray();
+      return doc ? toJob(doc) : null;
+    },
+    async updateJob(workspace, id, expected, change) {
+      const filter = { _id: id, workspace, state: { $in: expected.states }, ...(expected.leaseId !== undefined ? { leaseId: expected.leaseId } : {}) };
+      return (await jobs.updateOne(filter, { $set: change })).matchedCount === 1;
+    },
+    async scheduledWorkspaces() {
+      const active = await automations.distinct("workspace", { status: "active" });
+      const running = await jobs.distinct("workspace", { state: "running" });
+      return [...new Set([...active, ...running])];
+    },
+
+    async fixtureReceipt(workspace, jobId) {
+      return (await receipts.findOne({ workspace, jobId }))?.notification ?? null;
+    },
+    async recordFixtureReceipt(workspace, jobId, notification) {
+      try { await receipts.insertOne({ workspace, jobId, notification }); }
+      catch (error) { if (!duplicate(error)) throw error; }
+    },
+  };
+}
+
+/**
  * Connects to MongoDB 6 or later and applies migrations. The database is the URL's path, or `mivu` when it has none.
  * Later areas need multi-document transactions, so the deployment must be a replica set (a single-node one is enough).
  */
@@ -158,5 +293,5 @@ export async function openMongoStore(url: string): Promise<Store & { client: Mon
     await client.close();
     throw error;
   }
-  return { kind: "mongodb", client, destinations: mongoDestinations(db) };
+  return { kind: "mongodb", client, destinations: mongoDestinations(db), actions: mongoActions(db), automations: mongoAutomations(db) };
 }

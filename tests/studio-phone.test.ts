@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { proposeAction } from "../src/pending-actions";
 import { Database } from "bun:sqlite";
-import { openOperations } from "../src/operations";
+import { automations, openOperations } from "../src/operations";
 import { openSkillStore } from "../src/skill-store";
 import { recordLearning } from "../src/skill-learning";
 import { destinationAction } from "../src/destinations";
@@ -307,11 +307,12 @@ async function seedLearning(root: string) {
       skills: [{ skill: "issue-status", proposalId: "seed", revision: 1 }],
       memory: { facts: [{ id: known.id, scope: "user", text: known.text }, { id: "fact-erased", scope: "user", removed: true }],
         leftOut: { user: 0, workspace: 0 } } });
-    scheduleId = ops.propose("dev-a", "Label issues idle for 40 days as stale", 1440, ["commentCreate"]).id;
-    ops.activate(scheduleId, "lead");
-    ops.pause(scheduleId, "20 of this schedule's actions are waiting for a decision (limit 20).");
-    ops.activate(ops.propose("dev-a", "Summarise issues opened today", 60, []).id, "lead");
   } finally { ops.close(); }
+  const schedules = automations(root, "acme");
+  scheduleId = (await schedules.propose("dev-a", "Label issues idle for 40 days as stale", 1440, ["commentCreate"])).id;
+  await schedules.activate(scheduleId, "lead");
+  await schedules.pause(scheduleId, "20 of this schedule's actions are waiting for a decision (limit 20).");
+  await schedules.activate((await schedules.propose("dev-a", "Summarise issues opened today", 60, [])).id, "lead");
   const correction = correctRun(root, "acme", { id: "dev-a", role: "contributor" }, "run-phone-3", "Issues idle for 40 days are stale, not 30.");
   // A confirmed workspace fact and a fact the agent proposed about dev-a, with a copied value to keep or remove.
   addFact({ root, workspace: "acme", actor: lead }, { scope: "workspace", text: "The mivu repository counts staleness from the last comment." });

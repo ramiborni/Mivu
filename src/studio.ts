@@ -8,7 +8,7 @@ import { conflicts } from "./server";
 import type { SkillActor } from "./skill-policy";
 import { automationAction } from "./automation";
 import { isRecord, ToolError } from "./http-tool";
-import { openOperations } from "./operations";
+import { automations, openOperations } from "./operations";
 import { authorizeSkillActor, requireReviewer } from "./skill-policy";
 import { openSkillStore } from "./skill-store";
 import { runWorkspaceAgent } from "./workspace-agent";
@@ -82,8 +82,8 @@ export function startStudio(root: string, port: number) {
         }
         // Pending actions: the same functions as `mivu action`, so the approval rules are identical.
         const withBlocks = (action: PendingAction) => ({ ...action, blocked: actionBlocks(action, actor) });
-        if (data.action === "action-list") return Response.json({ actions: listPendingActions(root, workspace).map(withBlocks) });
-        if (id && data.action === "action-show") return Response.json(withBlocks(showPendingAction(root, workspace, id)));
+        if (data.action === "action-list") return Response.json({ actions: (await listPendingActions(root, workspace)).map(withBlocks) });
+        if (id && data.action === "action-show") return Response.json(withBlocks(await showPendingAction(root, workspace, id)));
         if (id && (data.action === "action-approve" || data.action === "action-reject")) {
           const note = typeof data.note === "string" && data.note.trim() ? data.note.trim().slice(0, 4_000) : undefined;
           if (data.action === "action-approve") return Response.json(withBlocks(await decidePendingAction(root, workspace, actor, id, "approved", { note })));
@@ -143,8 +143,8 @@ export function startStudio(root: string, port: number) {
                 proposals: skills.list(), active: skills.active(), health: skillHealth(root, workspace),
                 runs: withFactStates(root, workspace, operations.runs()).map((run) => ({ ...run, blocked: { correct: correctBlock(run, actor) } })),
                 facts: listFacts(context).map(withFactBlocks), threshold: draftThreshold(root, workspace), draftingJobs: listDraftingJobs(root, workspace),
-                actions: listPendingActions(root, workspace).map(withBlocks),
-                schedules, jobs: operations.jobs(),
+                actions: (await listPendingActions(root, workspace)).map(withBlocks),
+                schedules, jobs: await automations(root, workspace).jobs(),
                 destinations: destinations.value ?? [], blocked: { destinations: destinations.reason } });
             } finally { operations.close(); }
           }

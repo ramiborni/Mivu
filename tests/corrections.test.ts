@@ -143,7 +143,7 @@ test("rejection options are checked before the action is rejected", async () => 
       .rejects.toMatchObject({ code: "invalid_correction" });
     await expect(decidePendingAction(root, "team-a", reviewer, run.actionId, "approved", { draft: true } as never))
       .rejects.toMatchObject({ code: "invalid_correction" });
-    expect(showPendingAction(root, "team-a", run.actionId).state).toBe("pending");
+    expect((await showPendingAction(root, "team-a", run.actionId)).state).toBe("pending");
     expect(listCorrections(root, "team-a")).toEqual([]);
     // A suggested body without a reason is still a correction; drafting is off unless asked.
     await decidePendingAction(root, "team-a", reviewer, run.actionId, "rejected", { suggestedBody: { title: "Stale issue" } });

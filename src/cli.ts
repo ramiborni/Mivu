@@ -296,8 +296,8 @@ async function main(argv: string[]) {
       throw new ToolError("invalid_command", actionUsage);
     }
     const actor = await authorizeSkillActor(root, workspace);
-    const result = action === "list" ? listPendingActions(root, workspace)
-      : action === "show" ? showPendingAction(root, workspace, positionals[0])
+    const result = action === "list" ? await listPendingActions(root, workspace)
+      : action === "show" ? await showPendingAction(root, workspace, positionals[0])
       : reconcile ? await reconcilePendingAction(root, workspace, actor, positionals[0], values.done ? "done" : "not_done", { check })
       : await decidePendingAction(root, workspace, actor, positionals[0], action === "approve" ? "approved" : "rejected",
         { note, ...(suggestedBody !== undefined ? { suggestedBody } : {}), ...(values.draft ? { draft: true } : {}), ...(values.judge ? { judge: true } : {}) });

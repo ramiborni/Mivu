@@ -72,6 +72,88 @@ function migrations(kind: SqlKind): Record<string, Migration> {
           .execute();
       },
     },
+    "0002_actions_and_automations": {
+      async up(db: Kysely<unknown>) {
+        // Pending actions. JSON fields are text; the schedule that proposed an action gets its own columns so the
+        // waiting count is one query.
+        await db.schema.createTable(t("actions"))
+          .addColumn("id", types.str(64), (c) => c.primaryKey())
+          .addColumn("workspace", types.str(64), (c) => c.notNull())
+          .addColumn("run_id", types.str(64), (c) => c.notNull())
+          .addColumn("operation", types.str(64), (c) => c.notNull())
+          .addColumn("method", types.str(8), (c) => c.notNull())
+          .addColumn("path", types.str(2048), (c) => c.notNull())
+          .addColumn("path_args", types.text, (c) => c.notNull())
+          .addColumn("body", types.text)
+          .addColumn("risk", types.str(16), (c) => c.notNull())
+          .addColumn("reviewer_required", "integer", (c) => c.notNull())
+          .addColumn("requested_by", types.str(64), (c) => c.notNull())
+          .addColumn("approval_digest", types.str(128), (c) => c.notNull())
+          .addColumn("state", types.str(16), (c) => c.notNull())
+          .addColumn("created_at", types.str(32), (c) => c.notNull())
+          .addColumn("expires_at", types.str(32), (c) => c.notNull())
+          .addColumn("decided_by", types.str(64))
+          .addColumn("decided_at", types.str(32))
+          .addColumn("note", types.text)
+          .addColumn("receipt", types.text)
+          .addColumn("reconciliation", types.text)
+          .addColumn("duplicate_of", types.text, (c) => c.notNull())
+          .addColumn("origin_automation_id", types.str(64))
+          .addColumn("origin_job_id", types.str(64))
+          .addColumn("sort_key", types.str(48), (c) => c.notNull())
+          .execute();
+        await db.schema.createIndex(t("actions_state")).on(t("actions")).columns(["workspace", "state"]).execute();
+        await db.schema.createIndex(t("actions_request")).on(t("actions")).columns(["workspace", "operation", "method"]).execute();
+        await db.schema.createIndex(t("actions_origin")).on(t("actions")).columns(["workspace", "origin_automation_id", "state"]).execute();
+
+        await db.schema.createTable(t("automations"))
+          .addColumn("id", types.str(64), (c) => c.primaryKey())
+          .addColumn("workspace", types.str(64), (c) => c.notNull())
+          .addColumn("owner", types.str(64), (c) => c.notNull())
+          .addColumn("question", types.text, (c) => c.notNull())
+          .addColumn("every_minutes", "integer", (c) => c.notNull())
+          .addColumn("timezone", types.str(16), (c) => c.notNull())
+          .addColumn("status", types.str(16), (c) => c.notNull())
+          .addColumn("next_due_at", types.epoch)
+          .addColumn("paused_reason", types.text)
+          .addColumn("paused_at", types.str(32))
+          .addColumn("writes", types.text, (c) => c.notNull())
+          .addColumn("writes_approved_by", types.str(64))
+          .addColumn("writes_approved_at", types.str(32))
+          .addColumn("sort_key", types.str(48), (c) => c.notNull())
+          .execute();
+        await db.schema.createIndex(t("automations_due")).on(t("automations")).columns(["workspace", "status", "next_due_at"]).execute();
+
+        // One job per schedule and due time: the unique key is what makes a claim safe without a transaction.
+        await db.schema.createTable(t("automation_jobs"))
+          .addColumn("id", types.str(64), (c) => c.primaryKey())
+          .addColumn("workspace", types.str(64), (c) => c.notNull())
+          .addColumn("automation_id", types.str(64), (c) => c.notNull())
+          .addColumn("due_at", types.epoch, (c) => c.notNull())
+          .addColumn("state", types.str(32), (c) => c.notNull())
+          .addColumn("lease_id", types.str(64), (c) => c.notNull())
+          .addColumn("lease_until", types.epoch, (c) => c.notNull())
+          .addColumn("run_id", types.str(64))
+          .addColumn("notification", types.text)
+          .addColumn("decided_by", types.str(64))
+          .addColumn("decided_at", types.str(32))
+          .addColumn("receipt", types.str(255))
+          .addColumn("action_ids", types.text, (c) => c.notNull())
+          .addColumn("refusals", types.text, (c) => c.notNull())
+          .addColumn("sort_key", types.str(48), (c) => c.notNull())
+          .addUniqueConstraint(t("automation_jobs_due"), ["workspace", "automation_id", "due_at"])
+          .execute();
+        await db.schema.createIndex(t("automation_jobs_state")).on(t("automation_jobs")).columns(["workspace", "state"]).execute();
+
+        // The local fixture destination used by demos and tests when a schedule has no webhook destination.
+        await db.schema.createTable(t("fixture_receipts"))
+          .addColumn("workspace", types.str(64), (c) => c.notNull())
+          .addColumn("job_id", types.str(64), (c) => c.notNull())
+          .addColumn("notification", types.text, (c) => c.notNull())
+          .addPrimaryKeyConstraint(t("fixture_receipts_pk"), ["workspace", "job_id"])
+          .execute();
+      },
+    },
   };
 }
 

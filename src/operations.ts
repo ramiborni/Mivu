@@ -3,142 +3,190 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ToolError } from "./http-tool";
 import { clock } from "./clock";
+import { withStore, type Store } from "./store";
 
-type Automation = {
-  id: string; workspace: string; owner: string; question: string; everyMinutes: number;
-  timezone: "UTC";
-  /** `paused`: the schedule stopped itself (see `pausedReason`) and is not run until its owner or a reviewer resumes it. */
-  status: "draft" | "active" | "paused"; nextDueAt: number | null;
-  pausedReason: string | null; pausedAt: string | null;
-  /** The reviewed write allowlist: operations this schedule's runs may propose. Empty means read-only. */
-  writes: string[];
-  /** The reviewer whose activation approved `writes`; cleared whenever the allowlist changes. */
-  writesApprovedBy: string | null; writesApprovedAt: string | null;
-};
-type AutomationRow = Omit<Automation, "writes"> & { writes: string | null };
-export type JobState = "running" | "waiting_approval" | "actions_proposed" | "failed" | "approved" | "rejected" | "delivered" | "uncertain";
+import type { AutomationRecord, JobRecord, JobRefusal, JobState } from "./store/types";
+export type { JobRefusal, JobState } from "./store/types";
+
 /** Job states whose delivery a reviewer may reconcile. */
 export const reconcilableJobStates: readonly JobState[] = ["approved", "uncertain"];
-type Job = {
-  id: string; workspace: string; automationId: string; dueAt: number; state: JobState;
-  leaseId: string; leaseUntil: number; runId: string | null; notification: string | null;
-  decidedBy: string | null; decidedAt: string | null; receipt: string | null;
-  /** Pending actions the job's run proposed through the schedule's allowlist. */
-  actionIds: string[];
-  /** Writes the run tried that were refused, with why. Nothing was created for them. */
-  refusals: JobRefusal[];
-};
-export type JobRefusal = { operation: string; reason: string };
-type JobRow = Omit<Job, "actionIds" | "refusals"> & { actionIds: string | null; refusals: string | null };
-const toAutomation = (row: AutomationRow): Automation => ({ ...row, writes: row.writes ? JSON.parse(row.writes) : [] });
-const toJob = (row: JobRow): Job => ({ ...row, actionIds: row.actionIds ? JSON.parse(row.actionIds) : [],
-  refusals: row.refusals ? JSON.parse(row.refusals) : [] });
+
+/** How long a claimed job is held before another worker may take it over. */
+const leaseMs = 120_000;
+/** A claim that loses a race (another worker took the job or moved the schedule) looks again, at most this often. */
+const claimAttempts = 5;
 
 /**
  * The one check for whether a schedule may run. Only active schedules run: drafts never do, and a paused
- * schedule (#41) must fail this check too. The claim query below mirrors it in SQL (`status = 'active'`).
+ * schedule (#41) must fail this check too. The store's due-schedule query mirrors it (`status = active`).
  */
 export function isRunnable(schedule: { status: string }) {
   return schedule.status === "active";
 }
 
 /** Workspaces holding at least one runnable schedule or a running job, for the runtime scheduler's sweep. */
-export function scheduledWorkspaces(root: string): string[] {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  try {
-    db.run("PRAGMA busy_timeout = 5000");
-    const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('automations', 'automation_jobs')").all();
-    if (tables.length < 2) return [];
-    return db.query<{ workspace: string }, []>("SELECT workspace FROM automations WHERE status = 'active' " +
-      "UNION SELECT workspace FROM automation_jobs WHERE state = 'running'").all().map(({ workspace }) => workspace);
-  } finally {
-    db.close();
-  }
+export function scheduledWorkspaces(root: string): Promise<string[]> {
+  return withStore(root, ({ automations }) => automations.scheduledWorkspaces());
 }
 
+/** The schedule's first due time after `now`, on its grid from `dueAt`. */
+function nextDue(schedule: AutomationRecord, dueAt: number, now: number) {
+  const interval = schedule.everyMinutes * 60_000;
+  return dueAt + (Math.floor((now - dueAt) / interval) + 1) * interval;
+}
+
+const newJob = (workspace: string, automationId: string, dueAt: number, now: number): JobRecord => ({
+  id: randomUUID(), workspace, automationId, dueAt, state: "running", leaseId: randomUUID(), leaseUntil: now + leaseMs,
+  runId: null, notification: null, decidedBy: null, decidedAt: null, receipt: null, actionIds: [], refusals: [],
+});
+
+/**
+ * A workspace's schedules and jobs. Each call is its own short use of the store, and every change that two workers
+ * could race on is a compare-and-set: the loser sees the winner's result or an error, never a half-applied change.
+ */
+export function automations(root: string, workspace: string) {
+  const use = <T>(work: (repository: Store["automations"]) => Promise<T>) => withStore(root, ({ automations }) => work(automations));
+
+  async function automation(id: string) {
+    const found = await use((repository) => repository.schedule(workspace, id));
+    if (!found) throw new ToolError("automation_not_found", "No automation with this ID is visible in the workspace.");
+    return found;
+  }
+
+  async function job(id: string) {
+    const found = await use((repository) => repository.job(workspace, id));
+    if (!found) throw new ToolError("job_not_found", "No job with this ID is visible in the workspace.");
+    return found;
+  }
+
+  /** Applies a schedule change and returns the schedule; `status` limits the change to a schedule in that status. */
+  async function changeSchedule(id: string, status: AutomationRecord["status"] | null, change: Partial<AutomationRecord>) {
+    await automation(id);
+    const changed = await use((repository) => repository.updateSchedule(workspace, id, status, change));
+    return { changed, schedule: await automation(id) };
+  }
+
+  /**
+   * Claims one job: a running job whose lease ended (taken over under a new lease), else the schedule due soonest. A due
+   * schedule is claimed by inserting its job for that due time, which only one worker can do, then moving the schedule
+   * on; a worker that finds the job already there moves the schedule on itself, so a crash between the two steps never
+   * stops the schedule (the job it left is taken over once its lease ends).
+   */
+  async function claim(): Promise<JobRecord | null> {
+    for (let attempt = 0; attempt < claimAttempts; attempt++) {
+      const now = clock.now();
+      const taken = await use(async (repository) => {
+        const stranded = await repository.strandedJob(workspace, now);
+        if (stranded) {
+          const leaseId = randomUUID();
+          const won = await repository.updateJob(workspace, stranded.id, { states: ["running"], leaseId: stranded.leaseId },
+            { leaseId, leaseUntil: now + leaseMs });
+          return won ? repository.job(workspace, stranded.id) : undefined;
+        }
+        const due = await repository.dueSchedule(workspace, now);
+        if (!due || due.nextDueAt === null) return null;
+        const record = newJob(workspace, due.id, due.nextDueAt, now);
+        const inserted = await repository.insertJob(record);
+        await repository.advanceSchedule(workspace, due.id, due.nextDueAt, nextDue(due, due.nextDueAt, now));
+        return inserted ? repository.job(workspace, record.id) : undefined;
+      });
+      if (taken !== undefined) return taken;
+    }
+    return null;
+  }
+
+  return {
+    automation,
+    job,
+    claim,
+    schedules: () => use((repository) => repository.schedules(workspace)),
+    jobs: () => use((repository) => repository.jobs(workspace)),
+    async propose(owner: string, question: string, everyMinutes: number, writes: string[] = []) {
+      const record: AutomationRecord = { id: randomUUID(), workspace, owner, question, everyMinutes, timezone: "UTC", status: "draft",
+        nextDueAt: null, pausedReason: null, pausedAt: null, writes, writesApprovedBy: null, writesApprovedAt: null };
+      await use((repository) => repository.insertSchedule(record));
+      return automation(record.id);
+    },
+    /** Activation is the review: the activating reviewer approves the schedule's write allowlist as it stands. */
+    async activate(id: string, reviewer: string | null = null) {
+      const now = clock.now();
+      return (await changeSchedule(id, "draft", { status: "active", nextDueAt: now, writesApprovedBy: reviewer,
+        writesApprovedAt: new Date(now).toISOString() })).schedule;
+    },
+    /** Replaces the write allowlist. The schedule returns to draft and stops running until a reviewer activates it again. */
+    async allow(id: string, writes: string[]) {
+      return (await changeSchedule(id, null, { writes, status: "draft", nextDueAt: null, writesApprovedBy: null, writesApprovedAt: null })).schedule;
+    },
+    /** Stops an active schedule from running, recording why. */
+    async pause(id: string, reason: string) {
+      return (await changeSchedule(id, "active", { status: "paused", nextDueAt: null, pausedReason: reason,
+        pausedAt: new Date(clock.now()).toISOString() })).schedule;
+    },
+    /** Returns a paused schedule to active, due now. The allowlist approval stands. */
+    async resume(id: string) {
+      const { changed, schedule } = await changeSchedule(id, "paused", { status: "active", nextDueAt: clock.now(), pausedReason: null, pausedAt: null });
+      if (!changed) throw new ToolError("automation_not_paused", "The schedule is not paused.");
+      return schedule;
+    },
+    /** Starts one job for an active schedule now, under the same lease as a scheduled job. The next due time is unchanged. */
+    async claimNow(automationId: string) {
+      if (!isRunnable(await automation(automationId))) {
+        throw new ToolError("automation_not_active", "Only an active schedule can run; this one is a draft or paused.");
+      }
+      const now = clock.now();
+      const record = newJob(workspace, automationId, now, now);
+      if (!await use((repository) => repository.insertJob(record))) {
+        throw new ToolError("job_conflict", "A job for this schedule started at the same moment; try again.");
+      }
+      return job(record.id);
+    },
+    async finish(current: JobRecord, runId: string | null, notification: string | null,
+      writes: { actionIds: string[]; refusals: JobRefusal[] } = { actionIds: [], refusals: [] }) {
+      // A job that proposed actions still waits for its answer to be approved as a notification (#55).
+      const state: JobState = notification !== null ? "waiting_approval" : writes.actionIds.length ? "actions_proposed" : "failed";
+      const finished = await use((repository) => repository.updateJob(workspace, current.id, { states: ["running"], leaseId: current.leaseId },
+        { state, runId, notification, actionIds: [...writes.actionIds], refusals: [...writes.refusals] }));
+      if (!finished) throw new ToolError("job_lease_lost", "Another worker owns this job.");
+      return job(current.id);
+    },
+    /** Approves or rejects a job's notification. Repeating the same decision returns the job as it is. */
+    async decide(id: string, actor: string, state: "approved" | "rejected") {
+      const settled = (current: JobRecord) => current.state === state || (state === "approved" && ["uncertain", "delivered"].includes(current.state));
+      const current = await job(id);
+      if (settled(current)) return current;
+      if (current.state !== "waiting_approval") throw new ToolError("job_not_waiting", "The job has no pending action to review.");
+      const decided = await use((repository) => repository.updateJob(workspace, id, { states: ["waiting_approval"] },
+        { state, decidedBy: actor, decidedAt: new Date(clock.now()).toISOString() }));
+      const after = await job(id);
+      if (!decided && !settled(after)) throw new ToolError("job_not_waiting", "The job was decided otherwise meanwhile.");
+      return after;
+    },
+    async delivered(id: string, receipt: string) {
+      await use((repository) => repository.updateJob(workspace, id, { states: ["approved", "uncertain"] }, { state: "delivered", receipt }));
+      return job(id);
+    },
+    async uncertain(id: string) {
+      await use((repository) => repository.updateJob(workspace, id, { states: ["approved"] }, { state: "uncertain" }));
+      return job(id);
+    },
+    /** The local fixture destination: the notification it holds for a job, if any. */
+    fixtureReceipt: (jobId: string) => use((repository) => repository.fixtureReceipt(workspace, jobId)),
+    /** Stores a notification in the local fixture destination; a different one already there is a conflict. */
+    async recordFixtureReceipt(jobId: string, notification: string) {
+      const saved = await use(async (repository) => {
+        await repository.recordFixtureReceipt(workspace, jobId, notification);
+        return repository.fixtureReceipt(workspace, jobId);
+      });
+      if (saved !== notification) throw new ToolError("receipt_conflict", "The destination already holds a different notification for this operation.");
+    },
+  };
+}
+
+/** Recorded agent runs. They move to the store with corrections and drafts. */
 export function openOperations(root: string, workspace: string) {
   const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
   db.run("PRAGMA busy_timeout = 5000");
   db.run("CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, trace TEXT NOT NULL)");
-  db.run("CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, owner TEXT NOT NULL, " +
-    "question TEXT NOT NULL, everyMinutes INTEGER NOT NULL, timezone TEXT NOT NULL DEFAULT 'UTC', " +
-    "status TEXT NOT NULL DEFAULT 'draft', nextDueAt INTEGER)");
-  // Prototype databases stored an order ID; keep them readable as a question column.
-  const columns = db.query<{ name: string }, []>("PRAGMA table_info(automations)").all().map(({ name }) => name);
-  if (columns.includes("orderId") && !columns.includes("question")) {
-    db.run("ALTER TABLE automations RENAME COLUMN orderId TO question");
-  }
-  db.run("CREATE TABLE IF NOT EXISTS automation_jobs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, " +
-    "automationId TEXT NOT NULL, dueAt INTEGER NOT NULL, state TEXT NOT NULL, leaseId TEXT NOT NULL, " +
-    "leaseUntil INTEGER NOT NULL, runId TEXT, notification TEXT, decidedBy TEXT, decidedAt TEXT, receipt TEXT, " +
-    "UNIQUE(workspace, automationId, dueAt))");
-  // Columns added in 0.3 are nullable, so older databases gain them in place.
-  const addColumns = (table: string, wanted: string[]) => {
-    const have = db.query<{ name: string }, []>("PRAGMA table_info(" + table + ")").all().map(({ name }) => name);
-    for (const name of wanted) if (!have.includes(name)) db.run("ALTER TABLE " + table + " ADD COLUMN " + name + " TEXT");
-  };
-  addColumns("automations", ["writes", "writesApprovedBy", "writesApprovedAt", "pausedReason", "pausedAt"]);
-  addColumns("automation_jobs", ["actionIds", "refusals"]);
-
-  function automation(id: string) {
-    const row = db.query<AutomationRow, [string, string]>("SELECT * FROM automations WHERE workspace = ? AND id = ?").get(workspace, id);
-    if (!row) throw new ToolError("automation_not_found", "No automation with this ID is visible in the workspace.");
-    return toAutomation(row);
-  }
-
-  function job(id: string) {
-    const row = db.query<JobRow, [string, string]>("SELECT * FROM automation_jobs WHERE workspace = ? AND id = ?").get(workspace, id);
-    if (!row) throw new ToolError("job_not_found", "No job with this ID is visible in the workspace.");
-    return toJob(row);
-  }
-
-  const claim = db.transaction(() => {
-    const now = clock.now();
-    const leaseId = randomUUID();
-    const leaseUntil = now + 120_000;
-    const stranded = db.query<JobRow, [string, number]>(
-      "SELECT * FROM automation_jobs WHERE workspace = ? AND state = 'running' AND leaseUntil <= ? ORDER BY dueAt LIMIT 1",
-    ).get(workspace, now);
-    if (stranded) {
-      db.run("UPDATE automation_jobs SET leaseId = ?, leaseUntil = ? WHERE workspace = ? AND id = ?",
-        [leaseId, leaseUntil, workspace, stranded.id]);
-      return job(stranded.id);
-    }
-    // Runnable schedules only: keep this in step with isRunnable (paused schedules must not match).
-    const due = db.query<AutomationRow, [string, number]>(
-      "SELECT * FROM automations WHERE workspace = ? AND status = 'active' AND nextDueAt <= ? ORDER BY nextDueAt LIMIT 1",
-    ).get(workspace, now);
-    if (!due || due.nextDueAt === null) return null;
-    const id = randomUUID();
-    const interval = due.everyMinutes * 60_000;
-    const next = due.nextDueAt + (Math.floor((now - due.nextDueAt) / interval) + 1) * interval;
-    db.run("UPDATE automations SET nextDueAt = ? WHERE workspace = ? AND id = ?", [next, workspace, due.id]);
-    db.run("INSERT INTO automation_jobs (id, workspace, automationId, dueAt, state, leaseId, leaseUntil) " +
-      "VALUES (?, ?, ?, ?, 'running', ?, ?)", [id, workspace, due.id, due.nextDueAt, leaseId, leaseUntil]);
-    return job(id);
-  });
-
-  /** Starts one job for an active schedule now, under the same lease as a scheduled job. The next due time is unchanged. */
-  const claimNow = db.transaction((automationId: string) => {
-    if (automation(automationId).status !== "active") {
-      throw new ToolError("automation_not_active", "Only an active schedule can run; this one is a draft or paused.");
-    }
-    const now = clock.now();
-    const id = randomUUID();
-    db.run("INSERT INTO automation_jobs (id, workspace, automationId, dueAt, state, leaseId, leaseUntil) " +
-      "VALUES (?, ?, ?, ?, 'running', ?, ?)", [id, workspace, automationId, now, randomUUID(), now + 120_000]);
-    return job(id);
-  });
-
-  const decide = db.transaction((id: string, actor: string, state: "approved" | "rejected") => {
-    const current = job(id);
-    if (current.state === state || (state === "approved" && ["uncertain", "delivered"].includes(current.state))) return current;
-    if (current.state !== "waiting_approval") throw new ToolError("job_not_waiting", "The job has no pending action to review.");
-    db.run("UPDATE automation_jobs SET state = ?, decidedBy = ?, decidedAt = ? WHERE workspace = ? AND id = ?",
-      [state, actor, new Date(clock.now()).toISOString(), workspace, id]);
-    return job(id);
-  });
-
   return {
     close: () => db.close(),
     saveRun(id: string, trace: object) {
@@ -151,66 +199,6 @@ export function openOperations(root: string, workspace: string) {
         .get(workspace, id);
       if (!row) throw new ToolError("run_not_found", "No run with this ID is visible in the workspace.");
       return JSON.parse(row.trace) as { steps?: { tool: string; args: Record<string, string>; status: string }[] };
-    },
-    propose(owner: string, question: string, everyMinutes: number, writes: string[] = []) {
-      const id = randomUUID();
-      db.run("INSERT INTO automations (id, workspace, owner, question, everyMinutes, writes) VALUES (?, ?, ?, ?, ?, ?)",
-        [id, workspace, owner, question, everyMinutes, JSON.stringify(writes)]);
-      return automation(id);
-    },
-    /** Activation is the review: the activating reviewer approves the schedule's write allowlist as it stands. */
-    activate(id: string, reviewer: string | null = null) {
-      automation(id);
-      db.run("UPDATE automations SET status = 'active', nextDueAt = ?, writesApprovedBy = ?, writesApprovedAt = ? " +
-        "WHERE workspace = ? AND id = ? AND status = 'draft'",
-      [clock.now(), reviewer, new Date(clock.now()).toISOString(), workspace, id]);
-      return automation(id);
-    },
-    /** Replaces the write allowlist. The schedule returns to draft and stops running until a reviewer activates it again. */
-    allow(id: string, writes: string[]) {
-      automation(id);
-      db.run("UPDATE automations SET writes = ?, status = 'draft', nextDueAt = NULL, writesApprovedBy = NULL, writesApprovedAt = NULL " +
-        "WHERE workspace = ? AND id = ?", [JSON.stringify(writes), workspace, id]);
-      return automation(id);
-    },
-    /** Stops an active schedule from running, recording why. */
-    pause(id: string, reason: string) {
-      db.run("UPDATE automations SET status = 'paused', nextDueAt = NULL, pausedReason = ?, pausedAt = ? WHERE workspace = ? AND id = ? AND status = 'active'",
-        [reason, new Date(clock.now()).toISOString(), workspace, id]);
-      return automation(id);
-    },
-    /** Returns a paused schedule to active, due now. The allowlist approval stands. */
-    resume(id: string) {
-      if (automation(id).status !== "paused") throw new ToolError("automation_not_paused", "The schedule is not paused.");
-      db.run("UPDATE automations SET status = 'active', nextDueAt = ?, pausedReason = NULL, pausedAt = NULL WHERE workspace = ? AND id = ?",
-        [clock.now(), workspace, id]);
-      return automation(id);
-    },
-    schedules: () => db.query<AutomationRow, [string]>("SELECT * FROM automations WHERE workspace = ? ORDER BY rowid DESC").all(workspace).map(toAutomation),
-    jobs: () => db.query<JobRow, [string]>("SELECT * FROM automation_jobs WHERE workspace = ? ORDER BY rowid DESC").all(workspace).map(toJob),
-    automation,
-    job,
-    claim: claim.immediate,
-    claimNow: claimNow.immediate,
-    finish(current: Job, runId: string | null, notification: string | null,
-      writes: { actionIds: string[]; refusals: JobRefusal[] } = { actionIds: [], refusals: [] }) {
-      // A job that proposed actions still waits for its answer to be approved as a notification (#55).
-      const state = notification !== null ? "waiting_approval" : writes.actionIds.length ? "actions_proposed" : "failed";
-      const change = db.run("UPDATE automation_jobs SET state = ?, runId = ?, notification = ?, actionIds = ?, refusals = ? " +
-        "WHERE workspace = ? AND id = ? AND state = 'running' AND leaseId = ?",
-      [state, runId, notification, JSON.stringify(writes.actionIds), JSON.stringify(writes.refusals), workspace, current.id, current.leaseId]);
-      if (!change.changes) throw new ToolError("job_lease_lost", "Another worker owns this job.");
-      return job(current.id);
-    },
-    decide: decide.immediate,
-    delivered(id: string, receipt: string) {
-      db.run("UPDATE automation_jobs SET state = 'delivered', receipt = ? WHERE workspace = ? AND id = ? AND state IN ('approved','uncertain')",
-        [receipt, workspace, id]);
-      return job(id);
-    },
-    uncertain(id: string) {
-      db.run("UPDATE automation_jobs SET state = 'uncertain' WHERE workspace = ? AND id = ? AND state = 'approved'", [workspace, id]);
-      return job(id);
     },
   };
 }

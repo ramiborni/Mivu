@@ -81,7 +81,7 @@ test("an allowed write becomes a pending action requested by the owner and linke
     // The job still carries its answer as a notification for a reviewer to approve (#55).
     expect(job).toMatchObject({ state: "waiting_approval", notification: "Done.", automationId: active.id, refusals: [] });
     expect(job.actionIds).toHaveLength(1);
-    const [action] = listPendingActions(dir, "team-a");
+    const [action] = (await listPendingActions(dir, "team-a"));
     expect(action).toMatchObject({ id: job.actionIds[0], requestedBy: "dev-a", runId: job.runId, state: "pending",
       origin: { automationId: active.id, jobId: job.id } });
     expect(hostRequests).toEqual([]);
@@ -95,7 +95,7 @@ test("a write outside the allowlist is refused, recorded on the job, creates not
     await activeSchedule(dir, ["issueCreate"]);
     const job: any = await act(reviewer, "tick");
     expect(job).toMatchObject({ state: "waiting_approval", actionIds: [], refusals: [{ operation: "repoDelete", reason: "write_not_allowed" }] });
-    expect(listPendingActions(dir, "team-a")).toEqual([]);
+    expect((await listPendingActions(dir, "team-a"))).toEqual([]);
     expect(hostRequests).toEqual([]);
   });
 }, 30_000);
@@ -149,7 +149,7 @@ test("the runtime API sets the allowlist, refuses unknown writes, and shows the 
       expect((await post(tokens.owner, { action: "list" })).body[0]).toMatchObject({ status: "active", pausedReason: null });
       const job = (await post(tokens.reviewer, { action: "tick" })).body;
       expect(job).toMatchObject({ state: "waiting_approval", automationId: draft.body.id });
-      expect(listPendingActions(dir, "team-a")[0]).toMatchObject({ id: job.actionIds[0], origin: { automationId: draft.body.id, jobId: job.id } });
+      expect((await listPendingActions(dir, "team-a"))[0]).toMatchObject({ id: job.actionIds[0], origin: { automationId: draft.body.id, jobId: job.id } });
     } finally { await server.stop(true); }
   });
 }, 30_000);
@@ -166,7 +166,7 @@ test("an automation's duplicate of a pending action is skipped and recorded; an 
     const job: any = await act(reviewer, "tick");
     expect(job.actionIds).toEqual([]);
     expect(job.refusals).toEqual([{ operation: "issueCreate", reason: "skipped_duplicate" }, { operation: "issueCreate", reason: "skipped_duplicate" }]);
-    expect(listPendingActions(dir, "team-a")).toHaveLength(2);
+    expect((await listPendingActions(dir, "team-a"))).toHaveLength(2);
   });
 }, 30_000);
 
@@ -177,7 +177,7 @@ test("a run proposing more than 5 actions creates 5 and records the rest as over
     expect(job).toMatchObject({ state: "waiting_approval" });
     expect(job.actionIds).toHaveLength(5);
     expect(job.refusals).toEqual([{ operation: "issueCreate", reason: "over_cap" }, { operation: "issueCreate", reason: "over_cap" }]);
-    expect(listPendingActions(dir, "team-a")).toHaveLength(5);
+    expect((await listPendingActions(dir, "team-a"))).toHaveLength(5);
   });
 }, 30_000);
 

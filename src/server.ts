@@ -269,10 +269,10 @@ async function handleAction(root: string, request: Request, workspace: string, i
       if (state !== null && !actionStates.has(state as PendingActionState)) {
         throw new ToolError("invalid_request", "Filter by a pending action state.");
       }
-      const all = listPendingActions(root, workspace);
+      const all = await listPendingActions(root, workspace);
       return json(state === null ? all : all.filter((action) => action.state === state));
     }
-    if (!verb) return json(showPendingAction(root, workspace, id));
+    if (!verb) return json(await showPendingAction(root, workspace, id));
     const body: unknown = await request.json().catch(() => undefined);
     if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
     if (verb === "reconcile") {

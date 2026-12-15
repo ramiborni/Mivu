@@ -1,6 +1,4 @@
-import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { digest, readRegistry, type ContractApproval, type RiskLevel } from "./binding-registry";
 import { validateBody } from "./body-schema";
 import { argumentPattern, callHttpToolAs, hostUrl, isRecord, pathParameters, pathProperty, readPathTypes, sendHostRequest, ToolError } from "./http-tool";
@@ -8,6 +6,8 @@ import { loadWorkspaceActor, type SkillActor } from "./skill-policy";
 import { recordRejectionCorrection } from "./corrections";
 import { clock } from "./clock";
 import { deliverEvent, dropDelivery, dueDeliveries, subscribedDestinations } from "./destinations";
+import { withStore } from "./store";
+import type { ActionRepository } from "./store/types";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
 
@@ -64,59 +64,10 @@ export type ActionDuplicate = { id: string; state: PendingActionState; at: strin
 /** How long a done action keeps flagging a repeat of its request as a duplicate. */
 export const duplicateWindowMs = 24 * 3600_000;
 
-type Row = Record<string, string | number | null>;
-
-/**
- * The one mapping between a PendingAction and its pending_actions row: the column's SQL type and how the field is
- * stored and read back. The schema, the insert and the parse all come from this list. `trace` is derived, not stored.
- */
-const json = { put: (value: unknown) => value === null || value === undefined ? null : JSON.stringify(value),
-  get: (value: string | number | null) => value === null ? null : JSON.parse(value as string) };
-const plain = <T>(sql: string) => ({ sql, put: (value: T) => value as string | null, get: (value: string | number | null) => value as T });
 type Stored = Omit<PendingAction, "trace" | "duplicates">;
-const columns: { [K in keyof Stored]: { sql: string; put: (value: PendingAction[K]) => string | number | null;
-  get: (value: string | number | null) => PendingAction[K] } } = {
-  id: plain("TEXT PRIMARY KEY"),
-  workspace: plain("TEXT NOT NULL"),
-  runId: plain("TEXT NOT NULL"),
-  operation: plain("TEXT NOT NULL"),
-  method: plain("TEXT NOT NULL"),
-  path: plain("TEXT NOT NULL"),
-  pathArgs: { sql: "TEXT NOT NULL", put: (value) => JSON.stringify(value), get: (value) => JSON.parse(value as string) },
-  body: { sql: "TEXT", ...json },
-  risk: plain("TEXT NOT NULL"),
-  reviewerRequired: { sql: "INTEGER NOT NULL", put: (value) => value ? 1 : 0, get: (value) => value === 1 },
-  requestedBy: plain("TEXT NOT NULL"),
-  approvalDigest: plain("TEXT NOT NULL"),
-  state: plain("TEXT NOT NULL"),
-  createdAt: plain("TEXT NOT NULL"),
-  expiresAt: plain("TEXT NOT NULL"),
-  decidedBy: plain("TEXT"),
-  decidedAt: plain("TEXT"),
-  note: plain("TEXT"),
-  receipt: { sql: "TEXT", ...json },
-  reconciliation: { sql: "TEXT", ...json },
-  duplicateOf: { sql: "TEXT", put: (value) => JSON.stringify(value), get: (value) => value === null ? [] : JSON.parse(value as string) },
-  origin: { sql: "TEXT", ...json },
-};
-const columnNames = Object.keys(columns) as (keyof typeof columns)[];
 
-function open(root: string) {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("CREATE TABLE IF NOT EXISTS pending_actions (" + columnNames.map((name) => name + " " + columns[name].sql).join(", ") + ")");
-  // Columns added after the table first shipped are nullable, so older databases gain them in place.
-  const existing = db.query<{ name: string }, []>("PRAGMA table_info(pending_actions)").all().map((column) => column.name);
-  for (const name of columnNames) if (!existing.includes(name)) db.run("ALTER TABLE pending_actions ADD COLUMN " + name + " " + columns[name].sql);
-  return db;
-}
-
-function toRow(action: Stored): (string | number | null)[] {
-  return columnNames.map((name) => (columns[name].put as (value: unknown) => string | number | null)(action[name]));
-}
-
-function parse(row: Row): PendingAction {
-  const fields = Object.fromEntries(columnNames.map((name) => [name, columns[name].get(row[name] ?? null)])) as Stored;
+/** Adds the history, which is derived from the stored fields, never stored itself. */
+function withTrace(fields: Stored): PendingAction {
   const { receipt, reconciliation } = fields;
   const trace: ActionTraceEntry[] = [{ event: "proposed", at: fields.createdAt, by: fields.requestedBy, runId: fields.runId }];
   if (fields.state === "expired") trace.push({ event: "expired", at: fields.expiresAt, by: null });
@@ -127,25 +78,20 @@ function parse(row: Row): PendingAction {
   return { ...fields, trace, duplicates: [] };
 }
 
-/** Fills in `duplicates` from the stored `duplicateOf` IDs. */
-function withDuplicates(db: Database, action: PendingAction): PendingAction {
+/** The action with its history and the current state of each action it repeats. */
+async function hydrate(actions: ActionRepository, stored: Stored): Promise<PendingAction> {
+  const action = withTrace(stored);
   if (!action.duplicateOf.length) return action;
-  const lookup = db.query<{ id: string; state: PendingActionState; createdAt: string; decidedAt: string | null }, [string, string]>(
-    "SELECT id, state, createdAt, decidedAt FROM pending_actions WHERE workspace = ? AND id = ?");
-  const duplicates = action.duplicateOf.flatMap((id) => {
-    const row = lookup.get(action.workspace, id);
-    return row ? [{ id, state: row.state, at: row.state === "done" && row.decidedAt ? row.decidedAt : row.createdAt }] : [];
-  });
+  const duplicates = (await Promise.all(action.duplicateOf.map((id) => actions.get(action.workspace, id)))).flatMap((row) =>
+    row ? [{ id: row.id, state: row.state, at: row.state === "done" && row.decidedAt ? row.decidedAt : row.createdAt }] : []);
   return { ...action, duplicates };
 }
 
 /** The IDs of actions with the same request that are pending, or were done within the duplicate window. */
-function findDuplicates(db: Database, action: Stored, now: number) {
-  const body = columns.body.put(action.body);
-  return db.query<Row, [string, string, string, string, string, string]>("SELECT * FROM pending_actions WHERE workspace = ? AND operation = ? " +
-    "AND method = ? AND path = ? AND ((state IN ('pending', 'executing') AND expiresAt > ?) OR (state = 'done' AND decidedAt >= ?)) ORDER BY createdAt, rowid")
-    .all(action.workspace, action.operation, action.method, action.path, new Date(now).toISOString(), new Date(now - duplicateWindowMs).toISOString())
-    .filter((row) => row.body === body).map((row) => row.id as string);
+async function findDuplicates(actions: ActionRepository, action: Stored, now: number) {
+  const body = JSON.stringify(action.body);
+  return (await actions.sameRequest(action.workspace, action, new Date(now).toISOString(), new Date(now - duplicateWindowMs).toISOString()))
+    .filter((row) => JSON.stringify(row.body) === body).map((row) => row.id);
 }
 
 function ago(at: string, now: number) {
@@ -164,33 +110,25 @@ export function describeDuplicates(action: PendingAction, now = clock.now()): st
   return "Note: action " + action.id + " is the same request as " + each.join(", ") + ".";
 }
 
-/** Marks overdue pending actions in the workspace as expired. Expiry is recorded the first time anyone looks. */
-function expire(db: Database, workspace: string, now: number) {
-  db.run("UPDATE pending_actions SET state = 'expired' WHERE workspace = ? AND state = 'pending' AND expiresAt <= ?",
-    [workspace, new Date(now).toISOString()]);
+async function find(actions: ActionRepository, workspace: string, id: string) {
+  const stored = await actions.get(workspace, id);
+  if (!stored) throw new ToolError("pending_action_not_found", "No pending action with this ID is visible in the workspace.");
+  return hydrate(actions, stored);
 }
 
-function find(db: Database, workspace: string, id: string) {
-  const row = db.query<Row, [string, string]>("SELECT * FROM pending_actions WHERE workspace = ? AND id = ?").get(workspace, id);
-  if (!row) throw new ToolError("pending_action_not_found", "No pending action with this ID is visible in the workspace.");
-  return withDuplicates(db, parse(row));
-}
-
+/** The workspace's actions, newest first. Overdue pending actions are marked expired the first time anyone looks. */
 export function listPendingActions(root: string, workspace: string, now = clock.now()) {
-  const db = open(root);
-  try {
-    expire(db, workspace, now);
-    return db.query<Row, [string]>("SELECT * FROM pending_actions WHERE workspace = ? ORDER BY createdAt DESC, rowid DESC")
-      .all(workspace).map((row) => withDuplicates(db, parse(row)));
-  } finally { db.close(); }
+  return withStore(root, async ({ actions }) => {
+    await actions.expire(workspace, new Date(now).toISOString());
+    return Promise.all((await actions.list(workspace)).map((stored) => hydrate(actions, stored)));
+  });
 }
 
 export function showPendingAction(root: string, workspace: string, id: string, now = clock.now()) {
-  const db = open(root);
-  try {
-    expire(db, workspace, now);
-    return find(db, workspace, id);
-  } finally { db.close(); }
+  return withStore(root, async ({ actions }) => {
+    await actions.expire(workspace, new Date(now).toISOString());
+    return find(actions, workspace, id);
+  });
 }
 
 type WriteBinding = { method: PendingAction["method"]; path: string; baseUrlEnv: string; body?: Record<string, unknown>;
@@ -277,22 +215,17 @@ export async function proposeAction(root: string, workspace: string, requester: 
     decidedBy: null, decidedAt: null, note: null, receipt: null, reconciliation: null, duplicateOf: [],
     origin: options.origin ?? null,
   };
-  if (options.persist === false) {
-    const row = toRow(action);
-    return parse(Object.fromEntries(columnNames.map((name, index) => [name, row[index]])));
-  }
-  const db = open(root);
-  try {
-    action.duplicateOf = findDuplicates(db, action, now);
+  if (options.persist === false) return withTrace(action);
+  const stored = await withStore(root, async ({ actions }) => {
+    action.duplicateOf = await findDuplicates(actions, action, now);
     if (options.skipDuplicates && action.duplicateOf.length) {
       throw new ToolError("skipped_duplicate", "The same request is already pending or was done in the last 24 hours: " + action.duplicateOf.join(", ") + ".");
     }
-    const row = toRow(action);
-    db.run("INSERT INTO pending_actions (" + columnNames.join(", ") + ") VALUES (" + columnNames.map(() => "?").join(", ") + ")", row);
-    const stored = find(db, workspace, action.id);
-    noticeWaiting(root, stored);
-    return stored;
-  } finally { db.close(); }
+    await actions.insert(action);
+    return find(actions, workspace, action.id);
+  });
+  noticeWaiting(root, stored);
+  return stored;
 }
 
 const actionNotices = new Set<Promise<unknown>>();
@@ -334,7 +267,7 @@ export async function retryWaitingNotices(root: string, workspace: string) {
   const results: Record<string, unknown>[] = [];
   for (const { destination, subject } of await dueDeliveries(root, workspace, "action.waiting")) {
     let action: PendingAction;
-    try { action = showPendingAction(root, workspace, subject); }
+    try { action = await showPendingAction(root, workspace, subject); }
     catch (error) {
       if (!(error instanceof ToolError)) throw error;
       await dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
@@ -419,7 +352,7 @@ export async function decidePendingAction(root: string, workspace: string, actor
   if (options.judge && (!options.note?.trim() || options.suggestedBody !== undefined)) {
     throw new ToolError("invalid_correction", "The judge flag needs a reason and takes no suggested body: the reason becomes the rubric.");
   }
-  const action = showPendingAction(root, workspace, id, now);
+  const action = await showPendingAction(root, workspace, id, now);
   if (action.state === "expired") throw new ToolError("pending_action_expired", "The pending action expired before it was decided.");
   if (action.state !== "pending") throw new ToolError("pending_action_not_pending", "The pending action has already been decided.");
   const blocked = reviewRule(action, actor, decision === "approved" ? "approve" : "reject");
@@ -441,15 +374,13 @@ export async function decidePendingAction(root: string, workspace: string, actor
     if (problems.length) throw new ToolError("invalid_correction", "The suggested body does not match the operation's body schema: " + problems.join("; "));
   }
   const reason = options.note?.trim() || null;
-  const db = open(root);
-  let rejected: PendingAction;
-  try {
-    const change = db.run("UPDATE pending_actions SET state = ?, decidedBy = ?, decidedAt = ?, note = ? " +
-      "WHERE workspace = ? AND id = ? AND state = 'pending' AND expiresAt > ?",
-    [decision, actor.id, new Date(now).toISOString(), options.note ?? null, workspace, id, new Date(now).toISOString()]);
-    if (!change.changes) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
-    rejected = find(db, workspace, id);
-  } finally { db.close(); }
+  const at = new Date(now).toISOString();
+  const rejected = await withStore(root, async ({ actions }) => {
+    const decided = await actions.update(workspace, id, { state: "pending", unexpiredAt: at },
+      { state: decision, decidedBy: actor.id, decidedAt: at, note: options.note ?? null });
+    if (!decided) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
+    return find(actions, workspace, id);
+  });
   // A rejection with a reason or a corrected body is kept as a correction (a candidate case); a bare rejection is not.
   if (reason !== null || options.suggestedBody !== undefined) {
     recordRejectionCorrection(root, workspace, { author: actor.id, runId: action.runId, actionId: action.id, operation: action.operation,
@@ -470,13 +401,9 @@ export type RejectionOptions = { suggestedBody?: unknown; draft?: boolean; judge
 async function execute(root: string, workspace: string, actor: SkillActor, action: PendingAction,
   input: { url: URL; token: string; idempotent: boolean; now: number; note?: string }): Promise<PendingAction> {
   const at = new Date(input.now).toISOString();
-  let db = open(root);
-  try {
-    const change = db.run("UPDATE pending_actions SET state = 'executing', decidedBy = ?, decidedAt = ?, note = ? " +
-      "WHERE workspace = ? AND id = ? AND state = 'pending' AND expiresAt > ?",
-    [actor.id, at, input.note ?? null, workspace, action.id, at]);
-    if (!change.changes) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
-  } finally { db.close(); }
+  const claimed = await withStore(root, ({ actions }) => actions.update(workspace, action.id, { state: "pending", unexpiredAt: at },
+    { state: "executing", decidedBy: actor.id, decidedAt: at, note: input.note ?? null }));
+  if (!claimed) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
   const idempotencyKey = input.idempotent ? action.id : null;
   let receipt: ActionReceipt;
   let state: PendingActionState;
@@ -494,12 +421,10 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
       error: failure.code, approvedBy: actor.id, at: new Date(clock.now()).toISOString(), idempotencyKey };
     state = refused ? "failed" : "uncertain";
   }
-  db = open(root);
-  try {
-    db.run("UPDATE pending_actions SET state = ?, receipt = ? WHERE workspace = ? AND id = ? AND state = 'executing'",
-      [state, JSON.stringify(receipt), workspace, action.id]);
-    return find(db, workspace, action.id);
-  } finally { db.close(); }
+  return withStore(root, async ({ actions }) => {
+    await actions.update(workspace, action.id, { state: "executing" }, { state, receipt });
+    return find(actions, workspace, action.id);
+  });
 }
 
 /**
@@ -508,7 +433,7 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
  */
 export async function reconcilePendingAction(root: string, workspace: string, actor: SkillActor, id: string,
   outcome: "done" | "not_done", options: { check?: string; now?: number } = {}): Promise<PendingAction> {
-  const action = showPendingAction(root, workspace, id);
+  const action = await showPendingAction(root, workspace, id);
   if (reviewRule(action, actor, "reconcile")) denied("Only a workspace reviewer may reconcile an action.");
   if (action.state !== "uncertain") throw new ToolError("pending_action_not_uncertain", "Only an uncertain action can be reconciled.");
   let check: ActionReconciliation["check"] = null;
@@ -526,11 +451,9 @@ export async function reconcilePendingAction(root: string, workspace: string, ac
     }
   }
   const reconciliation: ActionReconciliation = { outcome, by: actor.id, at: new Date(options.now ?? clock.now()).toISOString(), check };
-  const db = open(root);
-  try {
-    const change = db.run("UPDATE pending_actions SET state = ?, reconciliation = ? WHERE workspace = ? AND id = ? AND state = 'uncertain'",
-      [outcome === "done" ? "done" : "failed", JSON.stringify(reconciliation), workspace, id]);
-    if (!change.changes) throw new ToolError("pending_action_not_uncertain", "The action was reconciled meanwhile.");
-    return find(db, workspace, id);
-  } finally { db.close(); }
+  return withStore(root, async ({ actions }) => {
+    const ruled = await actions.update(workspace, id, { state: "uncertain" }, { state: outcome === "done" ? "done" : "failed", reconciliation });
+    if (!ruled) throw new ToolError("pending_action_not_uncertain", "The action was reconciled meanwhile.");
+    return find(actions, workspace, id);
+  });
 }
