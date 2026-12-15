@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { automationAction, type AutomationAction } from "./automation";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
 import { openOperations } from "./operations";
-import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
-import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
+import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, showCorrection, skillHealth } from "./corrections";
+import { draftAfterCorrection, draftFromCorrections, listDrafts, suggestVariations } from "./skill-drafting";
+import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, resolveFactHighlight, type FactScope, type FactState } from "./memory";
+import { listDraftingJobs } from "./auto-drafting";
 import { decidePendingAction, listPendingActions, reconcilePendingAction, showPendingAction, type PendingActionState } from "./pending-actions";
 import { authorizeSkillActor, type SkillActor } from "./skill-policy";
 import { startScheduler } from "./scheduler";
@@ -21,7 +23,11 @@ const destinationRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/d
 const automationActions = new Set([...automationInputs, "list", "jobs", "tick"]);
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 const actionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/actions(?:\/([A-Za-z0-9_-]{1,64})(?:\/(approve|reject|reconcile))?)?$/;
-const correctionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(?:corrections(?:\/([A-Za-z0-9_-]{1,64})(?:\/(suggest|draft|drafts))?)?|(skills\/health)|runs\/([A-Za-z0-9_-]{1,64})\/correct)$/;
+const correctionRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(?:corrections(?:\/([A-Za-z0-9_-]{1,64})(?:\/(suggest|draft|drafts|fact))?)?|(skills\/health)|runs\/([A-Za-z0-9_-]{1,64})\/correct)$/;
+/** Memory (#78–#81): facts, one fact (its history), a fact verb, a highlight on a fact, or erasing one user's facts. */
+const memoryRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/memory(?:\/(fact-[A-Za-z0-9-]{1,64})(?:\/(confirm|reject|remove|edit|highlights\/([A-Za-z0-9_-]{1,64})))?|\/users\/([A-Za-z0-9][A-Za-z0-9_-]{0,63}))?$/;
+/** Drafting on a threshold (#82, #84): the workspace threshold and the drafting jobs. */
+const draftingRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(skills\/threshold|drafting-jobs)$/;
 const highlightRoute = /^\/v1\/workspaces\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/skills\/([A-Za-z0-9_-]{1,64})\/highlights\/([A-Za-z0-9_-]{1,64})$/;
 const actionStates = new Set<PendingActionState>(["pending", "approved", "rejected", "expired", "executing", "done", "failed", "uncertain"]);
 
@@ -170,7 +176,7 @@ export function startRuntimeServer(root: string, port = 0,
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return json({ status: "ok", version });
       if (request.method === "GET" && path === "/v1/capabilities") {
-        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true, automationRunNow: true, skillDrafting: true, skillHighlights: true });
+        return json({ version, modes: runModes.filter((mode) => mode !== "external" || options.externalAgent), automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true, automationRunNow: true, skillDrafting: true, skillHighlights: true, memory: true, autoDrafting: true });
       }
       const actionMatch = path.match(actionRoute);
       if (actionMatch) return handleAction(root, request, actionMatch[1], actionMatch[2], actionMatch[3]);
@@ -178,6 +184,10 @@ export function startRuntimeServer(root: string, port = 0,
       if (highlightMatch) return handleHighlight(root, request, highlightMatch[1], highlightMatch[2], highlightMatch[3]);
       const correctionMatch = path.match(correctionRoute);
       if (correctionMatch) return handleCorrection(root, request, correctionMatch[1], correctionMatch[2], correctionMatch[4], correctionMatch[5], correctionMatch[3]);
+      const memoryMatch = path.match(memoryRoute);
+      if (memoryMatch) return handleMemory(root, request, memoryMatch[1], memoryMatch[2], memoryMatch[3], memoryMatch[4], memoryMatch[5]);
+      const draftingMatch = path.match(draftingRoute);
+      if (draftingMatch) return handleDrafting(root, request, draftingMatch[1], draftingMatch[2]);
       const destinationMatch = path.match(destinationRoute);
       if (destinationMatch) return handleDestination(root, request, destinationMatch[1], destinationMatch[2], destinationMatch[3]);
       const route = path.match(workspaceRoute);
@@ -233,14 +243,15 @@ export function startRuntimeServer(root: string, port = 0,
   return server;
 }
 
-export const conflicts = ["highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "automation_not_active", "job_not_reconcilable", "job_lease_lost",
+export const conflicts = ["highlights_unresolved", "fact_duplicate", "fact_not_proposed", "fact_not_editable", "memory_limit_reached",
+  "correction_already_fact", "highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "automation_not_active", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
 function failed(error: unknown) {
   const failure = error instanceof ToolError ? error : new ToolError("runtime_error", "The runtime could not finish the request.");
   const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
     : conflicts.includes(failure.code) ? 409
-    : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule", "invalid_correction", "invalid_destination", "invalid_replay_cases"].includes(failure.code) ? 400 : 500;
+    : ["invalid_request", "invalid_run", "invalid_automation", "invalid_schedule", "invalid_correction", "invalid_destination", "invalid_replay_cases", "invalid_fact", "invalid_threshold"].includes(failure.code) ? 400 : 500;
   return json({ error: failure.code, message: failure.message }, status);
 }
 
@@ -313,7 +324,7 @@ async function handleHighlight(root: string, request: Request, workspace: string
 
 /** Corrections, skill health and run corrections: the same functions as `mivu correction`, `mivu skill health` and `mivu run correct`. */
 async function handleCorrection(root: string, request: Request, workspace: string, id?: string, health?: string, runId?: string, verb?: string) {
-  if (request.method !== (runId || verb === "suggest" || verb === "draft" ? "POST" : "GET")) {
+  if (request.method !== (runId || verb === "suggest" || verb === "draft" || verb === "fact" ? "POST" : "GET")) {
     return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
   }
   const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
@@ -322,15 +333,26 @@ async function handleCorrection(root: string, request: Request, workspace: strin
     const actor = await authorizeSkillActor(root, workspace, token);
     if (health) return json(skillHealth(root, workspace));
     if (id && verb === "drafts") return json(listDrafts(root, workspace, { correctionId: id }));
+    if (id && verb === "fact") {
+      const body: unknown = await request.json().catch(() => undefined);
+      if (!isRecord(body) || (body.scope !== "user" && body.scope !== "workspace") || typeof body.text !== "string"
+        || Object.keys(body).some((key) => key !== "scope" && key !== "text")) {
+        throw new ToolError("invalid_request", "Supply a scope of user or workspace and the fact's text.");
+      }
+      return json(correctionToFact({ root, workspace, actor }, id, { scope: body.scope, text: body.text }));
+    }
     if (id && verb) {
       const body: unknown = await request.json().catch(() => undefined);
       const accept = isRecord(body) ? body.accept : undefined;
-      if (!isRecord(body) || Object.keys(body).some((key) => verb !== "draft" || key !== "accept")
-        || (accept !== undefined && (!Array.isArray(accept) || accept.length > 2 || accept.some((item) => typeof item !== "string")))) {
-        throw new ToolError("invalid_request", verb === "draft" ? "Supply an optional accept list of variation IDs." : "Expected an empty JSON object.");
+      const others = isRecord(body) ? body.with : undefined;
+      const ids = (value: unknown, most: number) => Array.isArray(value) && value.length <= most && value.every((item) => typeof item === "string");
+      if (!isRecord(body) || Object.keys(body).some((key) => verb !== "draft" || (key !== "accept" && key !== "with"))
+        || (accept !== undefined && !ids(accept, 2)) || (others !== undefined && !ids(others, 9))) {
+        throw new ToolError("invalid_request", verb === "draft"
+          ? "Supply an optional accept list of variation IDs, or with: other correction IDs on the same skill revision." : "Expected an empty JSON object.");
       }
       return json(verb === "suggest" ? await suggestVariations(root, workspace, actor, id)
-        : await draftFromCorrection(root, workspace, actor, id, accept ? { accept: accept as string[] } : {}));
+        : await draftFromCorrections(root, workspace, actor, [id, ...(others as string[] | undefined ?? [])], accept ? { accept: accept as string[] } : {}));
     }
     if (!runId) return json(id ? showCorrection(root, workspace, id) : listCorrections(root, workspace));
     const body: unknown = await request.json().catch(() => undefined);
@@ -341,6 +363,77 @@ async function handleCorrection(root: string, request: Request, workspace: strin
     const correction = correctRun(root, workspace, actor, runId, body.correction);
     // "Correct this" always drafts unless the body says {draft: false}; the correction stays recorded if drafting fails.
     return json(body.draft === false ? correction : { ...correction, ...await draftAfterCorrection(root, workspace, actor, correction.id) });
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+const factScopes = new Set(["user", "workspace"]);
+const factStates = new Set(["proposed", "confirmed", "rejected", "removed", "all"]);
+
+/**
+ * Memory: the same functions as `mivu memory`, with the caller's workspace credential as the actor. GET lists facts
+ * (filters: scope, user, state) or shows one with its history; POST adds a fact or applies a verb; DELETE on
+ * `memory/users/<id>` erases that user's facts.
+ */
+async function handleMemory(root: string, request: Request, workspace: string, id?: string, verb?: string, highlightId?: string, userId?: string) {
+  const expected = userId ? "DELETE" : verb ? "POST" : id ? "GET" : request.method === "POST" ? "POST" : "GET";
+  if (request.method !== expected) return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const context = { root, workspace, actor: await authorizeSkillActor(root, workspace, token) };
+    if (userId) return json(eraseUserFacts(context, userId));
+    if (request.method === "GET" && id) return json(factHistory(context, id));
+    if (request.method === "GET") {
+      const params = new URL(request.url).searchParams;
+      const scope = params.get("scope"), user = params.get("user"), state = params.get("state");
+      if ((scope !== null && !factScopes.has(scope)) || (state !== null && !factStates.has(state))) {
+        throw new ToolError("invalid_request", "Filter by a scope of user or workspace and a fact state.");
+      }
+      return json(listFacts(context, { ...(scope ? { scope: scope as FactScope } : {}), ...(user ? { user } : {}),
+        ...(state ? { state: state as FactState | "all" } : {}) }));
+    }
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
+    const only = (...keys: string[]) => Object.keys(body).every((key) => keys.includes(key));
+    if (!id) {
+      if (!factScopes.has(body.scope as string) || typeof body.text !== "string" || (body.user !== undefined && typeof body.user !== "string")
+        || !only("scope", "text", "user")) {
+        throw new ToolError("invalid_request", "Supply a scope of user or workspace, the fact's text, and for a user fact an optional user.");
+      }
+      return json(addFact(context, { scope: body.scope as FactScope, text: body.text, ...(body.user !== undefined ? { user: body.user as string } : {}) }));
+    }
+    if (highlightId) {
+      if (typeof body.decision !== "string" || !only("decision")) throw new ToolError("invalid_request", "Supply a decision: keep or remove.");
+      return json(resolveFactHighlight(context, id, highlightId, body.decision));
+    }
+    if (verb === "edit") {
+      if (typeof body.text !== "string" || !only("text")) throw new ToolError("invalid_request", "Supply the fact's new text.");
+      return json(editFact(context, id, body.text));
+    }
+    if (!only()) throw new ToolError("invalid_request", "Expected an empty JSON object.");
+    return json(verb === "remove" ? removeFact(context, id) : decideFact(context, id, verb === "confirm" ? "confirmed" : "rejected"));
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+/** The drafting threshold (GET for members, POST for reviewers) and the automatic drafting jobs (GET). */
+async function handleDrafting(root: string, request: Request, workspace: string, resource: string) {
+  const threshold = resource === "skills/threshold";
+  if (request.method !== "GET" && !(threshold && request.method === "POST")) {
+    return json({ error: "method_not_allowed", message: "The method is not supported for this resource." }, 405);
+  }
+  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/i)?.[1];
+  if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
+  try {
+    const actor = await authorizeSkillActor(root, workspace, token);
+    if (!threshold) return json(listDraftingJobs(root, workspace));
+    if (request.method === "GET") return json({ threshold: draftThreshold(root, workspace) });
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!isRecord(body) || Object.keys(body).some((key) => key !== "threshold")) throw new ToolError("invalid_request", "Supply a threshold.");
+    return json(setDraftThreshold({ root, workspace, actor }, body.threshold));
   } catch (error) {
     return failed(error);
   }
