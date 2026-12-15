@@ -174,7 +174,7 @@ function draftedPayload(workspace: string, record: DraftRecord) {
 }
 
 async function announceDraft(root: string, workspace: string, record: DraftRecord) {
-  for (const name of subscribedDestinations(root, workspace, "skill.drafted")) {
+  for (const name of await subscribedDestinations(root, workspace, "skill.drafted")) {
     try { await deliverEvent(root, workspace, name, "skill.drafted", record.proposalId!, draftedPayload(workspace, record)); }
     catch (error) { if (!(error instanceof ToolError)) throw error; }
   }
@@ -183,11 +183,11 @@ async function announceDraft(root: string, workspace: string, record: DraftRecor
 /** Resends due `skill.drafted` deliveries under their delivery ID; one whose proposal is gone is dropped. */
 export async function retryDraftedNotices(root: string, workspace: string) {
   const results: Record<string, unknown>[] = [];
-  const due = dueDeliveries(root, workspace, "skill.drafted");
+  const due = await dueDeliveries(root, workspace, "skill.drafted");
   for (const { destination, subject } of due) {
     const [record] = listDrafts(root, workspace, { proposalId: subject });
     if (!record) {
-      dropDelivery(root, workspace, destination, "skill.drafted", subject, "proposal_not_found");
+      await dropDelivery(root, workspace, destination, "skill.drafted", subject, "proposal_not_found");
       results.push({ proposalId: subject, destination, state: "dropped" });
       continue;
     }

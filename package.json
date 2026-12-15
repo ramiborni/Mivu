@@ -13,6 +13,7 @@
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
     "@types/bun": "^1.4.5",
+    "@types/pg": "^8.23.1",
     "@types/react": "19",
     "@types/react-dom": "19",
     "fast-png": "^8.0.0",
@@ -20,7 +21,13 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "kysely": "^0.29.9",
+    "mongodb": "^7.10.0",
+    "mysql2": "^3.27.0",
+    "pg": "^8.23.1",
     "react": "19",
-    "react-dom": "19"
+    "react-dom": "19",
+    "tarn": "^3.1.2",
+    "tedious": "^20.4.4"
   }
 }

@@ -301,7 +301,7 @@ test("a failed action.waiting is resent with the same delivery ID once its retry
     await withProject(proposeIssue, async (root) => {
       const { retryDueDeliveries } = await import("../src/automation");
       const lead = { id: "lead-a", role: "reviewer" as const };
-      const waiting: any = destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
+      const waiting: any = await destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
       receiver.setSecrets([waiting.secret]);
       receiver.failNext(503);
       const action = await proposeAction(root, "team-a", contributor, "run-1", "issueCreate", { repo: "mivu", body: { title: "T" } }, time.now());
@@ -330,8 +330,8 @@ test("a stored pending action sends action.waiting to subscribed destinations, w
   try {
     await withProject(proposeIssue, async (root) => {
       const lead = { id: "lead-a", role: "reviewer" as const };
-      const waiting: any = destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
-      destinationAction(root, "team-a", lead, "add", { name: "approved-only", url: receiver.url, events: ["notification.approved"], allowPrivate: true });
+      const waiting: any = await destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, events: ["action.waiting"], allowPrivate: true });
+      await destinationAction(root, "team-a", lead, "add", { name: "approved-only", url: receiver.url, events: ["notification.approved"], allowPrivate: true });
       receiver.setSecrets([waiting.secret]);
       await proposeAction(root, "team-a", contributor, "replay", "issueCreate", { repo: "mivu", body: { title: "Secret title" } }, Date.now(), { persist: false });
       await expect(proposeAction(root, "team-a", contributor, "run-0", "issueCreate", { repo: "mivu", body: { nope: 1 } })).rejects.toMatchObject({ code: "invalid_action_body" });

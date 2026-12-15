@@ -1,10 +1,10 @@
-import { Database } from "bun:sqlite";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { join } from "node:path";
 import { ToolError } from "./http-tool";
 import { requireReviewer, type SkillActor } from "./skill-policy";
+import { withStore } from "./store";
+import type { DestinationRecord, DestinationRepository } from "./store/types";
 
 import { clock } from "./clock";
 
@@ -13,38 +13,16 @@ export type WebhookEvent = (typeof webhookEvents)[number];
 const overlapMs = 24 * 60 * 60 * 1000;
 const destinationName = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-type Row = {
-  workspace: string; name: string; url: string; events: string; allowPrivate: number; secret: string;
-  previousSecret: string | null; previousSecretExpiresAt: number | null; createdBy: string; createdAt: string;
-};
 /** A destination as shown to reviewers: never its secrets. */
 export type Destination = {
   name: string; url: string; events: WebhookEvent[]; allowPrivate: boolean; createdBy: string; createdAt: string;
   previousSecretExpiresAt: string | null;
 };
 
-function open(root: string) {
-  const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("CREATE TABLE IF NOT EXISTS webhook_destinations (workspace TEXT NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, " +
-    "events TEXT NOT NULL, allowPrivate INTEGER NOT NULL, secret TEXT NOT NULL, previousSecret TEXT, previousSecretExpiresAt INTEGER, " +
-    "createdBy TEXT NOT NULL, createdAt TEXT NOT NULL, PRIMARY KEY (workspace, name))");
-  // One delivery ID per job, destination and event, reused on every attempt so receivers can discard repeats.
-  db.run("CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, destination TEXT NOT NULL, " +
-    "event TEXT NOT NULL, subject TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, lastStatus INTEGER, " +
-    "lastError TEXT, lastAttemptAt TEXT, UNIQUE (workspace, destination, event, subject))");
-  // #44: when a retrying delivery is next due (epoch ms). Stored, so retries survive restarts and never sleep in-process.
-  try { db.run("ALTER TABLE webhook_deliveries ADD COLUMN nextAttemptAt INTEGER"); } catch { /* already added */ }
-  // The reviewed destination of each schedule, and a member's proposed change awaiting review.
-  db.run("CREATE TABLE IF NOT EXISTS automation_destinations (workspace TEXT NOT NULL, automationId TEXT NOT NULL, " +
-    "destination TEXT, proposed TEXT, proposedBy TEXT, PRIMARY KEY (workspace, automationId))");
-  return db;
-}
-
-function show(row: Row): Destination {
+function show(row: DestinationRecord): Destination {
   const now = clock.now();
   const overlap = row.previousSecretExpiresAt !== null && row.previousSecretExpiresAt > now ? row.previousSecretExpiresAt : null;
-  return { name: row.name, url: row.url, events: JSON.parse(row.events), allowPrivate: row.allowPrivate === 1,
+  return { name: row.name, url: row.url, events: row.events as WebhookEvent[], allowPrivate: row.allowPrivate,
     createdBy: row.createdBy, createdAt: row.createdAt, previousSecretExpiresAt: overlap === null ? null : new Date(overlap).toISOString() };
 }
 
@@ -65,8 +43,8 @@ function checkUrl(value: string, allowPrivate: boolean) {
   return url;
 }
 
-function find(db: Database, workspace: string, name: string) {
-  const row = db.query<Row, [string, string]>("SELECT * FROM webhook_destinations WHERE workspace = ? AND name = ?").get(workspace, name);
+async function find(destinations: DestinationRepository, workspace: string, name: string) {
+  const row = await destinations.get(workspace, name);
   if (!row) throw new ToolError("destination_not_found", "No destination with this name is visible in the workspace.");
   return row;
 }
@@ -74,16 +52,15 @@ function find(db: Database, workspace: string, name: string) {
 export type DestinationAction = "add" | "list" | "remove" | "rotate";
 
 /** `mivu destination` and the runtime destinations resource. Reviewers only. */
-export function destinationAction(root: string, workspace: string, actor: SkillActor, action: DestinationAction,
+export async function destinationAction(root: string, workspace: string, actor: SkillActor, action: DestinationAction,
   input: { name?: string; url?: string; events?: string[]; allowPrivate?: boolean } = {}) {
   requireReviewer(actor);
-  const db = open(root);
-  try {
-    if (action === "list") {
-      return db.query<Row, [string]>("SELECT * FROM webhook_destinations WHERE workspace = ? ORDER BY name").all(workspace).map(show);
-    }
-    const name = input.name ?? "";
-    if (!destinationName.test(name)) throw new ToolError("invalid_destination", "Name the destination with 1–64 lowercase letters, digits, - or _.");
+  if (action !== "list" && !destinationName.test(input.name ?? "")) {
+    throw new ToolError("invalid_destination", "Name the destination with 1–64 lowercase letters, digits, - or _.");
+  }
+  return withStore(root, async ({ destinations }) => {
+    if (action === "list") return (await destinations.list(workspace)).map(show);
+    const name = input.name!;
     if (action === "add") {
       const allowPrivate = input.allowPrivate === true;
       const url = checkUrl(input.url ?? "", allowPrivate);
@@ -92,25 +69,21 @@ export function destinationAction(root: string, workspace: string, actor: SkillA
         throw new ToolError("invalid_destination", "Subscribe to notification.approved, action.waiting or both.");
       }
       const secret = newSecret();
-      const change = db.run("INSERT OR IGNORE INTO webhook_destinations (workspace, name, url, events, allowPrivate, secret, createdBy, createdAt) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [workspace, name, url.href, JSON.stringify(events),
-        allowPrivate ? 1 : 0, secret, actor.id, new Date(clock.now()).toISOString()]);
-      if (!change.changes) throw new ToolError("destination_exists", "A destination with this name already exists.");
-      return { ...show(find(db, workspace, name)), secret };
+      const added = await destinations.insert({ workspace, name, url: url.href, events, allowPrivate, secret, previousSecret: null,
+        previousSecretExpiresAt: null, createdBy: actor.id, createdAt: new Date(clock.now()).toISOString() });
+      if (!added) throw new ToolError("destination_exists", "A destination with this name already exists.");
+      return { ...show(await find(destinations, workspace, name)), secret };
     }
-    const row = find(db, workspace, name);
+    const row = await find(destinations, workspace, name);
     if (action === "remove") {
-      db.run("DELETE FROM webhook_destinations WHERE workspace = ? AND name = ?", [workspace, name]);
+      await destinations.remove(workspace, name);
       return { name, removed: true };
     }
     // Rotation: the old secret keeps signing alongside the new one for 24 hours.
     const secret = newSecret();
-    db.run("UPDATE webhook_destinations SET secret = ?, previousSecret = ?, previousSecretExpiresAt = ? WHERE workspace = ? AND name = ?",
-      [secret, row.secret, clock.now() + overlapMs, workspace, name]);
-    return { ...show(find(db, workspace, name)), secret };
-  } finally {
-    db.close();
-  }
+    await destinations.rotate(workspace, name, secret, row.secret, clock.now() + overlapMs);
+    return { ...show(await find(destinations, workspace, name)), secret };
+  });
 }
 
 /** True for loopback, private, link-local, carrier-grade NAT, unspecified and unique-local addresses. */
@@ -186,41 +159,23 @@ function retryAfterMs(value: string | null, now: number) {
 }
 
 /** Subjects of retrying deliveries for `event`, split into those due now and those still waiting. */
-export function retryingDeliveries(root: string, workspace: string, event: WebhookEvent) {
-  const db = open(root);
-  try {
-    const rows = db.query<{ subject: string; nextAttemptAt: number }, [string, string]>(
-      "SELECT subject, nextAttemptAt FROM webhook_deliveries WHERE workspace = ? AND event = ? AND state = 'retrying' ORDER BY nextAttemptAt")
-      .all(workspace, event);
-    const now = clock.now();
-    return { due: rows.filter((row) => row.nextAttemptAt <= now).map((row) => row.subject),
-      waiting: rows.filter((row) => row.nextAttemptAt > now).map((row) => row.subject) };
-  } finally {
-    db.close();
-  }
+export async function retryingDeliveries(root: string, workspace: string, event: WebhookEvent) {
+  const rows = await withStore(root, ({ destinations }) => destinations.retrying(workspace, event));
+  const now = clock.now();
+  return { due: rows.filter((row) => (row.nextAttemptAt ?? 0) <= now).map((row) => row.subject),
+    waiting: rows.filter((row) => (row.nextAttemptAt ?? 0) > now).map((row) => row.subject) };
 }
 
 /** Retrying deliveries of one event whose stored retry time has come, with their destination. */
-export function dueDeliveries(root: string, workspace: string, event: WebhookEvent) {
-  const db = open(root);
-  try {
-    return db.query<{ destination: string; subject: string }, [string, string, number]>(
-      "SELECT destination, subject FROM webhook_deliveries WHERE workspace = ? AND event = ? AND state = 'retrying' AND nextAttemptAt <= ? ORDER BY nextAttemptAt")
-      .all(workspace, event, clock.now());
-  } finally {
-    db.close();
-  }
+export async function dueDeliveries(root: string, workspace: string, event: WebhookEvent) {
+  const rows = await withStore(root, ({ destinations }) => destinations.retrying(workspace, event));
+  const now = clock.now();
+  return rows.filter((row) => (row.nextAttemptAt ?? 0) <= now).map(({ destination, subject }) => ({ destination, subject }));
 }
 
 /** Ends a retrying delivery without sending, when what it announced no longer applies. */
-export function dropDelivery(root: string, workspace: string, destination: string, event: WebhookEvent, subject: string, reason: string) {
-  const db = open(root);
-  try {
-    db.run("UPDATE webhook_deliveries SET state = 'failed', lastError = ?, nextAttemptAt = NULL WHERE workspace = ? AND destination = ? AND event = ? AND subject = ? AND state = 'retrying'",
-      [reason, workspace, destination, event, subject]);
-  } finally {
-    db.close();
-  }
+export async function dropDelivery(root: string, workspace: string, destination: string, event: WebhookEvent, subject: string, reason: string) {
+  await withStore(root, ({ destinations }) => destinations.drop(workspace, destination, event, subject, reason));
 }
 
 /**
@@ -232,17 +187,12 @@ export function dropDelivery(root: string, workspace: string, destination: strin
  */
 export async function deliverEvent(root: string, workspace: string, name: string, event: WebhookEvent, subject: string,
   payload: (deliveryId: string, at: string) => Record<string, unknown>, options: { reconcile?: boolean } = {}): Promise<DeliveryOutcome> {
-  const db = open(root);
-  try {
-    const row = find(db, workspace, name);
-    if (!(JSON.parse(row.events) as string[]).includes(event)) {
+  return withStore(root, async ({ destinations }) => {
+    const row = await find(destinations, workspace, name);
+    if (!row.events.includes(event)) {
       throw new ToolError("destination_event_denied", "The destination does not subscribe to " + event + ".");
     }
-    db.run("INSERT OR IGNORE INTO webhook_deliveries (id, workspace, destination, event, subject, state) VALUES (?, ?, ?, ?, ?, 'pending')",
-      [randomUUID(), workspace, name, event, subject]);
-    const delivery = db.query<{ id: string; state: DeliveryState; attempts: number; nextAttemptAt: number | null; lastStatus: number | null;
-      lastError: string | null }, [string, string, string, string]>(
-      "SELECT id, state, attempts, nextAttemptAt, lastStatus, lastError FROM webhook_deliveries WHERE workspace = ? AND destination = ? AND event = ? AND subject = ?").get(workspace, name, event, subject)!;
+    const delivery = await destinations.ensureDelivery(workspace, name, event, subject, randomUUID());
     const held = { deliveryId: delivery.id, status: delivery.lastStatus, error: delivery.lastError, attempts: delivery.attempts };
     if (delivery.state === "delivered") return { ...held, state: "delivered", status: null, error: null, nextAttemptAt: null };
     if (!options.reconcile && delivery.state === "uncertain") return { ...held, state: "uncertain", nextAttemptAt: null };
@@ -250,17 +200,18 @@ export async function deliverEvent(root: string, workspace: string, name: string
       return { ...held, state: "retrying", nextAttemptAt: new Date(delivery.nextAttemptAt!).toISOString() };
     }
     // Checked at every attempt: the URL rule, then what the host name resolves to now (pinned for the send).
-    const url = checkUrl(row.url, row.allowPrivate === 1);
-    const { target, host, serverName } = await pinnedTarget(url, row.allowPrivate === 1);
+    const url = checkUrl(row.url, row.allowPrivate);
+    const { target, host, serverName } = await pinnedTarget(url, row.allowPrivate);
     // Claim the attempt before sending, so two runtimes (or a scheduler and a reconcile) never send it at once. The
     // claim moves the next-attempt time to a short lease: if this process dies mid-send, the delivery retries after it.
     const leaseUntil = clock.now() + sendLeaseMs;
-    const claimed = db.run("UPDATE webhook_deliveries SET state = ?, nextAttemptAt = ? WHERE id = ? AND state = ? AND attempts = ? AND nextAttemptAt IS ?",
-      [delivery.state === "pending" ? "retrying" : delivery.state, leaseUntil, delivery.id, delivery.state, delivery.attempts, delivery.nextAttemptAt]);
-    if (claimed.changes === 0) {
-      const current = db.query<{ state: DeliveryOutcome["state"]; nextAttemptAt: number | null }, [string]>(
-        "SELECT state, nextAttemptAt FROM webhook_deliveries WHERE id = ?").get(delivery.id)!;
-      return { ...held, state: current.state, nextAttemptAt: current.nextAttemptAt === null ? null : new Date(current.nextAttemptAt).toISOString() };
+    const claimed = await destinations.claimDelivery(delivery.id,
+      { state: delivery.state, attempts: delivery.attempts, nextAttemptAt: delivery.nextAttemptAt },
+      { state: delivery.state === "pending" ? "retrying" : delivery.state, nextAttemptAt: leaseUntil });
+    if (!claimed) {
+      const current = (await destinations.delivery(delivery.id))!;
+      return { ...held, state: current.state as DeliveryOutcome["state"],
+        nextAttemptAt: current.nextAttemptAt === null ? null : new Date(current.nextAttemptAt).toISOString() };
     }
     const now = clock.now();
     const secrets = [row.secret, ...(row.previousSecret && (row.previousSecretExpiresAt ?? 0) > now ? [row.previousSecret] : [])];
@@ -289,60 +240,43 @@ export async function deliverEvent(root: string, workspace: string, name: string
       state = "retrying";
       nextAttemptAt = now + wait;
     }
-    db.run("UPDATE webhook_deliveries SET state = ?, attempts = ?, lastStatus = ?, lastError = ?, lastAttemptAt = ?, nextAttemptAt = ? WHERE id = ?",
-      [state, attempts, status, error, new Date(now).toISOString(), nextAttemptAt, delivery.id]);
+    await destinations.recordAttempt(delivery.id, { state, attempts, lastStatus: status, lastError: error,
+      lastAttemptAt: new Date(now).toISOString(), nextAttemptAt });
     return { deliveryId: delivery.id, state, status, error, attempts,
       nextAttemptAt: nextAttemptAt === null ? null : new Date(nextAttemptAt).toISOString() };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /** A member proposes a schedule's destination (or `null` for the local fixture); it applies only when a reviewer activates. */
-export function proposeScheduleDestination(root: string, workspace: string, actor: SkillActor, automationId: string, name: string | null) {
-  const db = open(root);
-  try {
-    if (name !== null) find(db, workspace, name);
-    db.run("INSERT INTO automation_destinations (workspace, automationId, proposed, proposedBy) VALUES (?, ?, ?, ?) " +
-      "ON CONFLICT (workspace, automationId) DO UPDATE SET proposed = excluded.proposed, proposedBy = excluded.proposedBy",
-    [workspace, automationId, name ?? "", actor.id]);
-    return scheduleRoute(db, workspace, automationId);
-  } finally {
-    db.close();
-  }
+export async function proposeScheduleDestination(root: string, workspace: string, actor: SkillActor, automationId: string, name: string | null) {
+  return withStore(root, async ({ destinations }) => {
+    if (name !== null) await find(destinations, workspace, name);
+    await destinations.proposeRoute(workspace, automationId, name ?? "", actor.id);
+    return scheduleRoute(destinations, workspace, automationId);
+  });
 }
 
-function scheduleRoute(db: Database, workspace: string, automationId: string) {
-  const row = db.query<{ destination: string | null; proposed: string | null; proposedBy: string | null }, [string, string]>(
-    "SELECT destination, proposed, proposedBy FROM automation_destinations WHERE workspace = ? AND automationId = ?").get(workspace, automationId);
+async function scheduleRoute(destinations: DestinationRepository, workspace: string, automationId: string) {
+  const row = await destinations.route(workspace, automationId);
   return { automationId, destination: row?.destination ?? null,
     proposed: row?.proposed === "" ? "none" : row?.proposed ?? null, proposedBy: row?.proposedBy ?? null };
 }
 
 /** Called when a reviewer activates a schedule: the proposed destination, if any, becomes the schedule's destination. */
-export function approveScheduleDestination(root: string, workspace: string, actor: SkillActor, automationId: string) {
+export async function approveScheduleDestination(root: string, workspace: string, actor: SkillActor, automationId: string) {
   requireReviewer(actor);
-  const db = open(root);
-  try {
-    db.run("UPDATE automation_destinations SET destination = NULLIF(proposed, ''), proposed = NULL, proposedBy = NULL " +
-      "WHERE workspace = ? AND automationId = ? AND proposed IS NOT NULL", [workspace, automationId]);
-    return scheduleRoute(db, workspace, automationId);
-  } finally {
-    db.close();
-  }
+  return withStore(root, async ({ destinations }) => {
+    await destinations.approveRoute(workspace, automationId);
+    return scheduleRoute(destinations, workspace, automationId);
+  });
 }
 
-export function scheduleDestination(root: string, workspace: string, automationId: string) {
-  const db = open(root);
-  try { return scheduleRoute(db, workspace, automationId); }
-  finally { db.close(); }
+export async function scheduleDestination(root: string, workspace: string, automationId: string) {
+  return withStore(root, ({ destinations }) => scheduleRoute(destinations, workspace, automationId));
 }
 
 /** Names of the workspace's destinations subscribed to `event`. */
-export function subscribedDestinations(root: string, workspace: string, event: WebhookEvent) {
-  const db = open(root);
-  try {
-    return db.query<{ name: string; events: string }, [string]>("SELECT name, events FROM webhook_destinations WHERE workspace = ? ORDER BY name")
-      .all(workspace).filter((row) => (JSON.parse(row.events) as string[]).includes(event)).map((row) => row.name);
-  } finally { db.close(); }
+export async function subscribedDestinations(root: string, workspace: string, event: WebhookEvent) {
+  return withStore(root, async ({ destinations }) =>
+    (await destinations.list(workspace)).filter((row) => row.events.includes(event)).map((row) => row.name));
 }

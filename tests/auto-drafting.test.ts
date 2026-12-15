@@ -79,7 +79,7 @@ const toward = (root: string) => skillHealth(root, "team-a")[0].towardDraft;
 test("the third correction on a revision queues one draft, run by tick as Mivu, and announced with skill.drafted", async () => {
   const receiver = startWebhookReceiver();
   await withProject(async (root) => {
-    const { secret } = destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, allowPrivate: true, events: ["skill.drafted"] });
+    const { secret } = await destinationAction(root, "team-a", lead, "add", { name: "ops", url: receiver.url, allowPrivate: true, events: ["skill.drafted"] });
     receiver.setSecrets([secret]);
     promoteSkill(root, "issue-status", seed);
     const a = await correct(root, "40 days idle is stale.");

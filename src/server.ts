@@ -447,9 +447,9 @@ async function handleDestination(root: string, request: Request, workspace: stri
   if (!token) return json({ error: "unauthorized", message: "A workspace bearer credential is required." }, 401);
   try {
     const actor = await authorizeSkillActor(root, workspace, token);
-    if (rotate) return json(destinationAction(root, workspace, actor, "rotate", { name }));
-    if (name) return json(destinationAction(root, workspace, actor, "remove", { name }));
-    if (request.method === "GET") return json(destinationAction(root, workspace, actor, "list"));
+    if (rotate) return json(await destinationAction(root, workspace, actor, "rotate", { name }));
+    if (name) return json(await destinationAction(root, workspace, actor, "remove", { name }));
+    if (request.method === "GET") return json(await destinationAction(root, workspace, actor, "list"));
     const body: unknown = await request.json().catch(() => undefined);
     if (!isRecord(body) || typeof body.name !== "string" || typeof body.url !== "string"
       || (body.events !== undefined && (!Array.isArray(body.events) || body.events.some((event) => typeof event !== "string")))
@@ -457,7 +457,7 @@ async function handleDestination(root: string, request: Request, workspace: stri
       || Object.keys(body).some((key) => !["name", "url", "events", "allowPrivate"].includes(key))) {
       throw new ToolError("invalid_request", "Supply a name, an HTTPS url, and optionally events and allowPrivate.");
     }
-    return json(destinationAction(root, workspace, actor, "add",
+    return json(await destinationAction(root, workspace, actor, "add",
       { name: body.name, url: body.url, events: body.events as string[] | undefined, allowPrivate: body.allowPrivate as boolean | undefined }), 201);
   } catch (error) {
     return failed(error);

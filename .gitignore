@@ -5,6 +5,7 @@ node_modules/
 .env.*
 **/.mivu/skills.sqlite*
 **/.mivu/operations.sqlite*
+**/.mivu/mivu.sqlite*
 **/.mivu/fixture-notifications.sqlite*
 **/.mivu/bindings.lock
 **/.mivu/*.tmp

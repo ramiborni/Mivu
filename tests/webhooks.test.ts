@@ -134,9 +134,9 @@ test("rotation signs with both secrets for 24 hours, then only the new one", asy
     await mkdir(join(root, ".mivu"));
     const lead = { id: "lead-a", role: "reviewer" as const };
     const send = (subject: string) => deliverEvent(root, "team-a", "local", "notification.approved", subject, (deliveryId) => ({ deliveryId }));
-    const { secret: old } = destinationAction(root, "team-a", lead, "add", { name: "local", url: receiver.url, allowPrivate: true });
-    expect(() => destinationAction(root, "team-a", { id: "dev-a", role: "contributor" }, "rotate", { name: "local" })).toThrow("reviewer");
-    const rotated = destinationAction(root, "team-a", lead, "rotate", { name: "local" });
+    const { secret: old } = await destinationAction(root, "team-a", lead, "add", { name: "local", url: receiver.url, allowPrivate: true });
+    await expect(destinationAction(root, "team-a", { id: "dev-a", role: "contributor" }, "rotate", { name: "local" })).rejects.toThrow("reviewer");
+    const rotated = await destinationAction(root, "team-a", lead, "rotate", { name: "local" });
     expect(rotated.secret).not.toBe(old);
     expect(rotated.previousSecretExpiresAt).toBe(new Date(time.now() + 24 * 3600_000).toISOString());
 
@@ -147,7 +147,7 @@ test("rotation signs with both secrets for 24 hours, then only the new one", asy
     expect(receiver.received.map((item) => item.signature!.split(",").length)).toEqual([3, 3]);
 
     time.advance(24 * 3600_000 + 1);
-    expect(destinationAction(root, "team-a", lead, "list")[0].previousSecretExpiresAt).toBeNull();
+    expect((await destinationAction(root, "team-a", lead, "list"))[0].previousSecretExpiresAt).toBeNull();
     receiver.setSecrets([old]);
     expect((await send("c")).state).toBe("failed");
     receiver.setSecrets([old, rotated.secret]);
@@ -169,17 +169,17 @@ test("private, loopback and link-local addresses are refused at delivery unless 
     await mkdir(join(root, ".mivu"));
     const lead = { id: "lead-a", role: "reviewer" as const };
     for (const [name, url] of [["loop", "https://127.0.0.1:9/"], ["local", "https://localhost:9/"], ["link", "https://[fe80::1]:9/"], ["meta", "https://169.254.169.254/"]]) {
-      destinationAction(root, "team-a", lead, "add", { name, url });
+      await destinationAction(root, "team-a", lead, "add", { name, url });
       await expect(deliverEvent(root, "team-a", name, "notification.approved", "x", () => ({}))).rejects.toMatchObject({ code: "destination_private_denied" });
     }
     // HTTP is refused even with the flag unless the host is loopback.
-    expect(() => destinationAction(root, "team-a", lead, "add", { name: "lan", url: "http://10.0.0.5/", allowPrivate: true })).toThrow();
-    destinationAction(root, "team-a", lead, "add", { name: "lan", url: "https://10.0.0.5/", allowPrivate: true });
+    await expect(destinationAction(root, "team-a", lead, "add", { name: "lan", url: "http://10.0.0.5/", allowPrivate: true })).rejects.toThrow();
+    await destinationAction(root, "team-a", lead, "add", { name: "lan", url: "https://10.0.0.5/", allowPrivate: true });
     expect(isPrivateAddress("10.0.0.5") && isPrivateAddress("172.20.1.1") && isPrivateAddress("192.168.1.1") && isPrivateAddress("::ffff:127.0.0.1")
       && isPrivateAddress("fd00::1") && isPrivateAddress("100.64.0.1")).toBe(true);
     expect(isPrivateAddress("93.184.216.34") || isPrivateAddress("2606:4700::1111") || isPrivateAddress("172.32.0.1")).toBe(false);
     // Subscriptions are enforced: a destination for action.waiting only does not get notifications.
-    const { secret } = destinationAction(root, "team-a", lead, "add", { name: "waits", url: receiver.url, allowPrivate: true, events: ["action.waiting"] });
+    const { secret } = await destinationAction(root, "team-a", lead, "add", { name: "waits", url: receiver.url, allowPrivate: true, events: ["action.waiting"] });
     receiver.setSecrets([secret]);
     await expect(deliverEvent(root, "team-a", "waits", "notification.approved", "x", () => ({}))).rejects.toMatchObject({ code: "destination_event_denied" });
     expect(receiver.received).toHaveLength(0);
@@ -278,7 +278,7 @@ test("retries: a receiver failing twice then succeeding gets 3 attempts under on
   const root = await mkdtemp(join(tmpdir(), "mivu-retry-"));
   try {
     await mkdir(join(root, ".mivu"));
-    const { secret } = destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "local", url: receiver.url, allowPrivate: true });
+    const { secret } = await destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "local", url: receiver.url, allowPrivate: true });
     receiver.setSecrets([secret]);
     const send = () => deliverEvent(root, "team-a", "local", "notification.approved", "job-1", (deliveryId) => ({ deliveryId }));
     expect(deliveryBackoffMs).toEqual([60_000, 300_000, 900_000, 2_400_000]);
@@ -313,7 +313,7 @@ test("a 429 waits for Retry-After, capped at the last backoff step", async () =>
   const root = await mkdtemp(join(tmpdir(), "mivu-retry-after-"));
   try {
     await mkdir(join(root, ".mivu"));
-    destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "slow", url: server.url.origin + "/hook", allowPrivate: true });
+    await destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "slow", url: server.url.origin + "/hook", allowPrivate: true });
     const send = () => deliverEvent(root, "team-a", "slow", "notification.approved", "job-1", (deliveryId) => ({ deliveryId }));
     expect(await send()).toMatchObject({ state: "retrying", status: 429, nextAttemptAt: new Date(time.now() + 600_000).toISOString() });
     retryAfter = "99999";
@@ -394,7 +394,7 @@ test("two runtimes sending the same delivery at once POST it only once", async (
   const root = await mkdtemp(join(tmpdir(), "mivu-claim-"));
   try {
     await mkdir(join(root, ".mivu"));
-    destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "busy", url: server.url.origin + "/hook", allowPrivate: true });
+    await destinationAction(root, "team-a", { id: "lead-a", role: "reviewer" }, "add", { name: "busy", url: server.url.origin + "/hook", allowPrivate: true });
     const send = () => deliverEvent(root, "team-a", "busy", "notification.approved", "job-1", (deliveryId) => ({ deliveryId }));
     const outcomes = await Promise.all([send(), send()]);
     expect(posts).toBe(1);

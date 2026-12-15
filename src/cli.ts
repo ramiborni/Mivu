@@ -234,7 +234,7 @@ async function main(argv: string[]) {
       throw new ToolError("invalid_command", destinationUsage);
     }
     const actor = await authorizeSkillActor(root, workspace);
-    console.log(JSON.stringify(destinationAction(root, workspace, actor, action,
+    console.log(JSON.stringify(await destinationAction(root, workspace, actor, action,
       { name: positionals[0], url: values.url, events: values.event, allowPrivate: values["allow-private"] })));
     return;
   }

@@ -303,12 +303,13 @@ const actionNotices = new Set<Promise<unknown>>();
  * with a destination; each delivery row is written before sending, so a failed send stays recorded for reconcile and retry.
  */
 function noticeWaiting(root: string, action: PendingAction) {
-  let names: string[];
-  try { names = subscribedDestinations(root, action.workspace, "action.waiting"); } catch { return; }
-  for (const name of names) {
-    const sent = sendWaiting(root, action, name).catch(() => null).finally(() => actionNotices.delete(sent));
-    actionNotices.add(sent);
-  }
+  // Finding the destinations is part of the background work too, so a slow or unreachable store never delays the action.
+  const sent: Promise<unknown> = (async () => {
+    let names: string[];
+    try { names = await subscribedDestinations(root, action.workspace, "action.waiting"); } catch { return; }
+    await Promise.all(names.map((name) => sendWaiting(root, action, name).catch(() => null)));
+  })().finally(() => actionNotices.delete(sent));
+  actionNotices.add(sent);
 }
 
 /**
@@ -331,16 +332,16 @@ async function sendWaiting(root: string, action: PendingAction, name: string) {
  */
 export async function retryWaitingNotices(root: string, workspace: string) {
   const results: Record<string, unknown>[] = [];
-  for (const { destination, subject } of dueDeliveries(root, workspace, "action.waiting")) {
+  for (const { destination, subject } of await dueDeliveries(root, workspace, "action.waiting")) {
     let action: PendingAction;
     try { action = showPendingAction(root, workspace, subject); }
     catch (error) {
       if (!(error instanceof ToolError)) throw error;
-      dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
+      await dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
       continue;
     }
     if (action.state !== "pending") {
-      dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
+      await dropDelivery(root, workspace, destination, "action.waiting", subject, "action_not_pending");
       results.push({ actionId: subject, destination, state: "dropped" });
       continue;
     }

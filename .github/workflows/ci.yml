@@ -105,3 +105,57 @@ jobs:
         run: bun test tests/medusa-demo.test.ts
         env:
           MIVU_DOCKER_DEMOS: "1"
+
+  store:
+    # The storage conformance suite: the same checks on every database Mivu can keep its data in.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: mivu
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: mivu
+        ports: ["3306:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -pmivu" --health-interval 2s --health-timeout 5s --health-retries 60
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: mivu
+        ports: ["3307:3306"]
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 2s --health-timeout 5s --health-retries 60
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Mivu_pass1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Mivu_pass1 -Q 'select 1' -b"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Start a single-node MongoDB replica set
+        # Service containers can't take a command, and MongoDB needs --replSet for transactions.
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 60); do docker exec mongo mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' && break; sleep 1; done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] }).ok'
+      - run: bun test tests/store-conformance.test.ts
+        env:
+          MIVU_TEST_DATABASES_REQUIRE: "1"
+          MIVU_TEST_DATABASES: >-
+            postgres://postgres:mivu@127.0.0.1:5432/postgres,
+            mysql://root:mivu@127.0.0.1:3306/mysql?ssl=skip-verify,
+            mariadb://root:mivu@127.0.0.1:3307/mysql,
+            sqlserver://sa:Mivu_pass1@127.0.0.1:1433/master?encrypt=false,
+            mongodb://127.0.0.1:27017/?directConnection=true

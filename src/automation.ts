@@ -134,10 +134,10 @@ export async function automationAction(root: string, workspace: string, actor: S
   const store = openOperations(root, workspace);
   try {
     if (action === "list") {
-      return store.schedules().map(withNextRun).map((schedule) => {
-        const route = scheduleDestination(root, workspace, schedule.id);
+      return Promise.all(store.schedules().map(withNextRun).map(async (schedule) => {
+        const route = await scheduleDestination(root, workspace, schedule.id);
         return { ...schedule, destination: route.destination, proposedDestination: route.proposed };
-      });
+      }));
     }
     if (action === "jobs") return store.jobs();
     if (action === "propose") {
@@ -176,7 +176,7 @@ export async function automationAction(root: string, workspace: string, actor: S
       // Due delivery retries (job and action.waiting) go first, as in the runtime scheduler, so they are sent without the server.
       const retries = await retryDueDeliveries(root, workspace);
       // An approved job whose webhook is waiting for its next retry is left to `retryDueDeliveries`.
-      const waiting = new Set(retryingDeliveries(root, workspace, "notification.approved").waiting);
+      const waiting = new Set((await retryingDeliveries(root, workspace, "notification.approved")).waiting);
       const ready = store.jobs().find((item) => item.state === "approved" && !waiting.has(item.id));
       const result: Record<string, unknown> = ready
         ? await automationAction(root, workspace, actor, "deliver", ready.id) as Record<string, unknown>
@@ -188,14 +188,14 @@ export async function automationAction(root: string, workspace: string, actor: S
     if (!input) throw new ToolError("invalid_command", "Supply an automation or job ID.");
     if (action === "activate") {
       const schedule = store.activate(input, actor.id);
-      return { ...schedule, destination: approveScheduleDestination(root, workspace, actor, input).destination };
+      return { ...schedule, destination: (await approveScheduleDestination(root, workspace, actor, input)).destination };
     }
     if (action === "approve" || action === "reject") {
       return store.decide(input, actor.id, action === "approve" ? "approved" : "rejected");
     }
     const job = store.job(input);
     if (job.state === "delivered") return job;
-    const route = scheduleDestination(root, workspace, job.automationId).destination;
+    const route = (await scheduleDestination(root, workspace, job.automationId)).destination;
     const sendWebhook = async () => {
       const schedule = store.automation(job.automationId);
       // The payload carries what the receiver needs and never the trace or tool results.
@@ -245,7 +245,7 @@ export async function automationAction(root: string, workspace: string, actor: S
  */
 export async function retryDueDeliveries(root: string, workspace: string) {
   const results: Record<string, unknown>[] = [];
-  for (const id of retryingDeliveries(root, workspace, "notification.approved").due) {
+  for (const id of (await retryingDeliveries(root, workspace, "notification.approved")).due) {
     try {
       // The retry acts for the reviewer who approved the job, as the first attempt did.
       const store = openOperations(root, workspace);

@@ -288,14 +288,14 @@ async function seedInbox(root: string) {
   const actor = { id: "dev-a", role: "contributor" as const, hostTokenEnv: "MIVU_PHONE_DEV_HOST" };
   await proposeAction(root, "acme", actor, "run-phone-1", "commentCreate", { repo: "mivu", id: "7", body: { text: "Stale." } });
   await proposeAction(root, "acme", actor, "run-phone-2", "repoDelete", { repo: "mivu" });
-  seedLearning(root);
+  await seedLearning(root);
 }
 
 /**
  * A finished run, a skill proposal drafted from its correction (two rounds, a revision of an active skill, one copied
  * value to resolve), a paused schedule whose last job had refused writes, an active read-only schedule, and one destination.
  */
-function seedLearning(root: string) {
+async function seedLearning(root: string) {
   const lead = { id: "lead", role: "reviewer" as const };
   const known = addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a reviews the mobile repo." });
   const ops = openOperations(root, "acme");
@@ -317,7 +317,7 @@ function seedLearning(root: string) {
   addFact({ root, workspace: "acme", actor: lead }, { scope: "workspace", text: "The mivu repository counts staleness from the last comment." });
   addFact({ root, workspace: "acme", actor: { id: "dev-a", role: "contributor" } }, { scope: "user", text: "dev-a's lead is alice@example.com.",
     source: { kind: "model", runId: "run-phone-3" }, highlights: [{ value: "alice@example.com", source: "getIssue" }] });
-  destinationAction(root, "acme", lead, "add", { name: "ops", url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
+  await destinationAction(root, "acme", lead, "add", { name: "ops", url: "https://hooks.example.com/mivu", events: ["notification.approved", "action.waiting"] });
 
   // A passing draft stays within the 20% growth limit, so the report never shows a passing round that grew more.
   const seed = "# issue-status\nSay whether an issue is stale. Issues idle for 30 days are stale. Name the person who last updated it.";

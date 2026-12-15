@@ -70,10 +70,10 @@ export function startStudio(root: string, port: number) {
           // Run now is `mivu automation run`: one job at once for the owner or a reviewer, the next due time unchanged.
           return Response.json(await automationAction(root, workspace, actor, data.action === "automation-run" ? "run" : "resume", id));
         }
-        if (data.action === "destination-list") return Response.json(destinationAction(root, workspace, actor, "list"));
+        if (data.action === "destination-list") return Response.json(await destinationAction(root, workspace, actor, "list"));
         if (data.action === "destination-add" || data.action === "destination-remove" || data.action === "destination-rotate") {
           const events = Array.isArray(data.events) && data.events.every((event) => typeof event === "string") ? data.events as string[] : undefined;
-          return Response.json(destinationAction(root, workspace, actor, data.action.slice("destination-".length) as "add" | "remove" | "rotate", {
+          return Response.json(await destinationAction(root, workspace, actor, data.action.slice("destination-".length) as "add" | "remove" | "rotate", {
             name: typeof data.name === "string" ? data.name.trim() : "", url: typeof data.url === "string" ? data.url.trim() : "",
             events, allowPrivate: data.allowPrivate === true }));
         }
@@ -130,7 +130,7 @@ export function startStudio(root: string, port: number) {
             const operations = openOperations(root, workspace);
             try {
               const { manifest } = await readRegistry(root);
-              const destinations = blockedBy(() => destinationAction(root, workspace, actor, "list"));
+              const destinations = await blockedByAsync(() => destinationAction(root, workspace, actor, "list"));
               const listed = await automationAction(root, workspace, actor, "list") as { owner: string; status: string }[];
               const mayAct = (schedule: { owner: string }) => schedule.owner === actor.id || actor.role === "reviewer";
               const schedules = listed.map((schedule) => ({ ...schedule,
