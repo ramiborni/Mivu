@@ -1,14 +1,14 @@
 # Gitea quickstart
 
-Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, teach one organization's agent its own wording without changing the other's, then let the agent propose writes that a person approves, learn from a correction, and run a daily automation whose writes wait in the inbox. Everything runs on your machine. Gitea itself enforces who can see what.
+Connect Mivu to [Gitea](https://about.gitea.com), a self-hosted Git service, teach one organization's agent its own wording without changing the other's, then let the agent propose writes that a person approves, learn from a correction, remember a user's preference, draft a skill revision on its own once corrections pile up, and run a daily automation whose writes wait in the inbox. Everything runs on your machine. Gitea itself enforces who can see what.
 
 You need [Bun](https://bun.sh) 1.4 or later and a model that supports tool calls (see [Choose a model](#choose-a-model)).
 
 **Measured:** one rehearsal on 2026-12-13, following this README word for word in PowerShell from a fresh clone through step 8, with Claude Code and `claude-sonnet-5-5`, took about 8 min 10 s of command time on Windows: 30 s to start Gitea (including its download), 3 min 9 s for the replay, 2 min 42 s for the evaluation, 48 s for step 6, about 40 s for the three write runs in step 7, and seconds for each approval. Studio's buttons were exercised through the same `POST /api` actions Studio calls. Reading and typing add a few minutes. That is one rehearsal, not a guarantee: download speed and model latency vary.
 
-**Measured (0.3, full run):** one run on 2026-12-14, following this README word for word in PowerShell on a fresh demo from `v0.3`, steps 1 to 10, with Claude Code and `claude-sonnet-5-5`, took about 14 min of command time on Windows: 47 s to start Gitea (already downloaded), 17 s for step 4, 3 min 25 s for the replay, 41 s for step 6, 57 s for step 7, 2 min 56 s for the evaluation, 13 s to ask the stale question, 1 min 33 s to correct it (1 drafting round, passed), 1 min 28 s for carol's replay of the draft, 12 s to ask again, and under 1 min for step 10 (27 s for the first tick, 22 s for `automation run`, under a second for each approval and the delivering tick). Approvals and promotions used the CLI rather than Studio. The webhook receiver was started before the automation. See [Recorded 0.3 run](#recorded-03-run).
+**Measured (0.3, full run):** one run on 2026-12-14, following this README word for word in PowerShell on a fresh demo from `v0.3`, steps 1 to 10 (the automation was step 10 then; it is step 11 now), with Claude Code and `claude-sonnet-5-5`, took about 14 min of command time on Windows: 47 s to start Gitea (already downloaded), 17 s for step 4, 3 min 25 s for the replay, 41 s for step 6, 57 s for step 7, 2 min 56 s for the evaluation, 13 s to ask the stale question, 1 min 33 s to correct it (1 drafting round, passed), 1 min 28 s for carol's replay of the draft, 12 s to ask again, and under 1 min for the automation step (27 s for the first tick, 22 s for `automation run`, under a second for each approval and the delivering tick). Approvals and promotions used the CLI rather than Studio. The webhook receiver was started before the automation. See [Recorded 0.3 run](#recorded-03-run).
 
-**Measured (0.3, earlier partial run):** one rehearsal on 2026-12-14, following this README word for word in PowerShell from a fresh clone of `v0.3` through step 10, with Claude Code and `claude-sonnet-5-5`, took about 15 min of command time on Windows: 27 s to start Gitea (including its download), 13 s for step 4, 3 min 43 s for the replay, 45 s for step 6, about 50 s for step 7, 2 min 26 s for the evaluation, 12 s to ask the stale question and 5 min 22 s to correct it (3 drafting rounds), and about 1 min for step 10 (31 s for the first tick, 27 s for `automation run`, under a second for each approval and the delivering tick). Approvals used the CLI rather than Studio. In that run no draft passed, so step 9's review commands had nothing to review; see [Recorded runs](#recorded-runs). The PowerShell commands for steps 9 and 10 were added after this rehearsal.
+**Measured (0.3, earlier partial run):** one rehearsal on 2026-12-14, following this README word for word in PowerShell from a fresh clone of `v0.3` through the automation step, with Claude Code and `claude-sonnet-5-5`, took about 15 min of command time on Windows: 27 s to start Gitea (including its download), 13 s for step 4, 3 min 43 s for the replay, 45 s for step 6, about 50 s for step 7, 2 min 26 s for the evaluation, 12 s to ask the stale question and 5 min 22 s to correct it (3 drafting rounds), and about 1 min for the automation step (31 s for the first tick, 27 s for `automation run`, under a second for each approval and the delivering tick). Approvals used the CLI rather than Studio. In that run no draft passed, so step 9's review commands had nothing to review; see [Recorded runs](#recorded-runs). The PowerShell commands for step 9 and the automation step were added after this rehearsal.
 
 ## 1. Start Gitea and register the tools
 
@@ -24,7 +24,7 @@ bun examples/gitea/demo.ts
 The first run downloads Gitea 1.27.3 (about 100 MB) into `.demo/bin` and checks its SHA-256. The script then:
 
 - starts Gitea on a random loopback port with a fresh database in `.demo/gitea`;
-- creates two private organizations, each a Mivu workspace: **acme** (alice contributes, carol reviews) and **globex** (bob reviews), plus **eve**, who belongs to neither;
+- creates two private organizations, each a Mivu workspace: **acme** (alice and lena contribute, carol reviews) and **globex** (bob reviews), plus **eve**, who belongs to neither;
 - creates private repositories: `acme/billing-api` (2 open issues), `acme/infra`, `acme/legacy-portal` (archived), `globex/storefront`, and `globex/old-site` (archived);
 - seeds three open issues in `acme/infra`: #1 and #2 are past their due date (stale), #3 is due next month, and a `stale` label;
 - seeds four open issues in `acme/web`, last active 60, 45, 20 and 3 days ago (set in Gitea's database, since its API cannot backdate activity), and a `stale` label;
@@ -275,15 +275,15 @@ A single repetition shows the loop working end to end. It is not a benchmark.
 - **Writes (step 7):** the two runs proposed the `stale` label on acme/infra #1, then #2; alice approved both (HTTP 200). alice's approval of `repoDelete` was refused (`pending_action_review_denied`) and carol rejected it.
 - **Evaluation (step 8):** 5 of 7 without the skill, 7 of 7 with it (both archived-repository cases improved), no regressions, globex unaffected, 14 / 14 requests, $0.28 reported.
 - **Correction (step 9):** the run before the correction assumed 90 days and named no stale issue. Drafting ran **1 round** in 93 s for **$0.16** and the draft passed. The drafting record marks the fix case as passing both before and after the draft (judged after: "uses a 30-day threshold (cutoff 2026-11-14) and lists only #1 and #2"); in carol's `mivu skill replay` (88 s) it failed without the draft and passed with it (improved). Drafting and replay run the baseline the same way (same skills, prompt, saved reads and judge rubric; no draft or correction text), so the difference is the model answering the same question differently on two runs (#71). Drafting records now keep the baseline answer, failures and verdict next to the draft's, so a reviewer sees which answer passed. Held-out `archived-single` passed before and after, with no failure reasons and 0 regressions. No highlights. Approved and promoted at revision 1; asked again, the answer named only #1 and #2.
-- **Automation (step 10):** 2 runs. The tick proposed 2 `issueAddLabel` actions (#1 and #2, 30-day rule from the promoted skill); `automation run` skipped both as duplicates. 0 over the cap, 0 refused. carol approved both (HTTP 200) and the notification.
+- **Automation (now step 11):** 2 runs. The tick proposed 2 `issueAddLabel` actions (#1 and #2, 30-day rule from the promoted skill); `automation run` skipped both as duplicates. 0 over the cap, 0 refused. carol approved both (HTTP 200) and the notification.
 - **Deliveries:** the receiver was started first and verified all three: 2 `action.waiting` and 1 `notification.approved`.
 
-**Earlier partial runs (history).** One live run of steps 1 to 10 on 2026-12-14 with `claude-code` and `claude-sonnet-5-5`, from the earlier rehearsal above ([learning and automation record](results/claude-code-sonnet-5-5-learning.json), [evaluation](results/claude-code-sonnet-5-5-v03-eval.json)):
+**Earlier partial runs (history).** One live run of steps 1 to 10 (the automation was step 10 then) on 2026-12-14 with `claude-code` and `claude-sonnet-5-5`, from the earlier rehearsal above ([learning and automation record](results/claude-code-sonnet-5-5-learning.json), [evaluation](results/claude-code-sonnet-5-5-v03-eval.json)):
 
 - **Evaluation (step 8):** 5 of 7 without the skill, 7 of 7 with it, no regressions, globex unaffected, 13 / 14 requests, $0.24 reported.
 - **Correction (step 9):** the run before the correction assumed 90 days and named no stale issue. Drafting ran 3 rounds and **no draft passed**. The fix case failed in every round, before and after (round 1: judged as not naming #1 and #2; round 2: the tool-call limit; round 3: the judge returned no verdict). Every replayed tool call in the fix case ended `fixture_missing`: the fix case replays only the original run's recorded calls, which asked Gitea for issues untouched for 90 days, and each draft made the agent ask a different query. The held-out case passed before and after in every round (0 regressions). Drafting cost $0.58 in total. With no proposal, there were no highlights and no after run.
 - **Correction re-run with read-through replay (#65), 2026-12-14:** on a fresh demo (steps 1, 2 and 9 only, so `repo-status` was not promoted), same model ([record](results/claude-code-sonnet-5-5-readthrough.json)). The run before the correction again assumed 90 days and named no stale issue. Replay now fetched each read the fix case lacked from Gitea as alice and saved it into the case (4 reads). Drafting ran 2 rounds in 3 min 35 s and **the round 2 draft passed** the fix case (failed before); round 1 did not pass because the judge returned no verdict. Drafting cost $0.41. The proposal had no highlights. `mivu skill replay` of the proposal as carol took 91 s, reused the saved reads without reading Gitea, and passed the fix case again. The held-out case `archived-single` failed with and without the draft in every replay (0 regressions): it expects `repo-status`'s wording, which this re-run never promoted, so this is not comparable with the run above.
-- **Automation (step 10):** 2 runs (a tick and `automation run`). The first proposed 2 `issueAddLabel` actions (#1 and #2, the 30-day rule the model chose itself); the second skipped both as duplicates. 0 over the cap, 0 refused. carol approved both (HTTP 200) and the notification.
+- **Automation (now step 11):** 2 runs (a tick and `automation run`). The first proposed 2 `issueAddLabel` actions (#1 and #2, the 30-day rule the model chose itself); the second skipped both as duplicates. 0 over the cap, 0 refused. carol approved both (HTTP 200) and the notification.
 - **Deliveries:** the `notification.approved` delivery was verified by the receiver. The two `action.waiting` deliveries failed with `destination_unreachable`, because the rehearsal started the receiver late, and stayed `retrying`, since `tick` does not send retries.
 
 ## 9. Correct a run and let Mivu draft the skill
@@ -334,7 +334,64 @@ export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
 
 In PowerShell, set `$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_CAROL` instead of `export`, run the same `bun` commands, and switch back with `$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE`. Ask the question again: the trace lists the new skill at revision 1 and the answer should name only #1 and #2. Questions about archived repositories still get *retired*.
 
-## 10. A daily automation that proposes labels, with signed webhooks
+## 10. Remember a preference, and let Mivu draft on its own
+
+**Memory.** lena, another acme contributor, wants short triage summaries. She saves that as a fact about herself:
+
+```sh
+MIVU_SKILLS_TOKEN=$MIVU_ACME_LENA bun run --silent mivu memory add "Lena wants short triage summaries: issue numbers only, no titles." \
+  --scope user --root .demo/gitea/project --workspace acme
+```
+
+PowerShell:
+
+```powershell
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_LENA
+bun run --silent mivu memory add "Lena wants short triage summaries: issue numbers only, no titles." `
+  --scope user --root .demo/gitea/project --workspace acme
+```
+
+A fact a person adds about themselves is confirmed at once. Ask the stale question from step 9 as lena, then as alice. lena's run carries the fact in its prompt and records it in its trace (`memory.facts`), and the answer should name the issues by number only. alice's run carries no fact and lists titles. Run as alice, `mivu memory list` shows nothing: a user's facts are visible only to that user and to reviewers. Facts are context, not instructions. They grant no permissions, and Gitea still decides what each user may read. Studio's **Memory** page shows the same facts with edit, remove and history, and lists facts the agent proposes (with the `remember` tool) in the inbox for the user to confirm.
+
+**Drafting on a threshold.** Once one revision of a skill has 3 corrections that did not draft on their own, Mivu drafts a revision from all of them. 3 is the default; a reviewer changes it with `mivu skill threshold <n>`, and 0 turns automatic drafting off. As alice, ask the stale question three times, and correct each run with `--no-draft`, so the correction is recorded without drafting at once:
+
+```sh
+export MIVU_SKILLS_TOKEN=$MIVU_ACME_ALICE
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Which issues in acme/web are stale?"
+bun run --silent mivu run correct <runId> --no-draft --root .demo/gitea/project --workspace acme \
+  --correction "Give each stale issue's days idle, so we can see how old it is."
+```
+
+PowerShell:
+
+```powershell
+$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_ALICE
+bun run --silent mivu run --root .demo/gitea/project --workspace acme "Which issues in acme/web are stale?"
+bun run --silent mivu run correct <runId> --no-draft --root .demo/gitea/project --workspace acme `
+  --correction "Give each stale issue's days idle, so we can see how old it is."
+```
+
+Repeat with two more runs, for example "List the days idle next to each stale issue." and "Show how long each stale issue has been idle, as days idle." Then `bun run --silent mivu skill health --root .demo/gitea/project --workspace acme` shows `"towardDraft":{"corrections":3,"threshold":3}` for the stale skill. Studio's skill health shows the same count as "3 of 3 toward a draft".
+
+The runtime server's scheduler drafts on its own. Without it, carol runs one tick:
+
+```sh
+MIVU_SKILLS_TOKEN=$MIVU_ACME_CAROL bun run --silent mivu automation tick --root .demo/gitea/project --workspace acme
+```
+
+In PowerShell, set `$env:MIVU_SKILLS_TOKEN = $env:MIVU_ACME_CAROL` first.
+
+The output's `drafting` field shows the job.
+- Mivu drafted one revision from all three corrections, credited to `mivu (3 corrections)`.
+- Each corrected run became a fix case judged against its correction.
+- The draft was replayed with the held-out cases, which now include step 9's fix case (a fix case joins the held-out set when its skill is promoted).
+- A revision grows at most 20% over the skill it revises.
+- `mivu correction jobs` lists drafting jobs. A destination subscribed to `skill.drafted` receives a signed webhook for each proposal.
+- A failed job is not retried. The corrections it took stop counting, so the next ones start a new count.
+
+Nothing is promoted automatically. carol reviews the proposal as in step 9, with `skill show`, `skill replay`, `skill approve` and `skill promote`. Promotion still requires a passed replay of the exact draft. After promotion the three fix cases join the held-out set, and the count toward the next draft starts again at 0. Ask the stale question again: each stale issue should now come with its days idle, and lena's answer should still give numbers only.
+
+## 11. A daily automation that proposes labels, with signed webhooks
 
 carol adds a webhook destination. Plain HTTP is accepted only for a loopback receiver with `--allow-private`:
 

@@ -6,7 +6,7 @@ import { replaySkill } from "./skill-replay";
 import { listDrafts } from "./skill-drafting";
 import { approveOrReject, deployGated, learningOf, replayLearned, resolveHighlight } from "./skill-learning";
 
-export const skillUsage = "Usage: mivu skill <propose|list|show|replay|approve|reject|promote|rollback|active|health|highlight> --root <project> --workspace <workspace>";
+export const skillUsage = "Usage: mivu skill <propose|list|show|replay|approve|reject|promote|rollback|active|health|highlight|threshold> --root <project> --workspace <workspace>";
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 export async function skillCommand(argv: string[]) {

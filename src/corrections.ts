@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isRecord, ToolError } from "./http-tool";
-import type { SkillActor } from "./skill-policy";
+import type { SkillActor, WorkspaceContext } from "./skill-policy";
+import { addFact, type Fact, type FactScope } from "./memory";
 import { openSkillStore } from "./skill-store";
 import { clock } from "./clock";
 
@@ -26,6 +27,8 @@ export type Correction = {
   question: string | null; skill: CorrectedSkill | null; skills: CorrectedSkill[];
   /** A rejection whose reason is a rubric for the write's content: the fix case expects the operation and a judged pass. */
   judge?: boolean;
+  /** Set when a person turned the correction into a proposed fact (#81): it then never counts toward automatic drafting. */
+  factId?: string;
 };
 
 type RunTrace = { actor?: unknown; question?: unknown; skills?: unknown };
@@ -35,6 +38,8 @@ function open(root: string) {
   db.run("PRAGMA busy_timeout = 5000");
   db.run("CREATE TABLE IF NOT EXISTS corrections (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, record TEXT NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, trace TEXT NOT NULL)");
+  db.run("CREATE TABLE IF NOT EXISTS workspace_settings (workspace TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, " +
+    "updatedBy TEXT NOT NULL, updatedAt TEXT NOT NULL, PRIMARY KEY (workspace, key))");
   return db;
 }
 
@@ -94,6 +99,40 @@ export function recordRejectionCorrection(root: string, workspace: string, input
   } finally { db.close(); }
 }
 
+/**
+ * Turns a correction that is really a fact ("Omar is on leave until March") into a proposed fact, with text the person
+ * writes. A reviewer may make a workspace fact or a fact about the run's requester; the requester may make a fact about
+ * themselves. The fact waits for confirmation like any other, and the correction stops counting toward a draft.
+ */
+export function correctionToFact(context: WorkspaceContext, correctionId: string, input: { scope: FactScope; text: string }): { correction: Correction; fact: Fact } {
+  const { root, workspace, actor } = context;
+  const db = open(root);
+  let correction: Correction;
+  let requester: string | null;
+  try {
+    const row = db.query<{ record: string }, [string, string]>("SELECT record FROM corrections WHERE workspace = ? AND id = ?").get(workspace, correctionId);
+    if (!row) throw new ToolError("correction_not_found", "No correction with this ID is visible in the workspace.");
+    correction = JSON.parse(row.record);
+    const run = readRun(db, workspace, correction.runId);
+    requester = typeof run?.actor === "string" ? run.actor : null;
+  } finally { db.close(); }
+  if (correction.factId) throw new ToolError("correction_already_fact", "This correction was already turned into fact " + correction.factId + ".");
+  const reviewer = actor.role === "reviewer";
+  if (input.scope === "workspace" ? !reviewer : !(reviewer || requester === actor.id)) {
+    throw new ToolError("correction_denied", input.scope === "workspace"
+      ? "Only a workspace reviewer may turn a correction into a workspace fact."
+      : "Only the run's requester or a workspace reviewer may turn this correction into a fact.");
+  }
+  if (input.scope === "user" && !requester) throw new ToolError("correction_denied", "The corrected run has no requester to make a user fact about.");
+  const fact = addFact(context, { scope: input.scope, text: input.text, ...(input.scope === "user" ? { user: requester! } : {}),
+    source: { kind: "correction", correctionId } });
+  const updated = { ...correction, factId: fact.id };
+  const write = open(root);
+  try { write.run("UPDATE corrections SET record = ? WHERE workspace = ? AND id = ?", [JSON.stringify(updated), workspace, correctionId]); }
+  finally { write.close(); }
+  return { correction: updated, fact };
+}
+
 export function listCorrections(root: string, workspace: string): Correction[] {
   const db = open(root);
   try {
@@ -111,7 +150,66 @@ export function showCorrection(root: string, workspace: string, id: string): Cor
   } finally { db.close(); }
 }
 
-export type SkillHealth = { skill: string; proposalId: string; revision: number; runs: number; corrections: number };
+/** Progress toward an automatic draft: corrections counted so far and the workspace's threshold (0: automatic drafting is off). */
+export type DraftProgress = { corrections: number; threshold: number };
+export type SkillHealth = { skill: string; proposalId: string; revision: number; runs: number; corrections: number; towardDraft: DraftProgress };
+
+/** Corrections a skill revision needs before Mivu drafts from them on its own (#82). */
+export const defaultDraftThreshold = 3;
+export const maxDraftThreshold = 20;
+
+/** The workspace's automatic drafting threshold; 0 means automatic drafting is off. */
+export function draftThreshold(root: string, workspace: string): number {
+  const db = open(root);
+  try {
+    const row = db.query<{ value: string }, [string]>("SELECT value FROM workspace_settings WHERE workspace = ? AND key = 'draftThreshold'").get(workspace);
+    return row ? Number(row.value) : defaultDraftThreshold;
+  } finally { db.close(); }
+}
+
+/** A reviewer sets the threshold: a whole number from 0 (off) to 20. */
+export function setDraftThreshold({ root, workspace, actor }: WorkspaceContext, value: unknown): { threshold: number; updatedBy: string } {
+  if (actor.role !== "reviewer") throw new ToolError("skill_review_denied", "A workspace reviewer must set the drafting threshold.");
+  const threshold = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  if (typeof threshold !== "number" || !Number.isInteger(threshold) || threshold < 0 || threshold > maxDraftThreshold) {
+    throw new ToolError("invalid_threshold", `Supply a whole number from 0 (off) to ${maxDraftThreshold}.`);
+  }
+  const db = open(root);
+  try {
+    db.run("INSERT INTO workspace_settings (workspace, key, value, updatedBy, updatedAt) VALUES (?, 'draftThreshold', ?, ?, ?) " +
+      "ON CONFLICT (workspace, key) DO UPDATE SET value = excluded.value, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt",
+    [workspace, String(threshold), actor.id, new Date(clock.now()).toISOString()]);
+    return { threshold, updatedBy: actor.id };
+  } finally { db.close(); }
+}
+
+/** Correction IDs a draft (made by hand or automatically) or an automatic drafting job (#84, even a failed one) already took. */
+function draftedCorrections(db: Database, workspace: string): Set<string> {
+  const tables = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('skill_drafts', 'drafting_jobs')")
+    .all().map(({ name }) => name));
+  const drafted = tables.has("skill_drafts") ? db.query<{ record: string }, [string]>("SELECT record FROM skill_drafts WHERE workspace = ?").all(workspace)
+    .flatMap(({ record }) => { const draft = JSON.parse(record) as { correctionId: string; correctionIds?: string[] };
+      return draft.correctionIds ?? [draft.correctionId]; }) : [];
+  const jobs = tables.has("drafting_jobs") ? db.query<{ correctionIds: string }, [string]>("SELECT correctionIds FROM drafting_jobs WHERE workspace = ?")
+    .all(workspace).flatMap(({ correctionIds }) => JSON.parse(correctionIds) as string[]) : [];
+  return new Set([...drafted, ...jobs]);
+}
+
+/**
+ * The corrections that count toward an automatic draft of one skill revision, oldest first: made against that exact
+ * revision (a run using several skills counts toward the first), not used by any draft, and not turned into a fact.
+ * Promoting a new revision starts the count again; corrections on runs that used no skill never count.
+ */
+export function correctionsTowardDraft(root: string, workspace: string, revision: { skill: string; proposalId: string }): Correction[] {
+  const db = open(root);
+  try {
+    const drafted = draftedCorrections(db, workspace);
+    return db.query<{ record: string }, [string]>("SELECT record FROM corrections WHERE workspace = ? ORDER BY rowid").all(workspace)
+      .map(({ record }) => JSON.parse(record) as Correction)
+      .filter((item) => item.skill?.skill === revision.skill && item.skill.proposalId === revision.proposalId
+        && item.draftRequested && !item.factId && !drafted.has(item.id));
+  } finally { db.close(); }
+}
 
 /** Per active skill: how many runs used it (any revision) and how many corrections were made against runs that used it. */
 export function skillHealth(root: string, workspace: string): SkillHealth[] {
@@ -126,7 +224,9 @@ export function skillHealth(root: string, workspace: string): SkillHealth[] {
       .map(({ trace }) => new Set(skillsOf(JSON.parse(trace)).map(({ skill }) => skill)));
     const corrections = db.query<{ record: string }, [string]>("SELECT record FROM corrections WHERE workspace = ?").all(workspace)
       .map(({ record }) => new Set((JSON.parse(record) as Correction).skills.map(({ skill }) => skill)));
+    const threshold = draftThreshold(root, workspace);
     return active.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision,
-      runs: runs.filter((used) => used.has(skill)).length, corrections: corrections.filter((used) => used.has(skill)).length }));
+      runs: runs.filter((used) => used.has(skill)).length, corrections: corrections.filter((used) => used.has(skill)).length,
+      towardDraft: { corrections: correctionsTowardDraft(root, workspace, { skill, proposalId }).length, threshold } }));
   } finally { db.close(); }
 }

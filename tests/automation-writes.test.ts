@@ -53,7 +53,7 @@ const once = (calls: { name: string; args: Record<string, unknown> }[]) => (turn
 const proposeIssue = once([{ name: "issueCreate", args: { repo: "mivu", body: { title: "Stale" } } }]);
 const proposeDelete = once([{ name: "repoDelete", args: { repo: "mivu" } }]);
 const act = (actor: typeof owner | typeof reviewer, action: any, input?: string, writes?: string[]) =>
-  automationAction(root!, "team-a", actor, action, input, false, writes === undefined ? {} : { writes });
+  automationAction(root!, "team-a", actor, action, input, writes === undefined ? {} : { writes });
 let root: string | undefined;
 
 async function activeSchedule(dir: string, writes: string[]) {

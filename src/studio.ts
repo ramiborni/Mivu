@@ -1,5 +1,7 @@
 import { approveOrReject, checkApproval, checkPromotion, deployGated, learningOf, resolveHighlight } from "./skill-learning";
-import { correctRun, listCorrections, skillHealth } from "./corrections";
+import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, skillHealth, type Correction } from "./corrections";
+import { addFact, decideFact, editFact, factBlocks, factHistory, factStates, listFacts, removeFact, resolveFactHighlight, type Fact, type FactScope, type RecordedFact } from "./memory";
+import { listDraftingJobs } from "./auto-drafting";
 import { draftAfterCorrection, listDrafts } from "./skill-drafting";
 import { destinationAction } from "./destinations";
 import { conflicts } from "./server";
@@ -97,6 +99,31 @@ export function startStudio(root: string, port: number) {
           const check = typeof data.check === "string" && data.check.trim() ? data.check.trim() : undefined;
           return Response.json(withBlocks(await reconcilePendingAction(root, workspace, actor, id, data.outcome, { check })));
         }
+        // Memory: the same functions as `mivu memory`, so who may add, confirm, edit or remove is identical.
+        const context = { root, workspace, actor };
+        const withFactBlocks = (fact: Fact) => ({ ...fact, blocked: factBlocks(actor, fact) });
+        const text = typeof data.text === "string" ? data.text : "";
+        const scope = data.scope === "user" || data.scope === "workspace" ? data.scope as FactScope : undefined;
+        if (data.action === "memory-list") return Response.json({ facts: listFacts(context, { state: "all" }).map(withFactBlocks) });
+        if (data.action === "memory-add") {
+          if (!scope) throw new ToolError("invalid_fact", "The scope is user or workspace.");
+          const user = typeof data.user === "string" && data.user.trim() ? data.user.trim() : undefined;
+          return Response.json(withFactBlocks(addFact(context, { scope, text, ...(user ? { user } : {}) })));
+        }
+        if (id && data.action === "memory-history") return Response.json(factHistory(context, id));
+        if (id && (data.action === "memory-confirm" || data.action === "memory-reject")) {
+          return Response.json(withFactBlocks(decideFact(context, id, data.action === "memory-confirm" ? "confirmed" : "rejected")));
+        }
+        if (id && data.action === "memory-edit") return Response.json(withFactBlocks(editFact(context, id, text)));
+        if (id && data.action === "memory-remove") return Response.json(withFactBlocks(removeFact(context, id)));
+        if (id && data.action === "memory-highlight" && typeof data.highlight === "string") {
+          return Response.json(withFactBlocks(resolveFactHighlight(context, id, data.highlight, typeof data.decision === "string" ? data.decision : "")));
+        }
+        if (id && data.action === "correction-fact") {
+          if (!scope) throw new ToolError("invalid_fact", "The scope is user or workspace.");
+          return Response.json(correctionToFact(context, id, { scope, text }));
+        }
+        if (data.action === "threshold-set") return Response.json(setDraftThreshold(context, data.threshold));
         const skills = openSkillStore(root, workspace);
         try {
           if (data.action === "overview") {
@@ -114,7 +141,8 @@ export function startStudio(root: string, port: number) {
                   : schedule.status !== "active" ? "Only an active schedule can run; this one is a draft or paused." : null } }));
               return Response.json({ workspace, actor: { id: actor.id, role: actor.role }, tools: Object.keys(manifest.tools).sort(),
                 proposals: skills.list(), active: skills.active(), health: skillHealth(root, workspace),
-                runs: operations.runs().map((run) => ({ ...run, blocked: { correct: correctBlock(run, actor) } })),
+                runs: withFactStates(root, workspace, operations.runs()).map((run) => ({ ...run, blocked: { correct: correctBlock(run, actor) } })),
+                facts: listFacts(context).map(withFactBlocks), threshold: draftThreshold(root, workspace), draftingJobs: listDraftingJobs(root, workspace),
                 actions: listPendingActions(root, workspace).map(withBlocks),
                 schedules, jobs: operations.jobs(),
                 destinations: destinations.value ?? [], blocked: { destinations: destinations.reason } });
@@ -127,7 +155,15 @@ export function startStudio(root: string, port: number) {
             const reviewer = actor.role === "reviewer" ? null : "A workspace reviewer must make this decision.";
             const promote = proposal.status !== "approved" ? "Only an approved proposal can be promoted."
               : reviewer ?? (await blockedByAsync(() => checkPromotion(root, workspace, skills, id))).reason;
-            return Response.json({ ...proposal, replays: skills.replays(id), drafts, learning: learningOf(root, workspace, id),
+            // The corrections the proposal was drafted from, each with whether the actor may turn it into a fact.
+            const sourceIds = new Set(drafts.flatMap((draft) => draft.correctionIds ?? [draft.correctionId]));
+            const operations = openOperations(root, workspace);
+            let requesters: Map<string, unknown>;
+            try { requesters = new Map(operations.runs().map((run: { id: string; actor?: unknown }) => [run.id, run.actor])); }
+            finally { operations.close(); }
+            const corrections = listCorrections(root, workspace).filter((item) => sourceIds.has(item.id)).reverse()
+              .map((item) => ({ ...item, blocked: correctionFactBlock(item, requesters.get(item.runId), actor) }));
+            return Response.json({ ...proposal, replays: skills.replays(id), drafts, learning: learningOf(root, workspace, id), corrections,
               baseDraft: revises ? skills.show(revises.proposalId).draft : null,
               blocked: { highlight: proposal.status !== "pending" ? "Highlights can be resolved only on a pending proposal." : reviewer,
                 approve: proposal.status !== "pending" ? "The proposal is already decided." : reviewer ?? blockedBy(() => checkApproval(root, workspace, skills, id)).reason,
@@ -167,6 +203,32 @@ function blockedBy<T>(check: () => T): { value: T | null; reason: string | null 
 async function blockedByAsync<T>(check: () => Promise<T>): Promise<{ value: T | null; reason: string | null }> {
   try { return { value: await check(), reason: null }; }
   catch (error) { if (error instanceof ToolError) return { value: null, reason: error.message }; throw error; }
+}
+
+/** Mirrors `correctionToFact`: who may turn a correction into a user fact (about the run's requester) or a workspace fact. */
+function correctionFactBlock(correction: Correction, requester: unknown, actor: SkillActor) {
+  const done = correction.factId ? "This correction was already turned into a fact." : null;
+  const reviewer = actor.role === "reviewer";
+  return {
+    user: done ?? (typeof requester !== "string" ? "The corrected run has no requester to make a user fact about."
+      : reviewer || requester === actor.id ? null : "Only the run's requester or a workspace reviewer may turn this correction into a fact."),
+    workspace: done ?? (reviewer ? null : "Only a workspace reviewer may turn a correction into a workspace fact."),
+  };
+}
+
+/**
+ * Marks each fact a run recorded with its state now: erased facts (text gone, or no longer stored) and facts removed
+ * since the run, so the run view can show what the run used and what has changed.
+ */
+function withFactStates<T extends { memory?: unknown }>(root: string, workspace: string, runs: T[]): T[] {
+  const recorded = (run: T) => (isRecord(run.memory) && Array.isArray(run.memory.facts) ? run.memory.facts : []) as RecordedFact[];
+  const states = factStates(root, workspace, [...new Set(runs.flatMap((run) => recorded(run).flatMap((fact) => fact.id ? [fact.id] : [])))]);
+  return runs.map((run) => {
+    const facts = recorded(run);
+    if (!facts.length) return run;
+    return { ...run, memory: { ...run.memory as object, facts: facts.map((fact) => ({ ...fact,
+      now: "removed" in fact || !fact.id || !states.has(fact.id) ? (fact.id ? "erased" : "unknown") : states.get(fact.id)! })) } };
+  });
 }
 
 /** Mirrors `correctRun`: a run's requester or a workspace reviewer may correct it. */

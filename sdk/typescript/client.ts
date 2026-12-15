@@ -33,7 +33,7 @@ export type RunTrace = {
 export type Capabilities = {
   version: number; modes: RunRequest["mode"][]; automation: boolean; actions?: boolean; corrections?: boolean; skillDrafting?: boolean;
   skillHighlights?: boolean; automationWrites?: boolean; automationLimits?: boolean; destinations?: boolean;
-  automationRunNow?: boolean;
+  automationRunNow?: boolean; memory?: boolean; autoDrafting?: boolean;
 };
 
 /** A correction recorded from "correct this" on a run or from a rejection with a reason or corrected body. */
@@ -43,8 +43,29 @@ export type Correction = {
   question: string | null; [key: string]: unknown;
 };
 
-export type Destination = { name: string; url: string; events: ("notification.approved" | "action.waiting")[]; [key: string]: unknown };
+export type Destination = { name: string; url: string; events: ("notification.approved" | "action.waiting" | "skill.drafted")[]; [key: string]: unknown };
 export type DestinationEvent = Destination["events"][number];
+
+export type FactScope = "user" | "workspace";
+export type FactState = "proposed" | "confirmed" | "rejected" | "removed";
+
+/** A short fact about a user or the workspace. The server owns its shape; see sdk/README.md. */
+export type Fact = {
+  id: string; scope: FactScope; userId: string | null; text: string; state: FactState; source: { kind: string; [key: string]: unknown };
+  createdBy: string; createdAt: string; updatedAt: string;
+  highlights?: { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null }[];
+  [key: string]: unknown;
+};
+export type FactEvent = { event: "added" | "confirmed" | "rejected" | "edited" | "removed"; actor: string; at: string; text?: string };
+export type FactFilter = { scope?: FactScope; user?: string; state?: FactState | "all" };
+
+/** An automatic drafting job, queued when a skill revision reaches the workspace's drafting threshold. */
+export type DraftingJob = {
+  id: string; workspace: string; skill: string; proposalId: string; correctionIds: string[];
+  state: "queued" | "running" | "proposed" | "no_pass" | "failed";
+  draftId: string | null; skillProposalId: string | null; error: string | null; message: string | null;
+  createdAt: string; finishedAt: string | null; [key: string]: unknown;
+};
 
 export type PendingActionState = "pending" | "approved" | "rejected" | "expired" | "executing" | "done" | "failed" | "uncertain";
 
@@ -179,8 +200,15 @@ export class MivuClient {
     return this.request(this.correctionPath(workspace, id) + "/suggest", {});
   }
 
-  draftCorrection(workspace: string, id: string, accept?: string[]): Promise<unknown> {
-    return this.request(this.correctionPath(workspace, id) + "/draft", accept === undefined ? {} : { accept });
+  /** with names other corrections on the same skill revision to draft from together. */
+  draftCorrection(workspace: string, id: string, accept?: string[], withIds?: string[]): Promise<unknown> {
+    return this.request(this.correctionPath(workspace, id) + "/draft",
+      { ...(accept === undefined ? {} : { accept }), ...(withIds === undefined ? {} : { with: withIds }) });
+  }
+
+  /** Turns a correction into a fact: a user fact about the run's requester, or (reviewer) a workspace fact. */
+  correctionToFact(workspace: string, id: string, scope: FactScope, text: string): Promise<{ correction: Correction; fact: Fact }> {
+    return this.request(this.correctionPath(workspace, id) + "/fact", { scope, text });
   }
 
   correctionDrafts(workspace: string, id: string): Promise<unknown[]> {
@@ -194,6 +222,59 @@ export class MivuClient {
   resolveHighlight(workspace: string, proposalId: string, highlightId: string, decision: "keep" | "remove"): Promise<unknown> {
     return this.request(this.workspacePath(workspace, "skills") + "/" + encodeURIComponent(proposalId) + "/highlights/"
       + encodeURIComponent(highlightId), { decision });
+  }
+
+  /** Lists the facts the caller may see, newest first; by default proposed and confirmed ones. */
+  memory(workspace: string, filter: FactFilter = {}): Promise<Fact[]> {
+    const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined) as [string, string][]).toString();
+    return this.request(this.workspacePath(workspace, "memory") + (query ? "?" + query : ""));
+  }
+
+  /** A person's fact is confirmed at once when the caller may confirm it, otherwise proposed. */
+  addFact(workspace: string, scope: FactScope, text: string, user?: string): Promise<Fact> {
+    return this.request(this.workspacePath(workspace, "memory"), user === undefined ? { scope, text } : { scope, text, user });
+  }
+
+  fact(workspace: string, id: string): Promise<Fact & { history: FactEvent[] }> {
+    return this.request(this.factPath(workspace, id));
+  }
+
+  confirmFact(workspace: string, id: string): Promise<Fact> {
+    return this.request(this.factPath(workspace, id) + "/confirm", {});
+  }
+
+  rejectFact(workspace: string, id: string): Promise<Fact> {
+    return this.request(this.factPath(workspace, id) + "/reject", {});
+  }
+
+  removeFact(workspace: string, id: string): Promise<Fact> {
+    return this.request(this.factPath(workspace, id) + "/remove", {});
+  }
+
+  editFact(workspace: string, id: string, text: string): Promise<Fact> {
+    return this.request(this.factPath(workspace, id) + "/edit", { text });
+  }
+
+  resolveFactHighlight(workspace: string, id: string, highlightId: string, decision: "keep" | "remove"): Promise<Fact> {
+    return this.request(this.factPath(workspace, id) + "/highlights/" + encodeURIComponent(highlightId), { decision });
+  }
+
+  /** Erases every fact about a user, history included. The user or a reviewer. */
+  eraseUserFacts(workspace: string, userId: string): Promise<{ userId: string; erased: string[] }> {
+    return this.request(this.workspacePath(workspace, "memory") + "/users/" + encodeURIComponent(userId), undefined, true, "DELETE");
+  }
+
+  draftThreshold(workspace: string): Promise<{ threshold: number }> {
+    return this.request(this.workspacePath(workspace, "skills") + "/threshold");
+  }
+
+  /** A whole number from 0 (off) to 20. Reviewer. */
+  setDraftThreshold(workspace: string, threshold: number): Promise<{ threshold: number; updatedBy: string }> {
+    return this.request(this.workspacePath(workspace, "skills") + "/threshold", { threshold });
+  }
+
+  draftingJobs(workspace: string): Promise<DraftingJob[]> {
+    return this.request(this.workspacePath(workspace, "drafting-jobs"));
   }
 
   destinations(workspace: string): Promise<Destination[]> {
@@ -218,6 +299,10 @@ export class MivuClient {
     return this.workspacePath(workspace, "corrections") + "/" + encodeURIComponent(id);
   }
 
+  private factPath(workspace: string, id: string) {
+    return this.workspacePath(workspace, "memory") + "/" + encodeURIComponent(id);
+  }
+
   private destinationPath(workspace: string, name: string) {
     return this.workspacePath(workspace, "destinations") + "/" + encodeURIComponent(name);
   }
@@ -226,7 +311,8 @@ export class MivuClient {
     return this.workspacePath(workspace, "actions") + "/" + encodeURIComponent(id);
   }
 
-  private workspacePath(workspace: string, resource: "runs" | "automation" | "actions" | "corrections" | "skills" | "destinations") {
+  private workspacePath(workspace: string, resource: "runs" | "automation" | "actions" | "corrections" | "skills" | "destinations"
+    | "memory" | "drafting-jobs") {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(workspace)) throw new TypeError("Invalid Mivu workspace ID.");
     return "/v1/workspaces/" + workspace + "/" + resource;
   }

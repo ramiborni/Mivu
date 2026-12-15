@@ -21,7 +21,7 @@ Every client is tested against a live Mivu server by [tests/sdk-conformance.test
 | Call | Request | Auth |
 |---|---|---|
 | `health()` | `GET /v1/health` returns `{"status":"ok","version":1}` | none |
-| `capabilities()` | `GET /v1/capabilities` returns `{"version":1,"modes":[...],"automation":true,"actions":true}` | none |
+| `capabilities()` | `GET /v1/capabilities` returns `{"version":1,"modes":[...],"automation":true,"actions":true,...,"memory":true,"autoDrafting":true}` | none |
 | `run(workspace, request)` | `POST /v1/workspaces/{workspace}/runs` returns a run trace | bearer |
 | `runs(workspace)` | `GET /v1/workspaces/{workspace}/runs` returns the workspace's run traces | bearer |
 | `automation(workspace, action, input?)` | `POST /v1/workspaces/{workspace}/automation` with `{"action", "input"?}` | bearer |
@@ -38,12 +38,23 @@ Every client is tested against a live Mivu server by [tests/sdk-conformance.test
 | `correctRun(workspace, runId, correction, draft?)` | `POST .../runs/{runId}/correct` with `{"correction","draft"?}` | bearer |
 | `corrections(workspace)` / `correction(workspace, id)` | `GET .../corrections[/{id}]` | bearer |
 | `suggestCorrection(workspace, id)` | `POST .../corrections/{id}/suggest` with `{}` | bearer |
-| `draftCorrection(workspace, id, accept?)` | `POST .../corrections/{id}/draft` with `{"accept"?}` | bearer |
+| `draftCorrection(workspace, id, accept?, with?)` | `POST .../corrections/{id}/draft` with `{"accept"?,"with"?}`; `with` lists other correction IDs on the same skill revision to draft from together | bearer |
+| `correctionToFact(workspace, id, scope, text)` | `POST .../corrections/{id}/fact` with `{"scope":"user"\|"workspace","text"}` returns `{"correction","fact"}`; a user fact is about the run's requester (the requester or a reviewer), a workspace fact needs a reviewer | bearer |
 | `correctionDrafts(workspace, id)` | `GET .../corrections/{id}/drafts` | bearer |
-| `skillHealth(workspace)` | `GET .../skills/health` | bearer |
+| `skillHealth(workspace)` | `GET .../skills/health`; each entry carries `towardDraft: {"corrections","threshold"}` | bearer |
+| `draftThreshold(workspace)` | `GET .../skills/threshold` returns `{"threshold"}` | bearer |
+| `setDraftThreshold(workspace, threshold)` | `POST .../skills/threshold` with `{"threshold"}` (a whole number from 0, off, to 20) returns `{"threshold","updatedBy"}` | reviewer |
+| `draftingJobs(workspace)` | `GET .../drafting-jobs` returns the automatic drafting jobs, newest first | bearer |
+| `memory(workspace, scope?, user?, state?)` | `GET .../memory[?scope=user\|workspace&user=<id>&state=proposed\|confirmed\|rejected\|removed\|all]` returns the facts the caller may see; by default proposed and confirmed ones | bearer |
+| `addFact(workspace, scope, text, user?)` | `POST .../memory` with `{"scope","text","user"?}`; confirmed at once when the caller may confirm it, otherwise proposed | bearer |
+| `fact(workspace, id)` | `GET .../memory/{factId}` returns the fact with its `history` | bearer |
+| `confirmFact` / `rejectFact` / `removeFact(workspace, id)` | `POST .../memory/{factId}/confirm\|reject\|remove` with `{}`; a reviewer for workspace facts, the user for their own | bearer |
+| `editFact(workspace, id, text)` | `POST .../memory/{factId}/edit` with `{"text"}` | bearer |
+| `resolveFactHighlight(workspace, id, highlightId, decision)` | `POST .../memory/{factId}/highlights/{highlightId}` with `{"decision":"keep"\|"remove"}` | bearer |
+| `eraseUserFacts(workspace, userId)` | `DELETE .../memory/users/{userId}` returns `{"userId","erased":[...]}`; the user or a reviewer | bearer |
 | `resolveHighlight(workspace, proposalId, highlightId, decision)` | `POST .../skills/{proposalId}/highlights/{highlightId}` with `{"decision":"keep"\|"remove"}` | reviewer |
 | `destinations(workspace)` | `GET .../destinations` | reviewer |
-| `addDestination(workspace, name, url, events?, allowPrivate?)` | `POST .../destinations`; the reply carries the secret | reviewer |
+| `addDestination(workspace, name, url, events?, allowPrivate?)` | `POST .../destinations`; events are `notification.approved`, `action.waiting` and `skill.drafted`; the reply carries the secret | reviewer |
 | `removeDestination(workspace, name)` | `DELETE .../destinations/{name}` | reviewer |
 | `rotateDestination(workspace, name)` | `POST .../destinations/{name}/rotate`; the reply carries the new secret | reviewer |
 
@@ -61,7 +72,7 @@ Automation actions are `list`, `jobs` and `tick` (no input), and `propose`, `act
 
 A pending action is a write the agent proposed. It has `id`, `workspace`, `runId`, `operation`, `method`, `path`, `body`, `risk` and `requestedBy`, a `state`, the decision (`decidedBy`, `decidedAt`, `note`), and `receipt`, `reconciliation` and `trace` once they exist. `duplicateOf` lists earlier actions with the same operation, method, path and body that were pending, or done in the last 24 hours, when it was proposed; `duplicates` gives each one's current state and when it was done (or proposed). A duplicate is flagged, never refused. States: `pending` becomes `rejected`, `expired` or `executing`; `executing` becomes `done`, `failed` or `uncertain`; a workspace reviewer reconciles `uncertain` as `done` or `failed`. Approval follows the workspace's review rules (a high-risk or reviewer-required action needs a reviewer who is not the requester) and runs with the requester's host credential. The `state` filter accepts any state name. Clients percent-encode the action ID and the state.
 
-Errors come back as `{"error":"<code>","message":"<text>"}` with an HTTP status: 400 for invalid requests, 401 without a credential, 403 for `*_denied` codes, 404 for `*_not_found`, and 409 for schedule, job and pending action state conflicts (`automation_not_active`, `automation_not_paused`, `pending_action_not_pending`, `pending_action_expired`, `pending_action_stale`, `pending_action_not_uncertain`).
+Errors come back as `{"error":"<code>","message":"<text>"}` with an HTTP status: 400 for invalid requests, 401 without a credential, 403 for `*_denied` codes, 404 for `*_not_found`, and 409 for schedule, job, fact and pending action state conflicts (`fact_not_proposed`, `fact_duplicate`, `correction_already_fact`, `automation_not_active`, `automation_not_paused`, `pending_action_not_pending`, `pending_action_expired`, `pending_action_stale`, `pending_action_not_uncertain`).
 
 ## Rules every client follows
 
@@ -92,6 +103,9 @@ Each SDK has a small program that reads `MIVU_SDK_ORIGIN`, `MIVU_SDK_TOKEN`, `MI
 - `denied` comes from `runs` on the other workspace.
 - `invalid` comes from the `approve` automation action sent without an input.
 - `actions.pending` lists the `pending` state; `shown` and `approved` use the approve action (with the note `Approved by the SDK.`); `rejected` rejects the reject action without a note; `conflict` approves the rejected action again; `judged` rejects it again with `judge` and no note (400 `invalid_correction`); `reconciled` is the reviewer token reconciling the uncertain action as `done`.
+- `learning.draftWith` drafts the rejection's correction `with` the run correction (409 `draft_not_requested`).
+- `memory` adds a user fact (text ending with the destination name), lists, edits and shows it (`notProposed`, `highlight`, `denied` and `missing` are the 409, 404, 403 and 404 error paths), has the reviewer confirm, remove and reject two workspace facts, turns the run correction into a user fact, then erases the caller's facts.
+- `drafting` reads the threshold, has the reviewer set it to the same value, has the contributor try (403 `skill_review_denied`), and lists the drafting jobs.
 - `automation.notActive` runs the proposed schedule while it is a draft (409 `automation_not_active`); `automation.ran` runs it once it is active.
 
 To add a language, write its client and conformance program, then add an entry to the test.

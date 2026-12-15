@@ -3,7 +3,7 @@
 import json
 import re
 from urllib.error import HTTPError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 __all__ = ["MivuClient", "MivuClientError"]
@@ -127,8 +127,18 @@ class MivuClient:
     def suggest_correction(self, workspace: str, correction_id: str) -> dict:
         return self._request(self._correction_path(workspace, correction_id) + "/suggest", {})
 
-    def draft_correction(self, workspace: str, correction_id: str, accept: list | None = None) -> dict:
-        return self._request(self._correction_path(workspace, correction_id) + "/draft", {} if accept is None else {"accept": accept})
+    def draft_correction(self, workspace: str, correction_id: str, accept: list | None = None, with_: list | None = None) -> dict:
+        """with_ names other corrections on the same skill revision to draft from together."""
+        request = {}
+        if accept is not None:
+            request["accept"] = accept
+        if with_ is not None:
+            request["with"] = with_
+        return self._request(self._correction_path(workspace, correction_id) + "/draft", request)
+
+    def correction_to_fact(self, workspace: str, correction_id: str, scope: str, text: str) -> dict:
+        """Turns a correction into a fact; returns {"correction", "fact"}. A workspace fact needs a reviewer."""
+        return self._request(self._correction_path(workspace, correction_id) + "/fact", {"scope": scope, "text": text})
 
     def correction_drafts(self, workspace: str, correction_id: str) -> list:
         return self._request(self._correction_path(workspace, correction_id) + "/drafts")
@@ -139,6 +149,50 @@ class MivuClient:
     def resolve_highlight(self, workspace: str, proposal_id: str, highlight_id: str, decision: str) -> dict:
         path = self._workspace_path(workspace, "skills") + "/" + quote(proposal_id, safe="") + "/highlights/" + quote(highlight_id, safe="")
         return self._request(path, {"decision": decision})
+
+    def memory(self, workspace: str, scope: str | None = None, user: str | None = None, state: str | None = None) -> list:
+        """Facts the caller may see, newest first; by default proposed and confirmed ones."""
+        query = urlencode({key: value for key, value in (("scope", scope), ("user", user), ("state", state)) if value is not None})
+        return self._request(self._workspace_path(workspace, "memory") + ("?" + query if query else ""))
+
+    def add_fact(self, workspace: str, scope: str, text: str, user: str | None = None) -> dict:
+        request = {"scope": scope, "text": text}
+        if user is not None:
+            request["user"] = user
+        return self._request(self._workspace_path(workspace, "memory"), request)
+
+    def fact(self, workspace: str, fact_id: str) -> dict:
+        """One fact with its history."""
+        return self._request(self._fact_path(workspace, fact_id))
+
+    def confirm_fact(self, workspace: str, fact_id: str) -> dict:
+        return self._request(self._fact_path(workspace, fact_id) + "/confirm", {})
+
+    def reject_fact(self, workspace: str, fact_id: str) -> dict:
+        return self._request(self._fact_path(workspace, fact_id) + "/reject", {})
+
+    def remove_fact(self, workspace: str, fact_id: str) -> dict:
+        return self._request(self._fact_path(workspace, fact_id) + "/remove", {})
+
+    def edit_fact(self, workspace: str, fact_id: str, text: str) -> dict:
+        return self._request(self._fact_path(workspace, fact_id) + "/edit", {"text": text})
+
+    def resolve_fact_highlight(self, workspace: str, fact_id: str, highlight_id: str, decision: str) -> dict:
+        return self._request(self._fact_path(workspace, fact_id) + "/highlights/" + quote(highlight_id, safe=""), {"decision": decision})
+
+    def erase_user_facts(self, workspace: str, user_id: str) -> dict:
+        """Erases every fact about a user, history included. The user or a reviewer."""
+        return self._request(self._workspace_path(workspace, "memory") + "/users/" + quote(user_id, safe=""), method="DELETE")
+
+    def draft_threshold(self, workspace: str) -> dict:
+        return self._request(self._workspace_path(workspace, "skills") + "/threshold")
+
+    def set_draft_threshold(self, workspace: str, threshold: int) -> dict:
+        """A whole number from 0 (off) to 20. Reviewer."""
+        return self._request(self._workspace_path(workspace, "skills") + "/threshold", {"threshold": threshold})
+
+    def drafting_jobs(self, workspace: str) -> list:
+        return self._request(self._workspace_path(workspace, "drafting-jobs"))
 
     def destinations(self, workspace: str) -> list:
         return self._request(self._workspace_path(workspace, "destinations"))
@@ -161,6 +215,9 @@ class MivuClient:
 
     def _correction_path(self, workspace: str, correction_id: str) -> str:
         return self._workspace_path(workspace, "corrections") + "/" + quote(correction_id, safe="")
+
+    def _fact_path(self, workspace: str, fact_id: str) -> str:
+        return self._workspace_path(workspace, "memory") + "/" + quote(fact_id, safe="")
 
     def _destination_path(self, workspace: str, name: str) -> str:
         return self._workspace_path(workspace, "destinations") + "/" + quote(name, safe="")

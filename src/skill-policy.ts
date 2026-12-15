@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { environmentName, isRecord, ToolError } from "./http-tool";
 
 export type SkillActor = { id: string; role: "contributor" | "reviewer"; hostTokenEnv?: string };
+/** The workspace an operation acts in and who acts: the three values most 0.4 operations take together. */
+export type WorkspaceContext = { root: string; workspace: string; actor: SkillActor };
 type Member = SkillActor & { tokenEnv: string };
 
 /** Reads `.mivu/skill-policy.json` and returns its workspaces, or throws `invalid_skill_policy`. */

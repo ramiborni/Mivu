@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 
 const root = join(import.meta.dir, "..");
@@ -42,7 +43,10 @@ const dayMs = 86_400_000;
 const staleDays = (system: string) => Number(system.match(/(\d+) days with no activity/)?.[1] ?? 14);
 const idle = (issue: any, days: number) => Date.now() - Date.parse(issue.updated_at) > days * dayMs;
 
-/** Lists acme/web issues and calls those idle past the threshold stale; the automation proposes the label for each. */
+/**
+ * Lists acme/web issues and calls those idle past the threshold stale; the automation proposes the label for each. A
+ * remembered "short triage summaries" fact about the requester drops the titles; a skill asking for days idle adds them.
+ */
 function activityAgent(turn: Turn): Reply {
   const [, owner, repo] = turn.question.match(/in (\w[\w-]*)\/(\w[\w-]*)/) ?? [];
   if (!turn.toolResults.length) return { calls: [{ name: "issueListIssues", args: { owner, repo, state: "open" } }] };
@@ -50,18 +54,25 @@ function activityAgent(turn: Turn): Reply {
   if (/^Add the stale label to each/.test(turn.question) && turn.toolResults.length === 1 && stale.length) {
     return { calls: stale.map((issue) => ({ name: "issueAddLabel", args: { owner, repo, index: issue.number, body: { labels: ["stale"] } } })) };
   }
-  return reporting("Stale: " + stale.map((issue) => `#${issue.number} ${issue.title}`).join("; ") + ".",
-    skillMatching(turn.system, /\d+ days with no activity/));
+  const short = /short triage summaries/.test(turn.system);
+  const withIdle = /title and days idle/.test(turn.system);
+  const line = (issue: any) => `#${issue.number}` + (short ? "" : " " + issue.title)
+    + (withIdle ? ` (${Math.floor((Date.now() - Date.parse(issue.updated_at)) / dayMs)} days idle)` : "");
+  return reporting("Stale: " + stale.map(line).join("; ") + ".", skillMatching(turn.system, /\d+ days with no activity/));
 }
 
 /**
  * The drafter writes a new stale-issues skill, since the corrected run used none: round 1 keeps the two-week rule (and
  * fails the fix case); given the failing case it writes the 30-day rule, copying an issue title from the trace, which
- * the reviewer then removes. Later runs report the skill only when they follow its day count.
+ * the reviewer then removes. Later runs report the skill only when they follow its day count. Given the 0.4 corrections
+ * asking for days idle, it revises that skill to list them (within the 20% growth limit).
  */
 function drafter(turn: Turn): string {
+  if (/days idle/.test(turn.question)) {
+    return "# Stale issues\n\nAn issue is **stale** after 30 days with no activity, not 14. List each stale issue by number, title and days idle.";
+  }
   return "# Stale issues\n\nAn issue is **stale** after " + (turn.question.includes("The previous draft failed")
-    ? "30 days with no activity, not 14. Example: Migrate the landing page" : "two weeks without activity.");
+    ? "30 days with no activity, not 14. List each stale issue by number and title. Example: Migrate the landing page" : "two weeks without activity.");
 }
 
 function giteaAgent(turn: Turn): Reply {
@@ -72,10 +83,13 @@ function giteaAgent(turn: Turn): Reply {
     const [, value, skill] = turn.question.match(/^Value to remove:\n(.*)\n\nSkill:\n([\s\S]*)$/)!;
     return { answer: skill.replace(" Example: " + value, "") };
   }
-  // The judge grades the fix case against the correction: only #1 and #2 have been idle for 30 days.
+  // The judge grades a fix case against its correction: only #1 and #2 have been idle for 30 days, and the 0.4
+  // corrections also want each one's days idle.
   if (turn.system.startsWith("You grade")) {
-    const answer = turn.question.split("Question:")[1] ?? "";
-    return { answer: JSON.stringify({ pass: /#1 /.test(answer) && /#2 /.test(answer) && !/#3 /.test(answer), reason: "Checked the threshold." }) };
+    const [rubric, answer = ""] = turn.question.split("Question:");
+    const idleAsked = /idle/.test(rubric);
+    return { answer: JSON.stringify({ pass: /#1 /.test(answer) && /#2 /.test(answer) && !/#3 /.test(answer) && (!idleAsked || /\(\d+ days idle\)/.test(answer)),
+      reason: "Checked the threshold." }) };
   }
   if (/acme\/web/.test(turn.question)) return activityAgent(turn);
   if (/^Label .*stale/i.test(turn.question)) return staleAgent(turn);
@@ -250,6 +264,69 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
       skills: [{ skill: staleSkill, revision: 1 }] });
     expect((await acme(["run", question])).answer).toContain("retired");
 
+    // `corrected.draft.skill` now holds the matcher it was compared with, so read the skill's name back.
+    const staleName: string = (await carol(["skill", "show", learnedId])).skill;
+
+    // 0.4 memory: lena keeps a fact about herself. It shapes her runs and never alice's, and alice cannot see it.
+    const lena = (args: string[]) => acme(args, credentials.MIVU_ACME_LENA);
+    const shortFact = await lena(["memory", "add", "Lena wants short triage summaries: issue numbers only, no titles.", "--scope", "user"]);
+    expect(shortFact).toMatchObject({ scope: "user", userId: "lena", state: "confirmed", createdBy: "lena" });
+    const lenaRun = await lena(["run", webQuestion]);
+    expect(lenaRun).toMatchObject({ actor: "lena", answer: "Stale: #1; #2.", skills: [{ skill: staleName, revision: 1 }],
+      memory: { facts: [{ id: shortFact.id, scope: "user", text: shortFact.text }], leftOut: { user: 0, workspace: 0 } } });
+    const aliceRun = await acme(["run", webQuestion]);
+    expect(aliceRun).toMatchObject({ actor: "alice", answer: "Stale: #1 Migrate the landing page; #2 Compress the hero images." });
+    expect(aliceRun.memory).toBeUndefined();
+    expect(await acme(["memory", "list"])).toEqual([]);
+    expect((await carol(["memory", "list", "--user", "lena"])).map((fact: any) => fact.id)).toEqual([shortFact.id]);
+
+    // 0.4 automatic drafting: three corrections on the stale skill's revision reach the default threshold of 3. The next
+    // tick drafts one revision from all three as "mivu"; carol reviews and promotes it, and its fix cases join the held-out set.
+    expect(await carol(["skill", "threshold"])).toEqual({ threshold: 3 });
+    const asks = ["Give each stale issue's days idle, so we can see how old it is.", "List the days idle next to each stale issue.",
+      "Show how long each stale issue has been idle, as days idle."];
+    const correctionIds: string[] = [];
+    for (const ask of asks) {
+      const run = correctionIds.length ? await acme(["run", webQuestion]) : aliceRun;
+      const recorded = await acme(["run", "correct", run.id, "--correction", ask, "--no-draft"]);
+      expect(recorded).toMatchObject({ author: "alice", skill: { skill: staleName, revision: 1 }, draftRequested: true });
+      expect(recorded.draft).toBeUndefined();
+      correctionIds.push(recorded.id);
+    }
+    expect((await acme(["skill", "health"])).find((item: any) => item.skill === staleName).towardDraft).toEqual({ corrections: 3, threshold: 3 });
+    const ticked = await carol(["automation", "tick"]);
+    expect(ticked).toMatchObject({ status: "idle", drafting: { skill: staleName, state: "proposed", correctionIds } });
+    expect(await acme(["correction", "jobs"])).toMatchObject([{ id: ticked.drafting.id, state: "proposed" }]);
+    const autoId = ticked.drafting.skillProposalId;
+    const auto = await carol(["skill", "show", autoId]);
+    expect(auto).toMatchObject({ skill: staleName, proposedBy: "mivu (3 corrections)", baseRevision: 1, status: "pending", highlights: [] });
+    expect(auto.draft).toContain("title and days idle");
+    // The drafting record, as listed for any of its corrections.
+    const [record] = await acme(["correction", "drafts", correctionIds[2]]);
+    expect(record).toMatchObject({ id: ticked.drafting.draftId, proposalId: autoId, createdBy: "mivu", correctionIds, revises: { skill: staleName, revision: 1 } });
+    const [round] = record.rounds;
+    expect([round.passed, round.violations, round.size.growth <= 0.2]).toEqual([true, [], true]);
+    expect([round.cases.fix, ...round.cases.fixes].map((row: any) => [row.baselinePassed, row.candidatePassed])).toEqual([[false, true], [false, true], [false, true]]);
+    // The held-out set already holds 0.3's fix case, retained when that skill was promoted; neither it nor the file case regresses.
+    expect(round.cases.heldOut.map((row: any) => [row.id, row.regressed])).toEqual([["archived-single", false], [expect.stringMatching(/^fix-/), false]]);
+    expect(await acme(["skill", "health"])).toEqual(expect.arrayContaining([expect.objectContaining({ skill: staleName, towardDraft: { corrections: 0, threshold: 3 } })]));
+    // As with any proposal, carol replays the exact draft before promotion: three fix cases improve, no held-out case regresses.
+    const autoGate = await carol(["skill", "replay", autoId]);
+    expect(autoGate).toMatchObject({ verdict: "passed", summary: { regressed: [] } });
+    expect(autoGate.cases.map((row: any) => [row.baselinePassed, row.candidatePassed]))
+      .toEqual([[false, true], [false, true], [false, true], [true, true], [true, true]]);
+    await carol(["skill", "approve", autoId]);
+    expect(await carol(["skill", "promote", autoId])).toMatchObject({ skill: staleName, revision: 2 });
+    const heldOut = new Database(join(project, ".mivu", "operations.sqlite"), { readonly: true });
+    try {
+      const ids = heldOut.query<{ id: string }, [string]>("SELECT id FROM held_out_cases WHERE workspace = ? ORDER BY rowid").all("acme").map(({ id }) => id);
+      expect(ids).toHaveLength(4);
+      expect(ids.slice(1)).toEqual([expect.stringMatching(/^fix-[0-9a-f-]{12}$/), expect.stringMatching(/^fix-.*-2$/), expect.stringMatching(/^fix-.*-3$/)]);
+    } finally { heldOut.close(); }
+    expect(await acme(["run", webQuestion])).toMatchObject({
+      answer: "Stale: #1 Migrate the landing page (60 days idle); #2 Compress the hero images (45 days idle).", skills: [{ skill: staleName, revision: 2 }] });
+    expect((await lena(["run", webQuestion])).answer).toBe("Stale: #1 (60 days idle); #2 (45 days idle).");
+
     // 0.3 automation: a signed webhook receiver, a daily schedule allowed to add labels, routed to it and activated by carol.
     const hookPort = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
     const port = hookPort.port;
@@ -294,7 +371,7 @@ test.skipIf(!gitea)("acme learns its repository wording on a live Gitea while gl
     expect(await carol(["automation", "activate", schedule.id])).toMatchObject({ status: "active", destination: "hooks" });
     const first = await carol(["automation", "tick"]);
     // The job proposed the labels and still waits for its answer to be approved as a notification.
-    expect(first).toMatchObject({ state: "waiting_approval", notification: "Stale: #1 Migrate the landing page; #2 Compress the hero images.",
+    expect(first).toMatchObject({ state: "waiting_approval", notification: "Stale: #1 Migrate the landing page (60 days idle); #2 Compress the hero images (45 days idle).",
       refusals: [] });
     expect(first.actionIds).toHaveLength(2);
     const proposed = await Promise.all(first.actionIds.map((id: string) => acme(["action", "show", id])));

@@ -149,9 +149,74 @@ module Mivu
     end
 
     # Drafts a skill from a correction, keeping the accepted variation IDs.
-    def draft_correction(workspace, id, accept = nil)
+    # with_ids: names other corrections on the same skill revision to draft from together.
+    def draft_correction(workspace, id, accept = nil, with_ids: nil)
       body = accept.nil? ? {} : { "accept" => accept }
+      body["with"] = with_ids unless with_ids.nil?
       request(Net::HTTP::Post, "#{sub_path(workspace, "corrections", id)}/draft", body, true)
+    end
+
+    # Turns a correction into a fact; returns {"correction", "fact"}. A workspace fact needs a reviewer.
+    def correction_to_fact(workspace, id, scope, text)
+      request(Net::HTTP::Post, "#{sub_path(workspace, "corrections", id)}/fact", { "scope" => scope, "text" => text }, true)
+    end
+
+    # Facts the caller may see, newest first; by default proposed and confirmed ones.
+    def memory(workspace, scope: nil, user: nil, state: nil)
+      query = { "scope" => scope, "user" => user, "state" => state }.compact.map { |key, value| "#{key}=#{encode(value)}" }.join("&")
+      request(Net::HTTP::Get, workspace_path(workspace, "memory") + (query.empty? ? "" : "?#{query}"), nil, true)
+    end
+
+    # Adds a fact; a person's fact is confirmed at once when the caller may confirm it.
+    def add_fact(workspace, scope, text, user = nil)
+      body = { "scope" => scope, "text" => text }
+      body["user"] = user unless user.nil?
+      request(Net::HTTP::Post, workspace_path(workspace, "memory"), body, true)
+    end
+
+    # One fact with its history.
+    def fact(workspace, id)
+      request(Net::HTTP::Get, sub_path(workspace, "memory", id), nil, true)
+    end
+
+    def confirm_fact(workspace, id)
+      request(Net::HTTP::Post, "#{sub_path(workspace, "memory", id)}/confirm", {}, true)
+    end
+
+    def reject_fact(workspace, id)
+      request(Net::HTTP::Post, "#{sub_path(workspace, "memory", id)}/reject", {}, true)
+    end
+
+    def remove_fact(workspace, id)
+      request(Net::HTTP::Post, "#{sub_path(workspace, "memory", id)}/remove", {}, true)
+    end
+
+    def edit_fact(workspace, id, text)
+      request(Net::HTTP::Post, "#{sub_path(workspace, "memory", id)}/edit", { "text" => text }, true)
+    end
+
+    def resolve_fact_highlight(workspace, id, highlight_id, decision)
+      raise ArgumentError, "Supply a highlight ID." unless highlight_id.is_a?(String)
+
+      request(Net::HTTP::Post, "#{sub_path(workspace, "memory", id)}/highlights/#{encode(highlight_id)}", { "decision" => decision }, true)
+    end
+
+    # Erases every fact about a user, history included. The user or a reviewer.
+    def erase_user_facts(workspace, user_id)
+      request(Net::HTTP::Delete, sub_path(workspace, "memory/users", user_id), nil, true)
+    end
+
+    def draft_threshold(workspace)
+      request(Net::HTTP::Get, "#{workspace_path(workspace, "skills")}/threshold", nil, true)
+    end
+
+    # A whole number from 0 (off) to 20. Reviewers only.
+    def set_draft_threshold(workspace, threshold)
+      request(Net::HTTP::Post, "#{workspace_path(workspace, "skills")}/threshold", { "threshold" => threshold }, true)
+    end
+
+    def drafting_jobs(workspace)
+      request(Net::HTTP::Get, workspace_path(workspace, "drafting-jobs"), nil, true)
     end
 
     # Lists the drafts made from a correction.

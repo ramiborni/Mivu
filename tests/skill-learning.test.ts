@@ -9,7 +9,7 @@ import { runWorkspaceAgent } from "../src/workspace-agent";
 import { decidePendingAction } from "../src/pending-actions";
 import { correctRun, listCorrections } from "../src/corrections";
 import { openSkillStore } from "../src/skill-store";
-import { draftFromCorrection, failingCases, listDrafts, suggestVariations } from "../src/skill-drafting";
+import { draftFromCorrection, draftFromCorrections, failingCases, listDrafts, suggestVariations } from "../src/skill-drafting";
 import { startRuntimeServer } from "../src/server";
 import type { ContractApproval } from "../src/binding-registry";
 
@@ -229,3 +229,54 @@ test("runtime route resolves a highlight", async () => {
     } finally { server.stop(true); }
   });
 }, 30_000);
+
+/** Applies the issue skill it is offered (reporting it); calls an issue stale only when the prompt says 40 days, and
+ * "inactive" questions only when the prompt also mentions inactivity. */
+const patterned = (turn: Turn): Reply => {
+  if (!turn.toolResults.length) return { calls: [{ name: "getIssue", args: { repo: "mivu", id: "7" } }] };
+  const stale = turn.system.includes("40 days") && (!turn.question.includes("inactive") || turn.system.includes("inactive"));
+  return { answer: (stale ? "Issue 7 is stale." : "Issue 7 is open.") + "\n" + skillsLine(turn.system, "") };
+};
+
+test("one draft from several corrections must pass every fix case, and promotion keeps all of them as held-out cases (#83)", async () => {
+  const drafts = ["Idle 40 days means stale.", "Idle 40 days means stale; inactive means the same."];
+  let round = 0;
+  await withProject(route({ agent: patterned, draft: () => drafts[Math.min(round++, 1)], judge: staleJudge }), async (root, model) => {
+    const seed = promoteSkill(root, "issue-status", "Say whether the issue is stale. Look at the date of its last update.");
+    const correct = async (question: string, text: string) =>
+      correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, question)).id, text);
+    const a = await correct("Is issue 7 stale?", "40 days idle is stale.");
+    const b = await correct("Has issue 7 gone stale?", "It has been idle 40 days.");
+    const c = await correct("Is issue 7 inactive?", "Inactive for 40 days counts as stale.");
+    expect([a, b, c].map((item) => item.skill?.proposalId)).toEqual([seed.proposalId, seed.proposalId, seed.proposalId]);
+
+    const before = model.requests.length;
+    const record = await draftFromCorrections(root, "team-a", reviewer, [a.id, b.id, c.id]);
+    const calls = model.requests.slice(before).map((request) => request.messages[0].content as string);
+    expect(calls.some((system) => system.startsWith("You suggest"))).toBe(false);
+    const prompts = model.requests.slice(before).filter((request) => request.messages[0].content.startsWith("You write a Mivu"))
+      .map((request) => request.messages[1].content as string);
+    for (const text of ["40 days idle is stale.", "It has been idle 40 days.", "Inactive for 40 days counts as stale."]) expect(prompts[0]).toContain(text);
+
+    // Round 1 passes two fix cases but not the "inactive" one, which goes back to the drafter; round 2 passes all three.
+    expect(record).toMatchObject({ correctionId: a.id, correctionIds: [a.id, b.id, c.id], status: "proposed", variations: { suggested: [], accepted: [] } });
+    expect(record.rounds.map((item) => item.passed)).toEqual([false, true]);
+    expect(record.rounds[0].cases.fixes!.map((item) => [item.id, item.candidatePassed])).toEqual([["fix-2", true], ["fix-3", false]]);
+    expect(prompts[1]).toContain("Is issue 7 inactive?");
+    expect(listDrafts(root, "team-a", { correctionId: c.id }).map(({ id }) => id)).toEqual([record.id]);
+
+    // The gate replays all three; promotion keeps all three as held-out cases.
+    await cli("sd-lead", "approve", record.proposalId!, ...at(root));
+    const replay = await cli("sd-lead", "replay", record.proposalId!, ...at(root));
+    expect(replay.cases.map((row: any) => row.id)).toEqual(["fix", "fix-2", "fix-3"]);
+    await cli("sd-lead", "promote", record.proposalId!, ...at(root));
+    const base = "fix-" + record.proposalId!.replace(/-/g, "").slice(0, 12);
+    expect(((await heldOutCases(root, "team-a"))!.cases as any[]).map((item) => [item.id, item.question])).toEqual([
+      [base, "Is issue 7 stale?"], [base + "-2", "Has issue 7 gone stale?"], [base + "-3", "Is issue 7 inactive?"]]);
+
+    // Corrections on different revisions cannot share a draft; neither can variations.
+    const later = await correct("Is issue 7 stale now?", "Still stale.");
+    await expect(draftFromCorrections(root, "team-a", reviewer, [a.id, later.id])).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(draftFromCorrections(root, "team-a", reviewer, [later.id, later.id])).rejects.toMatchObject({ code: "invalid_request" });
+  });
+}, 120_000);

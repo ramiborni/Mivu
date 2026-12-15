@@ -61,11 +61,38 @@ learning = {
   "suggest" => failure { client.suggest_correction(workspace, rejection["id"]) },
   "draft" => failure { client.draft_correction(workspace, rejection["id"]) },
   "health" => client.skill_health(workspace),
-  "highlight" => failure { reviewer.resolve_highlight(workspace, "missing", "h1", "keep") }
+  "highlight" => failure { reviewer.resolve_highlight(workspace, "missing", "h1", "keep") },
+  "draftWith" => failure { client.draft_correction(workspace, rejection["id"], with_ids: [corrected["id"]]) }
 }
 name = env("MIVU_SDK_DESTINATION")
+fact = client.add_fact(workspace, "user", "Prefers updates by email (#{name}).")
+proposed_fact = client.add_fact(workspace, "workspace", "Orders ship from Tunis (#{name}).")
+declined_fact = client.add_fact(workspace, "workspace", "Orders ship from Sfax (#{name}).")
+memory = {
+  "added" => fact,
+  "listed" => client.memory(workspace, scope: "user", user: "operator-a").map { |item| item["id"] },
+  "edited" => client.edit_fact(workspace, fact["id"], "Prefers updates by email in English (#{name})."),
+  "history" => client.fact(workspace, fact["id"]),
+  "notProposed" => failure { client.confirm_fact(workspace, fact["id"]) },
+  "highlight" => failure { client.resolve_fact_highlight(workspace, fact["id"], "h1", "keep") },
+  "denied" => failure { client.add_fact(workspace, "user", "Prefers phone calls.", "reviewer-a") },
+  "missing" => failure { client.fact(workspace, "fact-missing") },
+  "proposed" => proposed_fact,
+  "confirmed" => reviewer.confirm_fact(workspace, proposed_fact["id"]),
+  "removed" => reviewer.remove_fact(workspace, proposed_fact["id"]),
+  "rejected" => reviewer.reject_fact(workspace, declined_fact["id"]),
+  "fromCorrection" => client.correction_to_fact(workspace, corrected["id"], "user", "Wants the carrier named (#{name})."),
+  "erased" => client.erase_user_facts(workspace, "operator-a")
+}
+threshold = client.draft_threshold(workspace)["threshold"]
+drafting = {
+  "threshold" => threshold,
+  "set" => reviewer.set_draft_threshold(workspace, threshold),
+  "refused" => failure { client.set_draft_threshold(workspace, threshold) },
+  "jobs" => client.drafting_jobs(workspace)
+}
 hook = "https://hooks.example.com/mivu"
-added = reviewer.add_destination(workspace, name, hook, events: ["notification.approved", "action.waiting"])
+added = reviewer.add_destination(workspace, name, hook, events: ["notification.approved", "action.waiting", "skill.drafted"])
 exists = failure { reviewer.add_destination(workspace, name, hook) }
 listed = reviewer.destinations(workspace).map { |item| item["name"] }
 rotated = reviewer.rotate_destination(workspace, name)
@@ -99,5 +126,7 @@ puts JSON.generate({
   "actions" => actions,
   "learning" => learning,
   "automation" => automation,
-  "destinations" => destinations
+  "destinations" => destinations,
+  "memory" => memory,
+  "drafting" => drafting
 })

@@ -85,11 +85,45 @@ int main() {
         learning["draft"] = failure([&] { client.draft_correction(workspace, rejection_id); });
         learning["health"] = client.skill_health(workspace);
         learning["highlight"] = failure([&] { reviewer.resolve_highlight(workspace, "missing", "h1", "keep"); });
+        learning["draftWith"] = failure([&] {
+            client.draft_correction(workspace, rejection_id, std::nullopt, std::vector<std::string>{corrected_id});
+        });
 
         const std::string name = env("MIVU_SDK_DESTINATION");
+        auto fact_text = [&](const std::string& text) { return text + " (" + name + ")."; };
+        const auto added_fact = client.add_fact(workspace, "user", fact_text("Prefers updates by email"));
+        const std::string added_id = added_fact.at("id").get<std::string>();
+        const auto proposed_fact = client.add_fact(workspace, "workspace", fact_text("Orders ship from Tunis"));
+        const std::string proposed_fact_id = proposed_fact.at("id").get<std::string>();
+        const auto declined_fact = client.add_fact(workspace, "workspace", fact_text("Orders ship from Sfax"));
+        nlohmann::json fact_ids = nlohmann::json::array();
+        for (const auto& item : client.memory(workspace, std::string("user"), std::string("operator-a"))) {
+            fact_ids.push_back(item.at("id"));
+        }
+        nlohmann::json memory = nlohmann::json::object();
+        memory["added"] = added_fact;
+        memory["listed"] = fact_ids;
+        memory["edited"] = client.edit_fact(workspace, added_id, fact_text("Prefers updates by email in English"));
+        memory["history"] = client.fact(workspace, added_id);
+        memory["notProposed"] = failure([&] { client.confirm_fact(workspace, added_id); });
+        memory["highlight"] = failure([&] { client.resolve_fact_highlight(workspace, added_id, "h1", "keep"); });
+        memory["denied"] = failure([&] { client.add_fact(workspace, "user", "Prefers phone calls.", std::string("reviewer-a")); });
+        memory["missing"] = failure([&] { client.fact(workspace, "fact-missing"); });
+        memory["proposed"] = proposed_fact;
+        memory["confirmed"] = reviewer.confirm_fact(workspace, proposed_fact_id);
+        memory["removed"] = reviewer.remove_fact(workspace, proposed_fact_id);
+        memory["rejected"] = reviewer.reject_fact(workspace, declined_fact.at("id").get<std::string>());
+        memory["fromCorrection"] = client.correction_to_fact(workspace, corrected_id, "user", fact_text("Wants the carrier named"));
+        memory["erased"] = client.erase_user_facts(workspace, "operator-a");
+        const int threshold = client.draft_threshold(workspace).at("threshold").get<int>();
+        nlohmann::json drafting = nlohmann::json::object();
+        drafting["threshold"] = threshold;
+        drafting["set"] = reviewer.set_draft_threshold(workspace, threshold);
+        drafting["refused"] = failure([&] { client.set_draft_threshold(workspace, threshold); });
+        drafting["jobs"] = client.drafting_jobs(workspace);
         const std::string hook = "https://hooks.example.com/mivu";
         const auto added = reviewer.add_destination(workspace, name, hook,
-                                                    std::vector<std::string>{"notification.approved", "action.waiting"});
+                                                    std::vector<std::string>{"notification.approved", "action.waiting", "skill.drafted"});
         const auto exists = failure([&] { reviewer.add_destination(workspace, name, hook); });
         nlohmann::json listed = nlohmann::json::array();
         for (const auto& item : reviewer.destinations(workspace)) listed.push_back(item.at("name"));
@@ -130,6 +164,8 @@ int main() {
             {"learning", learning},
             {"automation", automation},
             {"destinations", destinations},
+            {"memory", memory},
+            {"drafting", drafting},
         };
         std::cout << report.dump() << std::endl;
         return 0;

@@ -219,10 +219,93 @@ final class MivuClient
     }
 
     /** Drafts a skill from a correction, keeping the accepted variation IDs, or none when accept is null. */
-    public function draftCorrection(string $workspace, string $id, ?array $accept = null): array
+    public function draftCorrection(string $workspace, string $id, ?array $accept = null, ?array $with = null): array
     {
-        $body = $accept === null ? new \stdClass() : ['accept' => array_values($accept)];
-        return $this->send('POST', self::subPath($workspace, 'corrections', $id) . '/draft', $body, true);
+        $body = [];
+        if ($accept !== null) {
+            $body['accept'] = array_values($accept);
+        }
+        if ($with !== null) {
+            $body['with'] = array_values($with);
+        }
+        return $this->send('POST', self::subPath($workspace, 'corrections', $id) . '/draft', $body === [] ? new \stdClass() : $body, true);
+    }
+
+    /** Turns a correction into a fact: scope user (about the run's requester) or workspace (reviewers). */
+    public function correctionToFact(string $workspace, string $id, string $scope, string $text): array
+    {
+        return $this->send('POST', self::subPath($workspace, 'corrections', $id) . '/fact', ['scope' => $scope, 'text' => $text], true);
+    }
+
+    /** Lists the facts the caller may see, newest first. Filter keys: scope, user, state (state may be "all"). */
+    public function memory(string $workspace, array $filter = []): array
+    {
+        $query = http_build_query(array_filter($filter, fn ($value) => $value !== null), '', '&', PHP_QUERY_RFC3986);
+        return $this->send('GET', self::workspacePath($workspace, 'memory') . ($query === '' ? '' : '?' . $query), null, true);
+    }
+
+    /** Adds a fact; it is confirmed at once when the caller may confirm it. */
+    public function addFact(string $workspace, string $scope, string $text, ?string $user = null): array
+    {
+        $body = ['scope' => $scope, 'text' => $text];
+        if ($user !== null) {
+            $body['user'] = $user;
+        }
+        return $this->send('POST', self::workspacePath($workspace, 'memory'), $body, true);
+    }
+
+    /** One fact with its history. */
+    public function fact(string $workspace, string $id): array
+    {
+        return $this->send('GET', self::subPath($workspace, 'memory', $id), null, true);
+    }
+
+    public function confirmFact(string $workspace, string $id): array
+    {
+        return $this->send('POST', self::subPath($workspace, 'memory', $id) . '/confirm', new \stdClass(), true);
+    }
+
+    public function rejectFact(string $workspace, string $id): array
+    {
+        return $this->send('POST', self::subPath($workspace, 'memory', $id) . '/reject', new \stdClass(), true);
+    }
+
+    public function removeFact(string $workspace, string $id): array
+    {
+        return $this->send('POST', self::subPath($workspace, 'memory', $id) . '/remove', new \stdClass(), true);
+    }
+
+    public function editFact(string $workspace, string $id, string $text): array
+    {
+        return $this->send('POST', self::subPath($workspace, 'memory', $id) . '/edit', ['text' => $text], true);
+    }
+
+    public function resolveFactHighlight(string $workspace, string $id, string $highlightId, string $decision): array
+    {
+        $path = self::subPath($workspace, 'memory', $id) . '/highlights/' . rawurlencode($highlightId);
+        return $this->send('POST', $path, ['decision' => $decision], true);
+    }
+
+    /** Erases every fact about a user, history included. The user or a reviewer. */
+    public function eraseUserFacts(string $workspace, string $userId): array
+    {
+        return $this->send('DELETE', self::subPath($workspace, 'memory/users', $userId), null, true);
+    }
+
+    public function draftThreshold(string $workspace): array
+    {
+        return $this->send('GET', self::workspacePath($workspace, 'skills/threshold'), null, true);
+    }
+
+    /** A whole number from 0 (off) to 20. Reviewers only. */
+    public function setDraftThreshold(string $workspace, int $threshold): array
+    {
+        return $this->send('POST', self::workspacePath($workspace, 'skills/threshold'), ['threshold' => $threshold], true);
+    }
+
+    public function draftingJobs(string $workspace): array
+    {
+        return $this->send('GET', self::workspacePath($workspace, 'drafting-jobs'), null, true);
     }
 
     /** Lists the drafts made from a correction. */

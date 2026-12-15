@@ -95,6 +95,8 @@ public sealed record Capabilities
     [JsonPropertyName("automationLimits")] public bool AutomationLimits { get; init; }
     [JsonPropertyName("destinations")] public bool Destinations { get; init; }
     [JsonPropertyName("automationRunNow")] public bool AutomationRunNow { get; init; }
+    [JsonPropertyName("memory")] public bool Memory { get; init; }
+    [JsonPropertyName("autoDrafting")] public bool AutoDrafting { get; init; }
 }
 
 /// <summary>Talks to one Mivu server with one workspace bearer token.</summary>
@@ -261,12 +263,90 @@ public sealed class MivuClient : IDisposable
 
     /// <summary>Drafts a skill from a correction, keeping the accepted variation IDs.</summary>
     public Task<JsonElement> DraftCorrectionAsync(string workspace, string id, IReadOnlyList<string>? accept = null,
+        CancellationToken cancellationToken = default) => DraftCorrectionAsync(workspace, id, accept, null, cancellationToken);
+
+    /// <summary>Drafts a skill from a correction together with other corrections on the same skill revision.</summary>
+    public Task<JsonElement> DraftCorrectionAsync(string workspace, string id, IReadOnlyList<string>? accept, IReadOnlyList<string>? with,
         CancellationToken cancellationToken = default)
     {
         var body = new Dictionary<string, object?>();
         if (accept is not null) body["accept"] = accept;
+        if (with is not null) body["with"] = with;
         return SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "corrections", id) + "/draft", body, true, cancellationToken);
     }
+
+    /// <summary>Turns a correction into a fact: a user fact about the run's requester, or (reviewers) a workspace fact.</summary>
+    public Task<JsonElement> CorrectionToFactAsync(string workspace, string id, string scope, string text,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "corrections", id) + "/fact",
+            new Dictionary<string, string> { ["scope"] = scope, ["text"] = text }, true, cancellationToken);
+
+    /// <summary>Lists the facts the caller may see, newest first; by default proposed and confirmed ones.</summary>
+    public Task<JsonElement> MemoryAsync(string workspace, string? scope = null, string? user = null, string? state = null,
+        CancellationToken cancellationToken = default)
+    {
+        var query = new List<string>();
+        if (scope is not null) query.Add("scope=" + Uri.EscapeDataString(scope));
+        if (user is not null) query.Add("user=" + Uri.EscapeDataString(user));
+        if (state is not null) query.Add("state=" + Uri.EscapeDataString(state));
+        var path = WorkspacePath(workspace, "memory") + (query.Count == 0 ? "" : "?" + string.Join("&", query));
+        return SendAsync<JsonElement>(HttpMethod.Get, path, null, true, cancellationToken);
+    }
+
+    /// <summary>Adds a fact; it is confirmed at once when the caller may confirm it, otherwise proposed.</summary>
+    public Task<JsonElement> AddFactAsync(string workspace, string scope, string text, string? user = null,
+        CancellationToken cancellationToken = default)
+    {
+        var body = new Dictionary<string, string> { ["scope"] = scope, ["text"] = text };
+        if (user is not null) body["user"] = user;
+        return SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "memory"), body, true, cancellationToken);
+    }
+
+    /// <summary>Shows one fact with its history.</summary>
+    public Task<JsonElement> FactAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, SubPath(workspace, "memory", id), null, true, cancellationToken);
+
+    /// <summary>Confirms a proposed fact.</summary>
+    public Task<JsonElement> ConfirmFactAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        FactVerbAsync(workspace, id, "confirm", new Dictionary<string, string>(), cancellationToken);
+
+    /// <summary>Rejects a proposed fact.</summary>
+    public Task<JsonElement> RejectFactAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        FactVerbAsync(workspace, id, "reject", new Dictionary<string, string>(), cancellationToken);
+
+    /// <summary>Removes a fact from use, keeping its history.</summary>
+    public Task<JsonElement> RemoveFactAsync(string workspace, string id, CancellationToken cancellationToken = default) =>
+        FactVerbAsync(workspace, id, "remove", new Dictionary<string, string>(), cancellationToken);
+
+    /// <summary>Changes a fact's text.</summary>
+    public Task<JsonElement> EditFactAsync(string workspace, string id, string text, CancellationToken cancellationToken = default) =>
+        FactVerbAsync(workspace, id, "edit", new Dictionary<string, string> { ["text"] = text }, cancellationToken);
+
+    /// <summary>Keeps or removes a highlighted value on a proposed fact.</summary>
+    public Task<JsonElement> ResolveFactHighlightAsync(string workspace, string id, string highlightId, string decision,
+        CancellationToken cancellationToken = default) =>
+        FactVerbAsync(workspace, id, "highlights/" + Uri.EscapeDataString(highlightId),
+            new Dictionary<string, string> { ["decision"] = decision }, cancellationToken);
+
+    /// <summary>Erases every fact about a user, history included. The user or a reviewer.</summary>
+    public Task<JsonElement> EraseUserFactsAsync(string workspace, string userId, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Delete, SubPath(workspace, "memory/users", userId), null, true, cancellationToken);
+
+    /// <summary>Reads the workspace's drafting threshold.</summary>
+    public Task<JsonElement> DraftThresholdAsync(string workspace, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, WorkspacePath(workspace, "skills/threshold"), null, true, cancellationToken);
+
+    /// <summary>Sets the drafting threshold, a whole number from 0 (off) to 20. Reviewers only.</summary>
+    public Task<JsonElement> SetDraftThresholdAsync(string workspace, int threshold, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Post, WorkspacePath(workspace, "skills/threshold"),
+            new Dictionary<string, int> { ["threshold"] = threshold }, true, cancellationToken);
+
+    /// <summary>Lists the workspace's automatic drafting jobs.</summary>
+    public Task<JsonElement> DraftingJobsAsync(string workspace, CancellationToken cancellationToken = default) =>
+        SendAsync<JsonElement>(HttpMethod.Get, WorkspacePath(workspace, "drafting-jobs"), null, true, cancellationToken);
+
+    private Task<JsonElement> FactVerbAsync(string workspace, string id, string verb, object body, CancellationToken cancellationToken) =>
+        SendAsync<JsonElement>(HttpMethod.Post, SubPath(workspace, "memory", id) + "/" + verb, body, true, cancellationToken);
 
     /// <summary>Lists the drafts made from a correction.</summary>
     public Task<JsonElement> CorrectionDraftsAsync(string workspace, string id, CancellationToken cancellationToken = default) =>

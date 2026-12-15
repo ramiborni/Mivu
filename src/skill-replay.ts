@@ -8,6 +8,7 @@ import { proposeAction, writeToolDefinitions } from "./pending-actions";
 import { activeSkills } from "./workspace-agent";
 import { clock } from "./clock";
 import { loadWorkspaceActor } from "./skill-policy";
+import { factTextLimit, shownFacts, type RecordedFact } from "./memory";
 
 /** A recorded host response the replay returns instead of calling the host. */
 export type Fixture = { tool: string; args?: Record<string, string>; result?: unknown; status?: number };
@@ -15,7 +16,27 @@ export type Fixture = { tool: string; args?: Record<string, string>; result?: un
  * `requester` is the workspace member who asked the original question. When set, a read the case has not recorded is
  * performed against the host as that member (read-through replay, #65) and saved into the case.
  */
-export type ReplayCase = { id: string; question: string; today?: string; requester?: string; fixtures: Fixture[]; expect: Expectation };
+export type ReplayCase = {
+  id: string; question: string; today?: string; requester?: string; fixtures: Fixture[]; expect: Expectation;
+  /** The facts the case runs with (#79): those recorded with the original run. Replays never read live memory. */
+  facts?: RecordedFact[];
+};
+/** Most facts one case records: the user and workspace prompt caps at their largest sensible setting. */
+const maxCaseFacts = 100;
+
+function readCaseFacts(value: unknown): RecordedFact[] {
+  if (!Array.isArray(value) || value.length > maxCaseFacts) throw invalid("A case's facts are a list of at most " + maxCaseFacts + " facts.");
+  return value.map((fact) => {
+    if (!isRecord(fact) || (fact.scope !== "user" && fact.scope !== "workspace") || (fact.id !== undefined && typeof fact.id !== "string")) {
+      throw invalid("Each case fact needs a scope of user or workspace.");
+    }
+    if (fact.removed === true && typeof fact.id === "string") return { id: fact.id, scope: fact.scope, removed: true as const };
+    if (typeof fact.text !== "string" || !fact.text.trim() || fact.text.length > factTextLimit) {
+      throw invalid("Each case fact needs text of 1 to " + factTextLimit + " characters.");
+    }
+    return { ...(fact.id ? { id: fact.id as string } : {}), scope: fact.scope, text: fact.text };
+  });
+}
 /** Most recorded reads one case holds, including reads saved by read-through replay. */
 export const maxFixtures = 60;
 /** Reads a replay saved into each case, by case ID: the caller persists them where that kind of case lives. */
@@ -85,6 +106,7 @@ export function parseCases(data: unknown, tools: ReadonlySet<string>): ReplayCas
       id: entry.id, question: entry.question.trim(), ...(entry.today ? { today: entry.today as string } : {}),
       ...(entry.requester ? { requester: entry.requester as string } : {}),
       fixtures: entry.fixtures.map((fixture) => readFixture(fixture, tools)), expect: expectation,
+      ...(entry.facts !== undefined ? { facts: readCaseFacts(entry.facts) } : {}),
     });
   }
   return cases;
@@ -237,7 +259,7 @@ async function replayParsed(root: string, workspace: string, proposal: Revision,
     try {
       outcome = await runAgentLoop({
         model, tools: definitions, writes, dispatch: fixtureDispatch(entry.fixtures, fetch, saved, !fetch && options.requireRequester === true), workspace,
-        messages: agentMessages(entry.question, { workspace, skills, today: entry.today }),
+        messages: agentMessages(entry.question, { workspace, skills, today: entry.today, facts: shownFacts(entry.facts) }),
       });
     } catch (error) {
       if (error instanceof ReplayCaseError) return { error: error.code, message: error.message };

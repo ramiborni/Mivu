@@ -133,7 +133,7 @@ test("runtime uses the caller's configured host credential for scoped determinis
 test("external adapter receives allowed definitions and cannot choose another workspace", async () => {
   await withRuntime(async ({ post, url, requests, externalRequests }) => {
     const capabilities = await fetch(new URL("/v1/capabilities", url));
-    expect(await capabilities.json()).toEqual({ version: 1, modes: ["workflow", "native", "external"], automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true, automationRunNow: true, skillDrafting: true, skillHighlights: true });
+    expect(await capabilities.json()).toEqual({ version: 1, modes: ["workflow", "native", "external"], automation: true, actions: true, corrections: true, automationWrites: true, destinations: true, automationLimits: true, automationRunNow: true, skillDrafting: true, skillHighlights: true, memory: true, autoDrafting: true });
     const permitted = await post("demo-a", { mode: "external", question: "Read the order" });
     expect(await permitted.json()).toMatchObject({ status: "completed", mode: "external", tool: "getOrderStatus" });
     const outOfScope = await post("demo-a", { mode: "external", question: "Choose another workspace" });
@@ -173,7 +173,8 @@ test("native mode offers only the workspace's allowed tools and records each ste
         mode: "native", workspace: "demo-a", actor: "member-a", status: "completed", answer: "Order ord-100 is shipped.",
         steps: [{ tool: "getOrderStatus", args: { workspaceId: "demo-a", orderId: "ord-100" }, status: "completed" }],
       });
-      expect(model.requests[0].tools.map((tool: any) => tool.function.name)).toEqual(["getOrderStatus"]);
+      // Host tools are limited to the workspace's allowlist; Mivu's own `remember` tool (#80) only proposes facts.
+      expect(model.requests[0].tools.map((tool: any) => tool.function.name)).toEqual(["getOrderStatus", "remember"]);
       expect(requests).toEqual([{ path: "/orders/demo-a/ord-100", token: "Bearer host-reader-a" }]);
       const extra = await post("demo-a", { mode: "native", question: "Status of ord-100?", orderId: "ord-100" });
       expect(extra.status).toBe(400);

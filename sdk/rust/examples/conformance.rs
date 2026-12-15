@@ -77,14 +77,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "draft": failure(client.draft_correction(&workspace, &rejection_id, None)),
         "health": client.skill_health(&workspace)?,
         "highlight": failure(reviewer.resolve_highlight(&workspace, "missing", "h1", "keep")),
+        "draftWith": failure(client.draft_correction_with(
+            &workspace,
+            &rejection_id,
+            None,
+            Some(&[corrected_id.as_str()]),
+        )),
     });
     let name = env("MIVU_SDK_DESTINATION");
+    let fact_text = |text: &str| format!("{text} ({name}).");
+    let id_of = |value: &Value| value["id"].as_str().unwrap_or_default().to_owned();
+    let added_fact = client.add_fact(
+        &workspace,
+        "user",
+        &fact_text("Prefers updates by email"),
+        None,
+    )?;
+    let added_id = id_of(&added_fact);
+    let proposed_fact = client.add_fact(
+        &workspace,
+        "workspace",
+        &fact_text("Orders ship from Tunis"),
+        None,
+    )?;
+    let proposed_fact_id = id_of(&proposed_fact);
+    let declined_fact = client.add_fact(
+        &workspace,
+        "workspace",
+        &fact_text("Orders ship from Sfax"),
+        None,
+    )?;
+    let facts: Vec<Value> = client
+        .memory(&workspace, Some("user"), Some("operator-a"), None)?
+        .into_iter()
+        .map(|fact| fact["id"].clone())
+        .collect();
+    let memory = json!({
+        "added": added_fact,
+        "listed": facts,
+        "edited": client.edit_fact(&workspace, &added_id, &fact_text("Prefers updates by email in English"))?,
+        "history": client.fact(&workspace, &added_id)?,
+        "notProposed": failure(client.confirm_fact(&workspace, &added_id)),
+        "highlight": failure(client.resolve_fact_highlight(&workspace, &added_id, "h1", "keep")),
+        "denied": failure(client.add_fact(&workspace, "user", "Prefers phone calls.", Some("reviewer-a"))),
+        "missing": failure(client.fact(&workspace, "fact-missing")),
+        "proposed": proposed_fact,
+        "confirmed": reviewer.confirm_fact(&workspace, &proposed_fact_id)?,
+        "removed": reviewer.remove_fact(&workspace, &proposed_fact_id)?,
+        "rejected": reviewer.reject_fact(&workspace, &id_of(&declined_fact))?,
+        "fromCorrection": client.correction_to_fact(&workspace, &corrected_id, "user", &fact_text("Wants the carrier named"))?,
+        "erased": client.erase_user_facts(&workspace, "operator-a")?,
+    });
+    let threshold = client.draft_threshold(&workspace)?["threshold"]
+        .as_u64()
+        .unwrap_or_default() as u32;
+    let drafting = json!({
+        "threshold": threshold,
+        "set": reviewer.set_draft_threshold(&workspace, threshold)?,
+        "refused": failure(client.set_draft_threshold(&workspace, threshold)),
+        "jobs": client.drafting_jobs(&workspace)?,
+    });
     let hook = "https://hooks.example.com/mivu";
     let added = reviewer.add_destination(
         &workspace,
         &name,
         hook,
-        Some(&["notification.approved", "action.waiting"]),
+        Some(&["notification.approved", "action.waiting", "skill.drafted"]),
         false,
     )?;
     let exists = failure(reviewer.add_destination(&workspace, &name, hook, None, false));
@@ -148,6 +206,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "learning": learning,
         "automation": automation,
         "destinations": destinations,
+        "memory": memory,
+        "drafting": drafting,
     });
     println!("{report}");
     Ok(())

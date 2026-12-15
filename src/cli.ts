@@ -11,8 +11,10 @@ import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 import { destinationAction, type DestinationAction } from "./destinations";
-import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
-import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
+import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, resolveFactHighlight, type FactScope, type FactState } from "./memory";
+import { listDraftingJobs } from "./auto-drafting";
+import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, showCorrection, skillHealth } from "./corrections";
+import { draftAfterCorrection, draftFromCorrections, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
@@ -20,12 +22,18 @@ const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-be
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>"
   + " | mivu run correct <runId> --correction <text> [--no-draft] --root <project> --workspace <workspace>";
-const correctionUsage = "Usage: mivu correction <list|show|suggest|draft|drafts> [<id>] [--accept v1,v2] [--held-out <cases.json>] --root <project> --workspace <workspace>";
+const correctionUsage = "Usage: mivu correction <list|show|suggest|draft|drafts|jobs> [<id>] (draft: <id>... several on one skill revision) [--accept v1,v2] [--held-out <cases.json>] --root <project> --workspace <workspace>"
+  + " | mivu correction fact <id> --scope <user|workspace> --text <fact> --root <project> --workspace <workspace>";
 const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
   + " [--suggested-body <json>] [--draft] [--judge] (reject only; --draft and --judge need --note; --judge judges the write's content by the note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
-const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
+const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting|skill.drafted>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
+const memoryUsage = "Usage: mivu memory add <text> --scope <user|workspace> [--user <id>]"
+  + " | mivu memory list [--scope <user|workspace>] [--user <id>] [--state <proposed|confirmed|rejected|removed|all>]"
+  + " | mivu memory <confirm|reject|remove|history> <id> | mivu memory edit <id> <text> | mivu memory remove --user <id> --all"
+  + " | mivu memory highlight <id> <highlightId> <keep|remove>"
+  + " (each with --root <project> --workspace <workspace>)";
 const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|run|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]"
   + " | mivu automation route <id> (--destination <name>|--no-destination) --root <project> --workspace <workspace>";
 
@@ -204,8 +212,8 @@ async function main(argv: string[]) {
     }
     do {
       const actor = await authorizeSkillActor(root, scoped);
-      const result = await automationAction(root, scoped, actor, action, positionals[0], values["simulate-uncertain"],
-        { writes, routeTo: action === "route" ? values.destination ?? null : undefined });
+      const result = await automationAction(root, scoped, actor, action, positionals[0],
+        { simulateUncertain: values["simulate-uncertain"], writes, routeTo: action === "route" ? values.destination ?? null : undefined });
       if (!values.watch || !("status" in result && result.status === "idle")) console.log(JSON.stringify(result));
       if (values.watch) await Bun.sleep(1000);
     } while (values.watch);
@@ -228,6 +236,39 @@ async function main(argv: string[]) {
     const actor = await authorizeSkillActor(root, workspace);
     console.log(JSON.stringify(destinationAction(root, workspace, actor, action,
       { name: positionals[0], url: values.url, events: values.event, allowPrivate: values["allow-private"] })));
+    return;
+  }
+  if (argv[0] === "memory") {
+    const action = argv[1];
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
+      root: { type: "string" }, workspace: { type: "string" }, scope: { type: "string" }, user: { type: "string" },
+      state: { type: "string" }, all: { type: "boolean" },
+    } });
+    const { root, workspace } = values;
+    const erase = action === "remove" && values.all === true;
+    const expected = action === "list" || erase ? 0 : action === "edit" ? 2 : action === "highlight" ? 3 : 1;
+    const allowed: Record<string, string[]> = { add: ["scope", "user"], list: ["scope", "user", "state"], remove: erase ? ["user", "all"] : [] };
+    const given = (["scope", "user", "state", "all"] as const).filter((key) => values[key] !== undefined);
+    if (!root || !workspace || !workspacePattern.test(workspace)
+      || !["add", "list", "confirm", "reject", "edit", "remove", "history", "highlight"].includes(action)
+      || positionals.length !== expected || given.some((key) => !(allowed[action] ?? []).includes(key))
+      || (action === "add" && !values.scope) || (erase && !values.user)
+      || (values.scope !== undefined && !["user", "workspace"].includes(values.scope))
+      || (values.state !== undefined && !["proposed", "confirmed", "rejected", "removed", "all"].includes(values.state))) {
+      throw new ToolError("invalid_command", memoryUsage);
+    }
+    const context = { root, workspace, actor: await authorizeSkillActor(root, workspace) };
+    const [id, text] = positionals;
+    console.log(JSON.stringify(action === "add"
+      ? addFact(context, { scope: values.scope as FactScope, text: id, ...(values.user !== undefined ? { user: values.user } : {}) })
+      : action === "list" ? listFacts(context, { scope: values.scope as FactScope | undefined, user: values.user,
+        state: values.state as FactState | "all" | undefined })
+      : action === "confirm" || action === "reject" ? decideFact(context, id, action === "confirm" ? "confirmed" : "rejected")
+      : action === "edit" ? editFact(context, id, text)
+      : action === "history" ? factHistory(context, id)
+      : action === "highlight" ? resolveFactHighlight(context, id, text, positionals[2])
+      : erase ? eraseUserFacts(context, values.user!)
+      : removeFact(context, id)));
     return;
   }
   if (argv[0] === "action") {
@@ -276,20 +317,25 @@ async function main(argv: string[]) {
   if (argv[0] === "correction") {
     const action = argv[1];
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true,
-      options: { root: { type: "string" }, workspace: { type: "string" }, accept: { type: "string" }, "held-out": { type: "string" } } });
+      options: { root: { type: "string" }, workspace: { type: "string" }, accept: { type: "string" }, "held-out": { type: "string" },
+        scope: { type: "string" }, text: { type: "string" } } });
+    const factAction = action === "fact";
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace)
-      || !["list", "show", "suggest", "draft", "drafts"].includes(action)
-      || positionals.length !== (action === "list" ? 0 : 1)
+      || !["list", "show", "suggest", "draft", "drafts", "fact", "jobs"].includes(action)
+      || (factAction ? !values.text || !["user", "workspace"].includes(values.scope ?? "") : values.scope !== undefined || values.text !== undefined)
+      || (action === "draft" ? positionals.length < 1 || positionals.length > 10 : positionals.length !== (action === "list" || action === "jobs" ? 0 : 1))
       || (action !== "draft" && (values.accept !== undefined || values["held-out"] !== undefined))) {
       throw new ToolError("invalid_command", correctionUsage);
     }
     const actor = await authorizeSkillActor(values.root, values.workspace);
     const [root, workspace, id] = [values.root, values.workspace, positionals[0]];
-    console.log(JSON.stringify(action === "list" ? listCorrections(root, workspace)
+    console.log(JSON.stringify(factAction ? correctionToFact({ root, workspace, actor }, id, { scope: values.scope as "user" | "workspace", text: values.text! })
+      : action === "list" ? listCorrections(root, workspace)
+      : action === "jobs" ? listDraftingJobs(root, workspace)
       : action === "show" ? showCorrection(root, workspace, id)
       : action === "suggest" ? await suggestVariations(root, workspace, actor, id)
       : action === "drafts" ? listDrafts(root, workspace, { correctionId: id })
-      : await draftFromCorrection(root, workspace, actor, id, {
+      : await draftFromCorrections(root, workspace, actor, positionals, {
         ...(values.accept ? { accept: values.accept.split(",").map((item) => item.trim()).filter(Boolean) } : {}),
         ...(values["held-out"] ? { heldOut: values["held-out"] } : {}) })));
     return;
@@ -299,6 +345,16 @@ async function main(argv: string[]) {
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace)) throw new ToolError("invalid_command", skillUsage);
     await authorizeSkillActor(values.root, values.workspace);
     console.log(JSON.stringify(skillHealth(values.root, values.workspace)));
+    return;
+  }
+  if (argv[0] === "skill" && argv[1] === "threshold") {
+    // Shows the workspace's automatic drafting threshold, or (reviewers) sets it: 0 turns automatic drafting off (#82).
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: { root: { type: "string" }, workspace: { type: "string" } } });
+    if (!values.root || !values.workspace || !workspacePattern.test(values.workspace) || positionals.length > 1) throw new ToolError("invalid_command", skillUsage);
+    const actor = await authorizeSkillActor(values.root, values.workspace);
+    console.log(JSON.stringify(positionals.length
+      ? setDraftThreshold({ root: values.root, workspace: values.workspace, actor }, positionals[0])
+      : { threshold: draftThreshold(values.root, values.workspace) }));
     return;
   }
   if (argv[0] === "run" && argv[1] === "correct") {
@@ -377,7 +433,7 @@ try {
 } catch (error) {
   const command = Bun.argv[2];
   const usage = command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
-    : command === "automation" ? automationUsage : command === "correction" ? correctionUsage : command === "action" ? actionUsage : command === "destination" ? destinationUsage : toolUsage;
+    : command === "automation" ? automationUsage : command === "correction" ? correctionUsage : command === "action" ? actionUsage : command === "destination" ? destinationUsage : command === "memory" ? memoryUsage : toolUsage;
   const failure = error instanceof ToolError ? error : new ToolError("command_failed", usage);
   console.error(JSON.stringify({ error: failure.code, message: failure.message, status: failure.status }));
   process.exitCode = 1;

@@ -24,6 +24,7 @@ const paths = {
   inbox: "M4 13h4l2 3h4l2-3h4M4 13l2.5-8h11L20 13v6H4z",
   search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-3.5-3.5",
   play: "M8 5.5v13l10.5-6.5z",
+  memory: "M6 3h12v18l-6-4-6 4z",
 } as const;
 
 export type IconName = keyof typeof paths;
@@ -48,6 +49,7 @@ export function Kbd({ children }: { children: ReactNode }) {
 const tones: Record<string, "ok" | "bad" | "warn" | "muted" | "info"> = {
   completed: "ok", passed: "ok", done: "ok", executing: "info", expired: "muted", approved: "ok", delivered: "ok", active: "ok",
   failed: "bad", rejected: "bad", regressed: "bad", denied: "bad",
+  confirmed: "ok", proposed: "warn", removed: "muted", queued: "muted", no_pass: "warn",
   pending_action: "warn", pending: "warn", waiting_approval: "warn", uncertain: "warn", running: "info", draft: "muted",
 };
 

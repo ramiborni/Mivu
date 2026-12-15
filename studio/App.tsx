@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { studio, StudioError, type ActiveSkill, type Connection, type Job, type Overview, type PendingAction, type Proposal, type ProposalDetail, type Replay, type SkillDeployAction, type Step, type Trace } from "./api";
 import { CorrectRun, Destinations, DraftingReport, HealthLine, Highlights, JobWrites, RejectForm, ScheduleCard } from "./learning";
 import { drawer, drawerClosed, type DrawerEvent } from "./drawer";
+import { DraftingJobs, DraftThreshold, factsToDecide, MemoryView, ProposedFacts, RunFacts, SourceCorrections } from "./memory";
 import { ago, since, duration, formatMs, Icon, initials, Json, Kbd, Mark, Pill, Dot, Prose } from "./ui";
 
 type View = { kind: "new" } | { kind: "run"; id: string } | { kind: "skills" } | { kind: "skill"; id: string } | { kind: "automations" }
-  | { kind: "actions" } | { kind: "action"; id: string };
+  | { kind: "actions" } | { kind: "action"; id: string } | { kind: "memory" };
 type Pending = { question: string; steps: Step[]; error?: string };
 
 const storageKey = "mivu.studio.connections";
@@ -120,7 +121,7 @@ export function App() {
   const inRuns = active && !connecting && (view.kind === "run" || view.kind === "new");
   const title = connecting || !active ? "Connect a workspace"
     : view.kind === "skills" ? "Skills" : view.kind === "skill" ? "Skill proposal"
-    : view.kind === "automations" ? "Automations"
+    : view.kind === "automations" ? "Automations" : view.kind === "memory" ? "Memory"
     : view.kind === "actions" ? "Pending actions" : view.kind === "action" ? "Pending action" : run ? "Run " + run.id.slice(0, 8) : pending ? "Current run" : "New run";
 
   return (
@@ -166,7 +167,8 @@ export function App() {
             <button className="button ghost small" onClick={() => void refresh()}>Retry</button></div>
         )}
         {connecting || !active ? <Connect onConnected={connected} onCancel={connections.length ? () => setConnecting(false) : undefined} />
-          : view.kind === "skills" ? <SkillsView overview={overview} onOpen={(id) => setView({ kind: "skill", id })} />
+          : view.kind === "skills" ? <SkillsView connection={active} overview={overview} onChanged={refresh} onOpen={(id) => setView({ kind: "skill", id })} />
+          : view.kind === "memory" ? <MemoryView connection={active} overview={overview} onChanged={refresh} />
           : view.kind === "skill" ? <SkillDetail connection={active} id={view.id} activeSkills={overview?.active ?? []} onDecided={refresh} onBack={() => setView({ kind: "skills" })} />
           : view.kind === "automations" ? <AutomationsView connection={active} overview={overview} onChanged={refresh}
               onOpenRun={(id) => setView({ kind: "run", id })} />
@@ -196,6 +198,7 @@ function Sidebar(props: {
   const pendingSkills = overview?.proposals.filter((p) => p.status === "pending").length ?? 0;
   const waitingJobs = overview?.jobs.filter((j) => j.state === "waiting_approval").length ?? 0;
   const waitingActions = overview?.actions.filter((a) => a.state === "pending" || a.state === "uncertain").length ?? 0;
+  const waitingFacts = factsToDecide(overview).length;
   return (
     <nav ref={props.ref} id="studio-nav" className="sidebar" aria-label="Studio">
       <div className="brand"><Mark /><span>Mivu <span className="muted">Studio</span></span><button className="drawer-close icon-button" onClick={props.onClose} aria-label="Close menu"><Icon name="x" /></button></div>
@@ -212,6 +215,8 @@ function Sidebar(props: {
           onClick={() => props.onView({ kind: "skills" })} disabled={!props.active} />
         <NavItem icon="clock" label="Automations" current={view.kind === "automations"} badge={waitingJobs}
           onClick={() => props.onView({ kind: "automations" })} disabled={!props.active} />
+        <NavItem icon="memory" label="Memory" current={view.kind === "memory"} badge={waitingFacts}
+          onClick={() => props.onView({ kind: "memory" })} disabled={!props.active} />
       </div>
 
       <div className="section-label workspace-label">
@@ -268,7 +273,7 @@ function Sidebar(props: {
   );
 }
 
-function NavItem(props: { icon: "runs" | "skills" | "clock" | "inbox"; label: string; current: boolean; count?: number; badge?: number; disabled?: boolean; onClick: () => void }) {
+function NavItem(props: { icon: "runs" | "skills" | "clock" | "inbox" | "memory"; label: string; current: boolean; count?: number; badge?: number; disabled?: boolean; onClick: () => void }) {
   return (
     <button className={"nav-item" + (props.current ? " current" : "")} onClick={props.onClick} disabled={props.disabled}
       aria-current={props.current ? "page" : undefined}>
@@ -434,6 +439,7 @@ function RunTrace({ run, onOpenAction, correct }: { run: Trace; onOpenAction: (i
         {run.skills?.map((s) => <span key={s.skill} className="chip accent small"><Icon name="skills" size={12} />{s.skill} r{s.revision}</span>)}
 
       </div>
+      <RunFacts run={run} />
       <Steps steps={run.steps ?? []} onOpenAction={onOpenAction} />
       {run.status === "pending_action" ? <div className="notice"><Icon name="shield" />Writes require approval. Open the action to check its status.</div>
         : run.status === "completed" && run.answer ? <div className="answer"><Prose text={run.answer} /></div>
@@ -498,7 +504,7 @@ function Failure({ code, status, message }: { code: string; status?: number; mes
   );
 }
 
-function SkillsView({ overview, onOpen }: { overview: Overview | null; onOpen: (id: string) => void }) {
+function SkillsView({ connection, overview, onChanged, onOpen }: { connection: Connection; overview: Overview | null; onChanged: () => Promise<void>; onOpen: (id: string) => void }) {
   if (!overview) return <div className="center muted">Loading…</div>;
   const pending = overview.proposals.filter((p) => p.status === "pending");
   const decided = overview.proposals.filter((p) => p.status !== "pending");
@@ -519,6 +525,11 @@ function SkillsView({ overview, onOpen }: { overview: Overview | null; onOpen: (
           </div>
         ) : <p className="muted">No skill is promoted yet. The agent answers with its general behavior.</p>}
       </section>
+      <section className="block" aria-label="Automatic drafting">
+        <h2>Automatic drafting</h2>
+        <DraftThreshold connection={connection} threshold={overview.threshold} onChanged={onChanged} />
+      </section>
+      <DraftingJobs jobs={overview.draftingJobs} onOpen={onOpen} />
       <ProposalList title="Decided" proposals={decided} onOpen={onOpen} empty="No decisions yet." />
     </div>
   );
@@ -586,7 +597,8 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
       <button className="back" onClick={onBack}><Icon name="chevron" size={14} style={{ transform: "rotate(180deg)" }} />All skills</button>
       <div className="detail-head">
         <div>
-          <h2 className="detail-title"><span className="mono">{skill.skill}</span><Pill value={skill.status} /></h2>
+          <h2 className="detail-title"><span className="mono">{skill.skill}</span><Pill value={skill.status} />
+            {skill.proposedBy.startsWith("mivu (") && <span className="chip accent small">Automatic draft</span>}</h2>
           <p className="muted">Proposed by {skill.proposedBy} {since(skill.proposedAt)}{skill.baseRevision ? <>, editing revision {skill.baseRevision}</> : <> as a new skill</>}.
             {skill.decidedBy && <> {skill.status === "approved" ? "Approved" : "Rejected"} by {skill.decidedBy}.</>}</p>
         </div>
@@ -617,8 +629,9 @@ function SkillDetail({ connection, id, activeSkills, onDecided, onBack }: { conn
       {skill.status === "approved" && !isActive && promoteBlocked && <p className="muted">{promoteBlocked}.</p>}
       {isActive && !reviewer && <p className="muted">This is the active revision. Only a workspace reviewer can roll it back.</p>}
       {skill.status === "pending" && approveBlocked && <p className="muted blocked-note">{approveBlocked}{/[.:]$/.test(approveBlocked) ? "" : "."}</p>}
-      <blockquote className="correction">{skill.correction}</blockquote>
+      {!skill.corrections?.length && <blockquote className="correction">{skill.correction}</blockquote>}
       <Highlights connection={connection} skill={skill} onChanged={async () => { await load(); }} />
+      <SourceCorrections connection={connection} skill={skill} onChanged={async () => { await load(); await onDecided(); }} />
       <div className="split">
         <section className="block">
           <h3>{skill.drafts[0]?.revises ? "Changes from r" + skill.drafts[0].revises.revision : base ? "Changes from r" + base.revision : skill.baseRevision ? "Draft" : "New skill"}</h3>
@@ -898,6 +911,7 @@ function ActionsView({ connection, overview, onChanged, onOpen, onOpenRun, onOpe
   ];
   return (
     <div className="page inbox">
+      <ProposedFacts connection={connection} overview={overview} onChanged={onChanged} />
       {groups.map(([title, actions, empty]) => (
         <section className="block" key={title} aria-label={title}>
           <h2>{title}{actions.length ? <span className="count inline">{actions.length}</span> : null}</h2>
