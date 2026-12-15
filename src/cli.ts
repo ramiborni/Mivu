@@ -13,7 +13,7 @@ import { startStudio } from "./studio";
 import { destinationAction, type DestinationAction } from "./destinations";
 import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, resolveFactHighlight, type FactScope, type FactState } from "./memory";
 import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, showCorrection, skillHealth } from "./corrections";
-import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
+import { draftAfterCorrection, draftFromCorrections, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
@@ -21,7 +21,7 @@ const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-be
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
 const runUsage = "Usage: mivu run --root <project> <question>"
   + " | mivu run correct <runId> --correction <text> [--no-draft] --root <project> --workspace <workspace>";
-const correctionUsage = "Usage: mivu correction <list|show|suggest|draft|drafts> [<id>] [--accept v1,v2] [--held-out <cases.json>] --root <project> --workspace <workspace>"
+const correctionUsage = "Usage: mivu correction <list|show|suggest|draft|drafts> [<id>] (draft: <id>... several on one skill revision) [--accept v1,v2] [--held-out <cases.json>] --root <project> --workspace <workspace>"
   + " | mivu correction fact <id> --scope <user|workspace> --text <fact> --root <project> --workspace <workspace>";
 const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
@@ -322,7 +322,7 @@ async function main(argv: string[]) {
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace)
       || !["list", "show", "suggest", "draft", "drafts", "fact"].includes(action)
       || (factAction ? !values.text || !["user", "workspace"].includes(values.scope ?? "") : values.scope !== undefined || values.text !== undefined)
-      || positionals.length !== (action === "list" ? 0 : 1)
+      || (action === "draft" ? positionals.length < 1 || positionals.length > 10 : positionals.length !== (action === "list" ? 0 : 1))
       || (action !== "draft" && (values.accept !== undefined || values["held-out"] !== undefined))) {
       throw new ToolError("invalid_command", correctionUsage);
     }
@@ -333,7 +333,7 @@ async function main(argv: string[]) {
       : action === "show" ? showCorrection(root, workspace, id)
       : action === "suggest" ? await suggestVariations(root, workspace, actor, id)
       : action === "drafts" ? listDrafts(root, workspace, { correctionId: id })
-      : await draftFromCorrection(root, workspace, actor, id, {
+      : await draftFromCorrections(root, workspace, actor, positionals, {
         ...(values.accept ? { accept: values.accept.split(",").map((item) => item.trim()).filter(Boolean) } : {}),
         ...(values["held-out"] ? { heldOut: values["held-out"] } : {}) })));
     return;
