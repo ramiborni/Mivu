@@ -149,10 +149,10 @@ module Mivu
     end
 
     # Drafts a skill from a correction, keeping the accepted variation IDs.
-    # with: names other corrections on the same skill revision to draft from together.
-    def draft_correction(workspace, id, accept = nil, with: nil)
+    # with_ids: names other corrections on the same skill revision to draft from together.
+    def draft_correction(workspace, id, accept = nil, with_ids: nil)
       body = accept.nil? ? {} : { "accept" => accept }
-      body["with"] = binding.local_variable_get(:with) unless binding.local_variable_get(:with).nil?
+      body["with"] = with_ids unless with_ids.nil?
       request(Net::HTTP::Post, "#{sub_path(workspace, "corrections", id)}/draft", body, true)
     end
 

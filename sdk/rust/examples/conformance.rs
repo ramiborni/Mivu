@@ -74,10 +74,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "drafts": client.correction_drafts(&workspace, &corrected_id)?,
         "rejection": rejection,
         "suggest": failure(client.suggest_correction(&workspace, &rejection_id)),
-        "draft": failure(client.draft_correction(&workspace, &rejection_id, None, None)),
+        "draft": failure(client.draft_correction(&workspace, &rejection_id, None)),
         "health": client.skill_health(&workspace)?,
         "highlight": failure(reviewer.resolve_highlight(&workspace, "missing", "h1", "keep")),
-        "draftWith": failure(client.draft_correction(
+        "draftWith": failure(client.draft_correction_with(
             &workspace,
             &rejection_id,
             None,

@@ -62,7 +62,7 @@ learning = {
   "draft" => failure { client.draft_correction(workspace, rejection["id"]) },
   "health" => client.skill_health(workspace),
   "highlight" => failure { reviewer.resolve_highlight(workspace, "missing", "h1", "keep") },
-  "draftWith" => failure { client.draft_correction(workspace, rejection["id"], with: [corrected["id"]]) }
+  "draftWith" => failure { client.draft_correction(workspace, rejection["id"], with_ids: [corrected["id"]]) }
 }
 name = env("MIVU_SDK_DESTINATION")
 fact = client.add_fact(workspace, "user", "Prefers updates by email (#{name}).")

@@ -428,9 +428,14 @@ impl Client {
         self.request("POST", &path, Some(json!({})), true)
     }
 
-    /// Drafts a skill from a correction, keeping the accepted variation IDs; `with` names other
-    /// corrections on the same skill revision to draft from together.
-    pub fn draft_correction(
+    /// Drafts a skill from a correction, keeping the accepted variation IDs.
+    pub fn draft_correction(&self, workspace: &str, id: &str, accept: Option<&[&str]>) -> Result<Value, Error> {
+        self.draft_correction_with(workspace, id, accept, None)
+    }
+
+    /// Like `draft_correction`; `with` names other corrections on the same skill revision to draft
+    /// from together.
+    pub fn draft_correction_with(
         &self,
         workspace: &str,
         id: &str,
