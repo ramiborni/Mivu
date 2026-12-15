@@ -215,7 +215,8 @@ test("Correct this drafts a revision of the run's skill; the proposal shows roun
     const proposalId = corrected.data.draft.proposalId;
 
     const overview = (await api("reviewer", { action: "overview" })).data;
-    expect(overview.health).toEqual([{ skill: "issue-status", proposalId: expect.any(String), revision: 1, runs: 1, corrections: 1 }]);
+    expect(overview.health).toEqual([{ skill: "issue-status", proposalId: expect.any(String), revision: 1, runs: 1, corrections: 1,
+      towardDraft: { corrections: 0, threshold: 3 } }]);
 
     const shown = (await api("contributor", { action: "skill-show", id: proposalId })).data;
     expect(shown).toMatchObject({ draft, baseDraft: seed, learning: { highlights: [{ id: "h1", value: "alice@example.com", decision: null }] } });
