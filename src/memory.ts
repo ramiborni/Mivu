@@ -5,6 +5,7 @@ import type { Step } from "./agent-loop";
 import { traceValues } from "./skill-learning";
 import { clock } from "./clock";
 import { collections, serialized, useDocuments } from "./records";
+import { publish } from "./events";
 import type { DocumentRepository, DocumentWrite } from "./store/types";
 
 /**
@@ -84,11 +85,13 @@ async function loadAll(documents: DocumentRepository, workspace: string): Promis
  * One change to the workspace's facts. `decide` sees every fact (to check limits and duplicates) and returns the fact
  * to store; the change is applied alone in the workspace (see `serialized`), as one SQLite transaction used to be.
  */
-function changeFacts(root: string, workspace: string, decide: (facts: Stored[]) => Stored): Promise<Fact> {
-  return serialized(root, workspace, collections.facts, async (documents) => {
+async function changeFacts(root: string, workspace: string, decide: (facts: Stored[]) => Stored): Promise<Fact> {
+  const fact = await serialized(root, workspace, collections.facts, async (documents) => {
     const next = decide((await loadAll(documents, workspace)).map(({ fact }) => fact));
     return { writes: [{ op: "put", collection: collections.facts, workspace, id: next.id, record: next }], result: show(next) };
   });
+  await publish(root, workspace, "fact.changed", fact.id, { fact });
+  return fact;
 }
 
 function visible(facts: Stored[], actor: SkillActor, id: string): Stored {
@@ -239,19 +242,22 @@ export function removeFact({ root, workspace, actor }: WorkspaceContext, id: str
  */
 export async function eraseUserFacts({ root, workspace, actor }: WorkspaceContext, userId: string): Promise<{ userId: string; erased: string[] }> {
   if (userId !== actor.id && actor.role !== "reviewer") throw new ToolError("fact_denied", "Only the user or a reviewer may erase a user's facts.");
-  return serialized(root, workspace, collections.facts, async (documents) => {
+  const erased = await serialized(root, workspace, collections.facts, async (documents) => {
     const ids = (await loadAll(documents, workspace)).filter(({ fact }) => fact.scope === "user" && fact.userId === userId).map(({ fact }) => fact.id);
     const writes: DocumentWrite[] = ids.map((id) => ({ op: "remove", collection: collections.facts, workspace, id }));
     writes.push(...await scrubRecorded(documents, workspace, new Set(ids)));
     return { writes, result: { userId, erased: ids } };
   });
+  // Receivers keeping their own copy must drop these facts too; the event carries only their IDs.
+  for (const id of erased.erased) await publish(root, workspace, "fact.changed", id, { fact: { id, scope: "user", userId, state: "erased" } });
+  return erased;
 }
 
 /**
- * Areas whose records may hold a copy of a fact's text: run traces, and the replay cases built from them (draft records,
- * learning records, held-out cases).
+ * Areas whose records may hold a copy of a fact's text: run traces, the replay cases built from them (draft records,
+ * learning records, held-out cases), and exported events kept for retries.
  */
-const recordedFactAreas = [collections.runs, collections.drafts, collections.learning, collections.heldOut];
+const recordedFactAreas = [collections.runs, collections.drafts, collections.learning, collections.heldOut, collections.events];
 
 /**
  * The writes that replace every recorded copy of the given facts with `{ id, scope, removed: true }`, so only their IDs

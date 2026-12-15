@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { automationAction, type AutomationAction } from "./automation";
 import { argumentPattern, isRecord, openHttpToolSession, ToolError } from "./http-tool";
-import { listRuns, saveRun } from "./operations";
+import { listRuns, listRunsPage, saveRun } from "./operations";
 import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, showCorrection, skillHealth } from "./corrections";
 import { draftAfterCorrection, draftFromCorrections, listDrafts, suggestVariations } from "./skill-drafting";
 import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, resolveFactHighlight, type FactScope, type FactState } from "./memory";
@@ -200,7 +200,10 @@ export function startRuntimeServer(root: string, port = 0,
       try {
         const actor = await authorizeSkillActor(root, workspace, token);
         if (request.method === "GET") {
-          return json(await listRuns(root, workspace));
+          const page = readPage(new URL(request.url));
+          if (!page) return json(await listRuns(root, workspace));
+          const { runs, next } = await listRunsPage(root, workspace, page);
+          return paged(runs, next);
         }
         const body: unknown = await request.json().catch(() => undefined);
         if (!isRecord(body)) throw new ToolError("invalid_request", "Expected a JSON object.");
@@ -243,6 +246,28 @@ export const conflicts = ["highlights_unresolved", "fact_duplicate", "fact_not_p
   "correction_already_fact", "highlight_already_resolved", "highlight_still_present", "skill_already_decided", "destination_exists", "draft_not_requested", "job_not_waiting", "automation_not_paused", "automation_not_active", "job_not_reconcilable", "job_lease_lost",
   "pending_action_not_pending", "pending_action_expired", "pending_action_stale", "pending_action_not_uncertain"];
 
+/**
+ * Paging for listings: `?limit=` (1–200) and `?after=<cursor>` from the `Mivu-Next-Cursor` header of the previous page.
+ * Without either, a listing returns everything, as in 0.4. Null when the request asks for no paging.
+ */
+function readPage(url: URL): { limit: number; after?: string } | null {
+  const limit = url.searchParams.get("limit");
+  const after = url.searchParams.get("after");
+  if (limit === null && after === null) return null;
+  const count = limit === null ? 50 : Number(limit);
+  if (!Number.isInteger(count) || count < 1 || count > 200 || (after !== null && (!after || after.length > 160))) {
+    throw new ToolError("invalid_request", "Page with limit between 1 and 200 and the after cursor from the previous page.");
+  }
+  return { limit: count, ...(after === null ? {} : { after }) };
+}
+
+/** A page of a listing: the items as the body, and the next page's cursor (when there is one) in `Mivu-Next-Cursor`. */
+function paged(items: unknown[], next: string | null) {
+  const response = json(items);
+  if (next) response.headers.set("Mivu-Next-Cursor", next);
+  return response;
+}
+
 function failed(error: unknown) {
   const failure = error instanceof ToolError ? error : new ToolError("runtime_error", "The runtime could not finish the request.");
   const status = failure.code.endsWith("_denied") ? 403 : failure.code.endsWith("_not_found") ? 404
@@ -266,7 +291,14 @@ async function handleAction(root: string, request: Request, workspace: string, i
         throw new ToolError("invalid_request", "Filter by a pending action state.");
       }
       const all = await listPendingActions(root, workspace);
-      return json(state === null ? all : all.filter((action) => action.state === state));
+      const matching = state === null ? all : all.filter((action) => action.state === state);
+      const page = readPage(new URL(request.url));
+      if (!page) return json(matching);
+      // Actions are listed newest first; the cursor is the ID of the last action on the previous page.
+      const start = page.after === undefined ? 0 : matching.findIndex((action) => action.id === page.after) + 1;
+      if (page.after !== undefined && start === 0) throw new ToolError("invalid_request", "The cursor does not name an action in this listing.");
+      const items = matching.slice(start, start + page.limit);
+      return paged(items, start + page.limit < matching.length ? items.at(-1)!.id : null);
     }
     if (!verb) return json(await showPendingAction(root, workspace, id));
     const body: unknown = await request.json().catch(() => undefined);

@@ -46,7 +46,7 @@ const migrations: { name: string; up: (db: Db) => Promise<void> }[] = [
  * Applies pending migrations under a lock document, so several processes starting at once apply each one once. A lock
  * left by a process that died expires after a minute.
  */
-async function migrateMongo(db: Db) {
+async function migrateMongo(db: Db): Promise<string[]> {
   const locks = db.collection<{ _id: string; until: number }>(c("migrations_lock"));
   const applied = db.collection<{ _id: string; appliedAt: string }>(c("migrations"));
   const deadline = Date.now() + 120_000;
@@ -63,11 +63,14 @@ async function migrateMongo(db: Db) {
   }
   try {
     const done = new Set((await applied.find().toArray()).map(({ _id }) => _id));
+    const now: string[] = [];
     for (const migration of migrations) {
       if (done.has(migration.name)) continue;
       await migration.up(db);
       await applied.insertOne({ _id: migration.name, appliedAt: new Date().toISOString() });
+      now.push(migration.name);
     }
+    return now;
   } finally {
     await locks.deleteOne({ _id: "lock" });
   }
@@ -341,19 +344,20 @@ function mongoDocuments(client: MongoClient, db: Db): DocumentRepository {
  * Connects to MongoDB 6 or later and applies migrations. The database is the URL's path, or `mivu` when it has none.
  * Later areas need multi-document transactions, so the deployment must be a replica set (a single-node one is enough).
  */
-export async function openMongoStore(url: string): Promise<Store & { client: MongoClient }> {
+export async function openMongoStore(url: string): Promise<Store & { client: MongoClient; applied: string[] }> {
   const { MongoClient } = await import("mongodb");
   const client = new MongoClient(url, { serverSelectionTimeoutMS: 10_000 });
   await client.connect();
   let name = "mivu";
   try { name = decodeURIComponent(new URL(url).pathname.replace(/^\//, "")) || name; } catch { /* keep the default */ }
   const db = client.db(name);
+  let applied: string[];
   try {
-    await migrateMongo(db);
+    applied = await migrateMongo(db);
   } catch (error) {
     await client.close();
     throw error;
   }
-  return { kind: "mongodb", client, destinations: mongoDestinations(db), actions: mongoActions(db), automations: mongoAutomations(db),
+  return { kind: "mongodb", client, applied, destinations: mongoDestinations(db), actions: mongoActions(db), automations: mongoAutomations(db),
     documents: mongoDocuments(client, db) };
 }

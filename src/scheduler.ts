@@ -2,6 +2,7 @@ import { retryDueDeliveries, runDueJob } from "./automation";
 import { clock } from "./clock";
 import { scheduledWorkspaces } from "./operations";
 import { draftingWorkspaces, runDraftingJob } from "./auto-drafting";
+import { eventWorkspaces } from "./events";
 
 export const defaultSchedulerIntervalMs = 15_000;
 
@@ -17,7 +18,7 @@ export function startScheduler(root: string, intervalMs = defaultSchedulerInterv
 
   async function sweep() {
     const scheduled = new Set(await scheduledWorkspaces(root));
-    for (const workspace of new Set([...scheduled, ...await draftingWorkspaces(root)])) {
+    for (const workspace of new Set([...scheduled, ...await draftingWorkspaces(root), ...await eventWorkspaces(root)])) {
       // Webhook deliveries whose stored retry time has come (#44).
       try { await retryDueDeliveries(root, workspace); }
       catch (error) {

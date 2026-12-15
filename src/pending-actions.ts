@@ -7,6 +7,7 @@ import { recordRejectionCorrection } from "./corrections";
 import { clock } from "./clock";
 import { deliverEvent, dropDelivery, dueDeliveries, subscribedDestinations } from "./destinations";
 import { withStore } from "./store";
+import { publish } from "./events";
 import type { ActionRepository } from "./store/types";
 
 export const pendingActionLifetimeMs = 24 * 3600_000;
@@ -225,10 +226,15 @@ export async function proposeAction(root: string, workspace: string, requester: 
     return find(actions, workspace, action.id);
   });
   noticeWaiting(root, stored);
+  await actionChanged(root, stored);
   return stored;
 }
 
 const actionNotices = new Set<Promise<unknown>>();
+
+/** Exports the action's new state (`action.changed`). Expiry, which happens when the action is next read, is not exported. */
+const actionChanged = (root: string, action: PendingAction) =>
+  publish(root, action.workspace, "action.changed", action.id, { action });
 
 /**
  * Tells every destination subscribed to `action.waiting` that a stored action needs a decision: its ID, operation,
@@ -381,6 +387,7 @@ export async function decidePendingAction(root: string, workspace: string, actor
     if (!decided) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
     return find(actions, workspace, id);
   });
+  await actionChanged(root, rejected);
   // A rejection with a reason or a corrected body is kept as a correction (a candidate case); a bare rejection is not.
   if (reason !== null || options.suggestedBody !== undefined) {
     await recordRejectionCorrection(root, workspace, { author: actor.id, runId: action.runId, actionId: action.id, operation: action.operation,
@@ -404,6 +411,7 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
   const claimed = await withStore(root, ({ actions }) => actions.update(workspace, action.id, { state: "pending", unexpiredAt: at },
     { state: "executing", decidedBy: actor.id, decidedAt: at, note: input.note ?? null }));
   if (!claimed) throw new ToolError("pending_action_not_pending", "The pending action was decided or expired meanwhile.");
+  await actionChanged(root, { ...action, state: "executing", decidedBy: actor.id, decidedAt: at, note: input.note ?? null });
   const idempotencyKey = input.idempotent ? action.id : null;
   let receipt: ActionReceipt;
   let state: PendingActionState;
@@ -421,10 +429,12 @@ async function execute(root: string, workspace: string, actor: SkillActor, actio
       error: failure.code, approvedBy: actor.id, at: new Date(clock.now()).toISOString(), idempotencyKey };
     state = refused ? "failed" : "uncertain";
   }
-  return withStore(root, async ({ actions }) => {
+  const finished = await withStore(root, async ({ actions }) => {
     await actions.update(workspace, action.id, { state: "executing" }, { state, receipt });
     return find(actions, workspace, action.id);
   });
+  await actionChanged(root, finished);
+  return finished;
 }
 
 /**
@@ -451,9 +461,11 @@ export async function reconcilePendingAction(root: string, workspace: string, ac
     }
   }
   const reconciliation: ActionReconciliation = { outcome, by: actor.id, at: new Date(options.now ?? clock.now()).toISOString(), check };
-  return withStore(root, async ({ actions }) => {
+  const reconciled = await withStore(root, async ({ actions }) => {
     const ruled = await actions.update(workspace, id, { state: "uncertain" }, { state: outcome === "done" ? "done" : "failed", reconciliation });
     if (!ruled) throw new ToolError("pending_action_not_uncertain", "The action was reconciled meanwhile.");
     return find(actions, workspace, id);
   });
+  await actionChanged(root, reconciled);
+  return reconciled;
 }

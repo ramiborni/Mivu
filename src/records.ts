@@ -21,6 +21,7 @@ export const collections = {
   replays: "skill_replays",
   deployments: "skill_deployments",
   guards: "guards",
+  events: "exported_events",
 } as const;
 
 /** How often a read-modify-write retries after losing a race before giving up. */

@@ -21,8 +21,11 @@ import type { ActionRecord, AutomationRecord, DestinationRecord, JobRecord } fro
  */
 const listed = (process.env.MIVU_TEST_DATABASES ?? "").split(",").map((value) => value.trim()).filter(Boolean);
 
-type Target = { name: string; url: string | null };
-const targets: Target[] = [{ name: "sqlite", url: null }, ...listed.map((url) => ({ name: new URL(url).protocol.replace(":", ""), url }))];
+type Target = { name: string; url: string | null; schema?: string };
+const kindOf = (url: string) => new URL(url).protocol.replace(":", "");
+// Postgres and SQL Server also run with Mivu's tables in a schema of their own (MIVU_DATABASE_SCHEMA).
+const targets: Target[] = [{ name: "sqlite", url: null }, ...listed.flatMap((url) => [{ name: kindOf(url), url },
+  ...(["postgres", "postgresql", "sqlserver", "mssql"].includes(kindOf(url)) ? [{ name: kindOf(url) + " (schema)", url, schema: "mivu_app" }] : [])])];
 
 /** A new, empty database on the server `url` points at, and how to remove it. */
 async function freshDatabase(url: string): Promise<{ url: string; drop: () => Promise<void> }> {
@@ -82,10 +85,12 @@ for (const target of targets) {
     let drop: (() => Promise<void>) | undefined;
     let reachable = true;
     const previous = process.env.MIVU_DATABASE_URL;
+    const previousSchema = process.env.MIVU_DATABASE_SCHEMA;
     const use = <T>(work: (store: Store) => Promise<T>) => withStore(root, work);
 
     beforeAll(async () => {
       root = mkdtempSync(join(tmpdir(), "mivu-store-"));
+      if (target.schema) process.env.MIVU_DATABASE_SCHEMA = target.schema; else delete process.env.MIVU_DATABASE_SCHEMA;
       if (!target.url) { delete process.env.MIVU_DATABASE_URL; return; }
       try {
         const fresh = await freshDatabase(target.url);
@@ -102,6 +107,7 @@ for (const target of targets) {
       await closeStores();
       try { await drop?.(); } catch { /* best effort */ }
       if (previous === undefined) delete process.env.MIVU_DATABASE_URL; else process.env.MIVU_DATABASE_URL = previous;
+      if (previousSchema === undefined) delete process.env.MIVU_DATABASE_SCHEMA; else process.env.MIVU_DATABASE_SCHEMA = previousSchema;
       rmSync(root, { recursive: true, force: true });
     }, 60_000);
 

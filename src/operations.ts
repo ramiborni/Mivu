@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ToolError } from "./http-tool";
+import { publish } from "./events";
 import { clock } from "./clock";
 import { withStore, type Store } from "./store";
 import { collections, records } from "./records";
@@ -191,6 +192,17 @@ const runs = (root: string) => records<RecordedRun>(root, collections.runs);
 /** Stores a finished run's trace under its ID. */
 export async function saveRun(root: string, workspace: string, trace: RecordedRun) {
   await runs(root).insert(workspace, trace.id, trace);
+  await publish(root, workspace, "run.recorded", trace.id, { run: trace });
+}
+
+/**
+ * One page of the workspace's runs, newest first: at most `limit` (default 50, at most 200), continuing after the
+ * cursor an earlier page returned. `next` is the cursor for the following page, or null on the last one.
+ */
+export async function listRunsPage(root: string, workspace: string, page: { after?: string; limit?: number } = {}) {
+  const limit = Math.min(Math.max(1, Math.trunc(page.limit ?? 50)), 200);
+  const entries = await runs(root).page(workspace, { ...(page.after ? { after: page.after } : {}), limit: limit + 1 });
+  return { runs: entries.slice(0, limit).map(({ record }) => record), next: entries.length > limit ? entries[limit - 1].cursor : null };
 }
 
 /** The workspace's runs, newest first. */

@@ -172,13 +172,14 @@ function migrations(kind: SqlKind): Record<string, Migration> {
 }
 
 /**
- * Brings the database up to date. Safe when several processes start at once: Kysely's migrator takes a lock (an
+ * Brings the database up to date and returns the names of the migrations it applied. Safe when several processes start at once: Kysely's migrator takes a lock (an
  * advisory or application lock on Postgres, MySQL and SQL Server; the write lock on SQLite) before applying anything.
  */
-export async function migrateSql(db: Kysely<unknown>, kind: SqlKind) {
+export async function migrateSql(db: Kysely<unknown>, kind: SqlKind, schema?: string): Promise<string[]> {
   const migrator = new Migrator({
     db, provider: { getMigrations: async () => migrations(kind) },
     migrationTableName: t("migrations"), migrationLockTableName: t("migrations_lock"),
+    ...(schema ? { migrationTableSchema: schema } : {}),
   });
   const { error, results } = await migrator.migrateToLatest();
   if (error) {
@@ -186,6 +187,7 @@ export async function migrateSql(db: Kysely<unknown>, kind: SqlKind) {
     throw new ToolError("store_migration_failed", "Unable to update the database" + (failed ? " (" + failed + ")" : "") + ": "
       + (error instanceof Error ? error.message : String(error)));
   }
+  return (results ?? []).filter((result) => result.status === "Success").map((result) => result.migrationName);
 }
 
 /** The names of the migrations this version of Mivu applies, in order. */

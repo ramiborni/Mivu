@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ToolError } from "./http-tool";
 import { collections, records, serialized } from "./records";
+import { publish } from "./events";
 import type { replaySkill } from "./skill-replay";
 import type { DocumentRepository } from "./store/types";
 
@@ -60,13 +61,15 @@ export function openSkillStore(root: string, workspace: string) {
         return proposal ? [{ skill: deployment.skill, proposalId: proposal.id, revision: proposal.revision!, draft: proposal.draft }] : [];
       });
     },
-    propose(skill: string, draft: string, correction: string, actor: string) {
-      return serialized(root, workspace, area, async (documents) => {
+    async propose(skill: string, draft: string, correction: string, actor: string) {
+      const proposed = await serialized(root, workspace, area, async (documents) => {
         const proposal: Proposal = { id: randomUUID(), workspace, skill, draft, correction, proposedBy: actor, proposedAt: new Date().toISOString(),
           baseRevision: latestRevision(await listed<Proposal>(documents, collections.proposals), skill), revision: null, status: "pending",
           decidedBy: null, decidedAt: null, decisionNote: null };
         return { writes: [{ op: "insert", collection: collections.proposals, workspace, id: proposal.id, record: proposal }], result: proposal };
       });
+      await publish(root, workspace, "skill.decided", proposed.id, { decision: "proposed", proposal: proposed });
+      return proposed;
     },
     /** Replaces a pending proposal's draft (a reviewer removing a highlighted value). Earlier replays no longer match it. */
     async reviseDraft(id: string, draft: string) {
@@ -76,26 +79,28 @@ export function openSkillStore(root: string, workspace: string) {
       });
       return found(revised);
     },
-    decide(id: string, decision: Decision, actor: string, note: string | null) {
-      return serialized(root, workspace, area, async (documents) => {
+    async decide(id: string, decision: Decision, actor: string, note: string | null) {
+      const { proposal: result, changed } = await serialized(root, workspace, area, async (documents) => {
         const all = await listed<Proposal>(documents, collections.proposals);
         const proposal = found(all.find((item) => item.id === id));
-        if (proposal.status === decision) return { writes: [], result: proposal };
+        if (proposal.status === decision) return { writes: [], result: { proposal, changed: false } };
         if (proposal.status !== "pending") throw new ToolError("skill_already_decided", "The proposal already has a different decision.");
         if (decision === "approved" && latestRevision(all, proposal.skill) !== proposal.baseRevision) {
           throw new ToolError("stale_skill_proposal", "A newer skill revision exists. Submit a fresh proposal.");
         }
         const decided: Proposal = { ...proposal, status: decision, revision: decision === "approved" ? proposal.baseRevision + 1 : null,
           decidedBy: actor, decidedAt: new Date().toISOString(), decisionNote: note };
-        return { writes: [{ op: "put", collection: collections.proposals, workspace, id, record: decided }], result: decided };
+        return { writes: [{ op: "put", collection: collections.proposals, workspace, id, record: decided }], result: { proposal: decided, changed: true } };
       });
+      if (changed) await publish(root, workspace, "skill.decided", id, { decision, proposal: result });
+      return result;
     },
     async saveReplay(report: Replay) {
       await show(report.proposalId);
       await replayReports.insert(workspace, report.id, report);
     },
-    deploy(id: string, actor: string, rollback = false) {
-      return serialized(root, workspace, area, async (documents) => {
+    async deploy(id: string, actor: string, rollback = false) {
+      const { deployed, changed } = await serialized(root, workspace, area, async (documents) => {
         const all = await listed<Proposal>(documents, collections.proposals);
         const requested = found(all.find((item) => item.id === id));
         const history = (await listed<Deployment>(documents, collections.deployments)).filter((item) => item.skill === requested.skill);
@@ -115,12 +120,17 @@ export function openSkillStore(root: string, workspace: string) {
           throw new ToolError("skill_replay_required", "The exact proposal needs a passing replay before promotion.");
         }
         const deployment: Deployment = { skill: proposal.skill, proposalId: proposal.id, replayId: replay.id, actor, deployedAt: new Date().toISOString() };
+        const changed = previous?.proposalId !== proposal.id;
         return {
-          writes: previous?.proposalId === proposal.id ? []
-            : [{ op: "insert", collection: collections.deployments, workspace, id: randomUUID(), record: deployment }],
-          result: { workspace, skill: proposal.skill, proposalId: proposal.id, revision: proposal.revision, replayId: replay.id },
+          writes: changed ? [{ op: "insert", collection: collections.deployments, workspace, id: randomUUID(), record: deployment }] : [],
+          result: { changed, deployed: { workspace, skill: proposal.skill, proposalId: proposal.id, revision: proposal.revision, replayId: replay.id } },
         };
       });
+      if (changed) {
+        await publish(root, workspace, "skill.decided", deployed.proposalId, { decision: rollback ? "rolled_back" : "promoted",
+          skill: deployed.skill, proposalId: deployed.proposalId, revision: deployed.revision, by: actor });
+      }
+      return deployed;
     },
   };
 }

@@ -15,8 +15,10 @@ import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, 
 import { listDraftingJobs } from "./auto-drafting";
 import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, showCorrection, skillHealth } from "./corrections";
 import { draftAfterCorrection, draftFromCorrections, listDrafts, suggestVariations } from "./skill-drafting";
+import { closeStores, migrateStore } from "./store/index";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
+const migrateUsage = "Usage: mivu migrate --root <project> (applies Mivu's migrations to the database MIVU_DATABASE_URL names, or the project's SQLite file)";
 const toolUsage = "Usage: bun run --silent mivu tool call --root <host> <tool> --arg <key=value>";
 const initUsage = "Usage: mivu init --root <project> (--openapi <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply <proposal> --allow <operationId>... [--risk <low|medium|high> --by <reviewer>] [--reviewer-required [--by <reviewer>]] | --sync <file> [--map-bearer <operationId>=<scheme>]... [--json] | --apply-sync <preview> --allow <operationId> --action <add|update|remove|adopt>)";
 const syncActions: readonly SyncAction[] = ["add", "update", "remove", "adopt"];
@@ -28,7 +30,7 @@ const workspacePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root <project> --workspace <workspace> [--note <text>]"
   + " [--suggested-body <json>] [--draft] [--judge] (reject only; --draft and --judge need --note; --judge judges the write's content by the note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
-const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting|skill.drafted>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
+const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting|skill.drafted|run.recorded|action.changed|skill.decided|fact.changed|thread.message|thread.resumed|teach.changed>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
 const memoryUsage = "Usage: mivu memory add <text> --scope <user|workspace> [--user <id>]"
   + " | mivu memory list [--scope <user|workspace>] [--user <id>] [--state <proposed|confirmed|rejected|removed|all>]"
   + " | mivu memory <confirm|reject|remove|history> <id> | mivu memory edit <id> <text> | mivu memory remove --user <id> --all"
@@ -168,6 +170,14 @@ async function init(args: string[]) {
 }
 
 async function main(argv: string[]) {
+  if (argv[0] === "migrate") {
+    const { values } = parseArgs({ args: argv.slice(1), options: { root: { type: "string" } } });
+    if (!values.root) throw new ToolError("invalid_command", migrateUsage);
+    const result = await migrateStore(values.root);
+    console.log(JSON.stringify(result));
+    await closeStores();
+    return;
+  }
   if (argv[0] === "studio") {
     const { values } = parseArgs({ args: argv.slice(1), options: { root: { type: "string" }, port: { type: "string" } } });
     const port = Number(values.port ?? "4310");
@@ -432,7 +442,7 @@ try {
   await main(Bun.argv.slice(2));
 } catch (error) {
   const command = Bun.argv[2];
-  const usage = command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
+  const usage = command === "migrate" ? migrateUsage : command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
     : command === "automation" ? automationUsage : command === "correction" ? correctionUsage : command === "action" ? actionUsage : command === "destination" ? destinationUsage : command === "memory" ? memoryUsage : toolUsage;
   const failure = error instanceof ToolError ? error : new ToolError("command_failed", usage);
   console.error(JSON.stringify({ error: failure.code, message: failure.message, status: failure.status }));

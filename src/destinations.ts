@@ -8,7 +8,10 @@ import type { DestinationRecord, DestinationRepository } from "./store/types";
 
 import { clock } from "./clock";
 
-export const webhookEvents = ["notification.approved", "action.waiting", "skill.drafted"] as const;
+/** Changes to Mivu's data exported as events (see events.ts). */
+export const exportedEvents = ["run.recorded", "action.changed", "skill.decided", "fact.changed",
+  "thread.message", "thread.resumed", "teach.changed"] as const;
+export const webhookEvents = ["notification.approved", "action.waiting", "skill.drafted", ...exportedEvents] as const;
 export type WebhookEvent = (typeof webhookEvents)[number];
 const overlapMs = 24 * 60 * 60 * 1000;
 const destinationName = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -66,7 +69,7 @@ export async function destinationAction(root: string, workspace: string, actor: 
       const url = checkUrl(input.url ?? "", allowPrivate);
       const events = [...new Set(input.events?.length ? input.events : ["notification.approved"])];
       if (events.some((event) => !(webhookEvents as readonly string[]).includes(event))) {
-        throw new ToolError("invalid_destination", "Subscribe to notification.approved, action.waiting or both.");
+        throw new ToolError("invalid_destination", "Subscribe to any of: " + webhookEvents.join(", ") + ".");
       }
       const secret = newSecret();
       const added = await destinations.insert({ workspace, name, url: url.href, events, allowPrivate, secret, previousSecret: null,

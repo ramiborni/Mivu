@@ -9,6 +9,7 @@ import { proposeAction, retryWaitingNotices, writeToolDefinitions } from "./pend
 import { clock } from "./clock";
 import { stringArguments } from "./agent-loop";
 import { withStore } from "./store";
+import { retryExportedEvents } from "./events";
 
 export type AutomationAction = "propose" | "allow" | "activate" | "list" | "jobs" | "tick" | "resume" | "approve" | "reject" | "deliver" | "reconcile" | "route" | "run";
 export type AutomationOptions = {
@@ -241,5 +242,7 @@ export async function retryDueDeliveries(root: string, workspace: string) {
   // action.waiting deliveries have no job; they retry on the same schedule (#44, #45), as do skill.drafted ones (#84).
   results.push(...await retryWaitingNotices(root, workspace));
   results.push(...await retryDraftedNotices(root, workspace));
+  // Exported changes (runs, actions, skill decisions, facts…) retry the same way.
+  results.push(...await retryExportedEvents(root, workspace));
   return results;
 }
