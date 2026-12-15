@@ -62,11 +62,14 @@ export type Cost = { inputTokens: number; outputTokens: number; usd: number | nu
 export type Round = {
   draft: string; passed: boolean; violations: string[];
   size: { before: number; after: number; change: number; growth: number | null };
-  cases: { fix: CaseResult | null; variations: CaseResult[]; heldOut: HeldOutResult[] };
+  /** `fixes`: the fix cases of the other corrections when a draft comes from several (#83). */
+  cases: { fix: CaseResult | null; fixes?: CaseResult[]; variations: CaseResult[]; heldOut: HeldOutResult[] };
   cost: Cost;
 };
 export type DraftRecord = {
   id: string; workspace: string; correctionId: string; status: "proposed" | "no_pass"; proposalId: string | null;
+  /** Every correction the draft came from, `correctionId` first; absent for a draft from one correction. */
+  correctionIds?: string[];
   skill: string; revises: CorrectedSkill | null; variations: { suggested: Variation[]; accepted: string[] };
   createdBy: string; createdAt: string; model: string; rounds: Round[];
   /** Set when the spending cap stopped the loop after at least one round: the rounds run so far are kept. */
@@ -83,11 +86,14 @@ export type DraftOptions = {
 export type DraftContext = {
   root: string; workspace: string; correction: Correction; skill: string; base: { ref: CorrectedSkill; draft: string } | null;
   trace: { question: string; steps: Step[]; answer: string | null; today?: string };
-  fixCase: { id: "fix"; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: Expectation; facts?: RecordedFact[] };
+  fixCase: { id: string; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: Expectation; facts?: RecordedFact[] };
   variations: Variation[]; heldOut: { schemaVersion: 2; cases: unknown[] } | null;
   /** The held-out file the operator named, if any: saved reads of its cases go back into it. */
   heldOutFile?: string;
+  /** The other corrections of a draft from several (#83), each with its own fix case (`fix-2`, `fix-3`, ...). */
+  others?: OtherCorrection[];
 };
+type OtherCorrection = Pick<DraftContext, "correction" | "trace" | "fixCase">;
 
 function open(root: string) {
   const db = new Database(join(root, ".mivu", "operations.sqlite"), { create: true });
@@ -240,8 +246,12 @@ function draftMessages(context: DraftContext, accepted: Variation[], failures: F
     "Run steps:\n" + JSON.stringify(context.trace.steps.map((step) => ({ tool: step.tool, args: step.args, status: step.status,
       ...(step.status === "completed" ? { result: step.result } : step.status === "failed" ? { error: step.error } : {}) }))).slice(0, 8_000),
     "Run answer:\n" + (context.trace.answer ?? "(none)"),
+    ...(context.others ?? []).map((other, index) => "Correction " + (index + 2) + " (" + other.correction.source + "):\n"
+      + (other.correction.correction ?? "(no reason given)") + "\nIts run question:\n" + other.trace.question
+      + "\nIts run answer:\n" + (other.trace.answer ?? "(none)")),
     "Test cases the skill must pass:\n" + [context.fixCase, ...accepted].map((item) => "- " + item.question).join("\n")
-      + "\nExpectation: " + JSON.stringify(context.fixCase.expect),
+      + "\nExpectation: " + JSON.stringify(context.fixCase.expect)
+      + (context.others ?? []).map((other) => "\n- " + other.fixCase.question + "\nExpectation: " + JSON.stringify(other.fixCase.expect)).join(""),
     ...(failures.length ? ["The previous draft failed these cases:\n" + JSON.stringify(failures).slice(0, 8_000)] : []),
     current ? "Current text of skill \"" + context.skill + "\" (revise it):\n" + current : "Write a new skill \"" + context.skill + "\".",
     "Limit: at most " + limit + " characters.",
@@ -296,16 +306,26 @@ export async function draftRound(context: DraftContext, input: {
   const cases: Round["cases"] = { fix: null, variations: [], heldOut: [] };
   if (!violations.length) {
     const revision = { id: "draft", skill: context.skill, baseRevision: context.base?.ref.revision ?? 0, revision: null, draft };
+    const others = context.others ?? [];
     const replay = await replayCaseSet(context.root, context.workspace, revision, { schemaVersion: 2, cases: [
-      context.fixCase, ...input.accepted.map((item) => ({ ...context.fixCase, id: item.id, question: item.question })),
+      context.fixCase, ...others.map((other) => other.fixCase),
+      ...input.accepted.map((item) => ({ ...context.fixCase, id: item.id, question: item.question })),
     ] }, input.model);
     stopOnBudget(replay);
-    // Reads saved by the fix case or a variation join the fix case, which the variations share, for later rounds too.
-    const reads = Object.values(replay.fetched as FetchedReads).flat();
+    // Reads saved by a fix case stay with it; a variation's reads join the first fix case, which the variations share.
+    const fetched = replay.fetched as FetchedReads;
+    for (const other of others) {
+      const reads = fetched[other.fixCase.id] ?? [];
+      other.fixCase.fixtures = mergeFixtures(other.fixCase.fixtures, reads);
+      saveCorrectionReads(context.root, context.workspace, other.correction.id, reads);
+    }
+    const otherIds = new Set(others.map((other) => other.fixCase.id));
+    const reads = Object.entries(fetched).filter(([id]) => !otherIds.has(id)).flatMap(([, items]) => items);
     context.fixCase.fixtures = mergeFixtures(context.fixCase.fixtures, reads);
     saveCorrectionReads(context.root, context.workspace, context.correction.id, reads);
     cases.fix = result(replay.cases[0]);
-    cases.variations = replay.cases.slice(1).map(result);
+    if (others.length) cases.fixes = replay.cases.slice(1, 1 + others.length).map(result);
+    cases.variations = replay.cases.slice(1 + others.length).map(result);
     if (context.heldOut) {
       const held = await replayCaseSet(context.root, context.workspace, revision, context.heldOut, input.model, { requireRequester: true });
       stopOnBudget(held);
@@ -322,13 +342,14 @@ export async function draftRound(context: DraftContext, input: {
         failures: { before: row.baseline.failures ?? [], after: row.candidate.failures ?? [] }, ...(row.caseError ? { error: row.caseError } : {}) }));
     }
   }
-  const passed = !violations.length && !!cases.fix?.candidatePassed && cases.variations.every((item) => item.candidatePassed);
+  const passed = !violations.length && !!cases.fix?.candidatePassed && (cases.fixes ?? []).every((item) => item.candidatePassed)
+    && cases.variations.every((item) => item.candidatePassed);
   return { draft, passed, violations, size, cases, cost: input.cost() };
 }
 
 /** The fix and variation cases a round failed, as input for the next round. Held-out cases are never included. */
 export function failingCases(round: Round): FailingCase[] {
-  return [round.cases.fix, ...round.cases.variations].filter((item): item is CaseResult => !!item && !item.candidatePassed && !item.error)
+  return [round.cases.fix, ...round.cases.fixes ?? [], ...round.cases.variations].filter((item): item is CaseResult => !!item && !item.candidatePassed && !item.error)
     .map(({ id, question, failures, answer, steps }) => ({ id, question, failures, answer, steps }));
 }
 
@@ -353,11 +374,37 @@ export async function suggestVariations(root: string, workspace: string, actor: 
  */
 export async function draftFromCorrection(root: string, workspace: string, actor: SkillActor, correctionId: string,
   options: DraftOptions = {}): Promise<DraftRecord> {
-  const correction = showCorrection(root, workspace, correctionId);
-  authorize(correction, actor); // Before any model call: a rejection without the draft flag never reaches the model.
+  return draftFromCorrections(root, workspace, actor, [correctionId], options);
+}
+
+/**
+ * Drafts one skill from one or more corrections (#83). Several corrections must be on the same skill revision; each
+ * becomes a fix case (`fix`, `fix-2`, ...) that every round must pass, no variations are suggested, and the proposal's
+ * promotion gate and held-out set cover all of them. One correction drafts exactly as in 0.3.
+ */
+export async function draftFromCorrections(root: string, workspace: string, actor: SkillActor, correctionIds: string[],
+  options: DraftOptions & { proposedBy?: string } = {}): Promise<DraftRecord> {
+  if (!correctionIds.length || new Set(correctionIds).size !== correctionIds.length) {
+    throw new ToolError("invalid_request", "Supply one or more different correction IDs.");
+  }
+  const [correctionId] = correctionIds;
+  const corrections = correctionIds.map((id) => showCorrection(root, workspace, id));
+  // Before any model call: a rejection without the draft flag never reaches the model.
+  for (const item of corrections) authorize(item, actor);
+  const [correction, ...rest] = corrections;
+  if (rest.length && (options.accept?.length || rest.some((item) => !item.skill || !correction.skill
+    || item.skill.skill !== correction.skill.skill || item.skill.proposalId !== correction.skill.proposalId))) {
+    throw new ToolError("invalid_request", "A draft from several corrections needs them all on the same skill revision, with no variations.");
+  }
   const context = await loadContext(root, workspace, correction, options.heldOut);
+  const others: OtherCorrection[] = [];
+  for (const [index, item] of rest.entries()) {
+    const other = await loadContext(root, workspace, item);
+    others.push({ correction: item, trace: other.trace, fixCase: { ...other.fixCase, id: "fix-" + (index + 2) } });
+  }
+  if (others.length) context.others = others;
   const { model, cost } = meteredModel();
-  const { variations } = await suggestVariations(root, workspace, actor, correctionId, model);
+  const { variations } = rest.length ? { variations: [] as Variation[] } : await suggestVariations(root, workspace, actor, correctionId, model);
   const unknown = (options.accept ?? []).filter((id) => !variations.some((item) => item.id === id));
   if (unknown.length) throw new ToolError("invalid_request", "Accept only suggested variation IDs: " + unknown.join(", ") + " is not one.");
   const accepted = variations.filter((item) => options.accept?.includes(item.id));
@@ -389,13 +436,16 @@ export async function draftFromCorrection(root: string, workspace: string, actor
   if (round.passed) {
     const store = openSkillStore(root, workspace);
     try {
-      proposalId = store.propose(context.skill, round.draft,
-        ("Drafted from correction " + correction.id + ": " + (correction.correction ?? "rejected " + correction.operation)).slice(0, 4_000), actor.id).id;
+      const summary = rest.length
+        ? "Drafted from " + corrections.length + " corrections: " + corrections.map((item) => item.id + ": " + (item.correction ?? "rejected " + item.operation)).join("; ")
+        : "Drafted from correction " + correction.id + ": " + (correction.correction ?? "rejected " + correction.operation);
+      proposalId = store.propose(context.skill, round.draft, summary.slice(0, 4_000), options.proposedBy ?? actor.id).id;
     } finally { store.close(); }
-    recordLearning(root, workspace, { proposalId, correctionId, draft: round.draft, steps: context.trace.steps, fixCase: context.fixCase });
+    recordLearning(root, workspace, { proposalId, correctionId, draft: round.draft, steps: context.trace.steps, fixCase: context.fixCase,
+      ...(others.length ? { more: others.map((other) => ({ correctionId: other.correction.id, steps: other.trace.steps, fixCase: other.fixCase })) } : {}) });
   }
   const record: DraftRecord = {
-    id: randomUUID(), workspace, correctionId, status: round.passed ? "proposed" : "no_pass", proposalId,
+    id: randomUUID(), workspace, correctionId, ...(rest.length ? { correctionIds } : {}), status: round.passed ? "proposed" : "no_pass", proposalId,
     skill: context.skill, revises: context.base?.ref ?? null, variations: { suggested: variations, accepted: accepted.map(({ id }) => id) },
     createdBy: actor.id, createdAt: new Date(clock.now()).toISOString(), model: model.model, rounds,
     ...(stopped ? { stopped } : {}),
@@ -409,7 +459,7 @@ export async function draftFromCorrection(root: string, workspace: string, actor
 export function listDrafts(root: string, workspace: string, filter: { correctionId?: string; proposalId?: string } = {}): DraftRecord[] {
   return withDb(root, (db) => db.query<{ record: string }, [string]>("SELECT record FROM skill_drafts WHERE workspace = ? ORDER BY rowid DESC")
     .all(workspace).map(({ record }) => JSON.parse(record) as DraftRecord)
-    .filter((record) => (!filter.correctionId || record.correctionId === filter.correctionId)
+    .filter((record) => (!filter.correctionId || (record.correctionIds ?? [record.correctionId]).includes(filter.correctionId))
       && (!filter.proposalId || record.proposalId === filter.proposalId)));
 }
 

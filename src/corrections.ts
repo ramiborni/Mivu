@@ -204,7 +204,7 @@ export function correctionsTowardDraft(root: string, workspace: string, revision
     return db.query<{ record: string }, [string]>("SELECT record FROM corrections WHERE workspace = ? ORDER BY rowid").all(workspace)
       .map(({ record }) => JSON.parse(record) as Correction)
       .filter((item) => item.skill?.skill === revision.skill && item.skill.proposalId === revision.proposalId
-        && !item.factId && !drafted.has(item.id));
+        && item.draftRequested && !item.factId && !drafted.has(item.id));
   } finally { db.close(); }
 }
 

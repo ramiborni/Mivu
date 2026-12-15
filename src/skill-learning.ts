@@ -24,7 +24,16 @@ import type { openSkillStore } from "./skill-store";
 type Store = ReturnType<typeof openSkillStore>;
 export type FixCase = { id: string; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: unknown; facts?: unknown[] };
 export type Highlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
-export type Learning = { proposalId: string; correctionId: string; fixCase: FixCase; highlights: Highlight[] };
+export type Learning = {
+  proposalId: string; correctionId: string; fixCase: FixCase; highlights: Highlight[];
+  /** A draft from several corrections (#83): every fix case, `fixCase` first. Absent when there is only one. */
+  fixCases?: FixCase[]; correctionIds?: string[];
+};
+
+/** Every fix case of a learning record: the gate and the held-out set cover all of them. */
+export function fixCasesOf(record: Learning): FixCase[] {
+  return record.fixCases ?? [record.fixCase];
+}
 
 /** The operator's held-out case file for a workspace, unless another file is named. */
 const heldOutPath = (root: string, workspace: string) => join(root, ".mivu", "held-out", workspace + ".json");
@@ -70,10 +79,14 @@ export function traceValues(steps: Step[]): { value: string; source: string }[] 
 }
 
 /** Records the fix case and the highlighted values of a proposal drafted from a correction. */
-export function recordLearning(root: string, workspace: string, input: { proposalId: string; correctionId: string; draft: string; steps: Step[]; fixCase: FixCase }) {
-  const highlights: Highlight[] = traceValues(input.steps).filter(({ value }) => input.draft.includes(value))
+export function recordLearning(root: string, workspace: string, input: { proposalId: string; correctionId: string; draft: string; steps: Step[];
+  fixCase: FixCase; more?: { correctionId: string; steps: Step[]; fixCase: FixCase }[] }) {
+  const more = input.more ?? [];
+  const highlights: Highlight[] = traceValues([...input.steps, ...more.flatMap((item) => item.steps)]).filter(({ value }) => input.draft.includes(value))
     .map(({ value, source }, index) => ({ id: "h" + (index + 1), value, source, decision: null, decidedBy: null }));
-  const record: Learning = { proposalId: input.proposalId, correctionId: input.correctionId, fixCase: input.fixCase, highlights };
+  const record: Learning = { proposalId: input.proposalId, correctionId: input.correctionId, fixCase: input.fixCase, highlights,
+    ...(more.length ? { fixCases: [input.fixCase, ...more.map((item) => item.fixCase)],
+      correctionIds: [input.correctionId, ...more.map((item) => item.correctionId)] } : {}) };
   withDb(root, (db) => db.run("INSERT OR REPLACE INTO skill_learning (proposalId, workspace, record) VALUES (?, ?, ?)",
     [input.proposalId, workspace, JSON.stringify(record)]));
   return record;
@@ -147,9 +160,9 @@ export function checkApproval(root: string, workspace: string, store: Store, pro
       + open.map((item) => item.id + " " + JSON.stringify(item.value)).join(", ") + ".");
   }
   if (record.highlights.some((item) => item.decision === "remove")) {
-    const fix = latestExactReplay(store, proposalId)?.cases.find((row) => row.id === record.fixCase.id);
-    if (!fix?.candidatePassed) {
-      throw new ToolError("skill_replay_required", "A value was removed: replay the edited draft (mivu skill replay <id>) and pass the fix case before approval.");
+    const rows = latestExactReplay(store, proposalId)?.cases ?? [];
+    if (!fixCasesOf(record).every((fix) => rows.find((row) => row.id === fix.id)?.candidatePassed)) {
+      throw new ToolError("skill_replay_required", "A value was removed: replay the edited draft (mivu skill replay <id>) and pass every fix case before approval.");
     }
   }
 }
@@ -206,14 +219,15 @@ export async function saveHeldOutReads(root: string, workspace: string, fetched:
   if (Object.keys(forFile).length) await saveReadsToFile(path, forFile);
 }
 
-/** Saves reads a replay performed for a proposal's fix case into its learning record. */
-export function saveFixCaseReads(root: string, workspace: string, proposalId: string, reads: FetchedReads[string] | undefined) {
-  if (!reads?.length) return;
+/** Saves reads a replay performed for a proposal's fix cases into its learning record. */
+export function saveFixCaseReads(root: string, workspace: string, proposalId: string, fetched: FetchedReads) {
+  if (!Object.values(fetched).some((reads) => reads?.length)) return;
   withDb(root, (db) => db.transaction(() => {
     const row = db.query<{ record: string }, [string, string]>("SELECT record FROM skill_learning WHERE workspace = ? AND proposalId = ?").get(workspace, proposalId);
     if (!row) return;
     const record = JSON.parse(row.record) as Learning;
-    record.fixCase.fixtures = mergeFixtures(record.fixCase.fixtures, reads);
+    for (const fix of fixCasesOf(record)) if (fetched[fix.id]?.length) fix.fixtures = mergeFixtures(fix.fixtures, fetched[fix.id]);
+    if (record.fixCases) record.fixCase = record.fixCases[0];
     db.run("UPDATE skill_learning SET record = ? WHERE workspace = ? AND proposalId = ?", [JSON.stringify(record), workspace, proposalId]);
   })());
 }
@@ -224,10 +238,13 @@ export async function replayLearned(root: string, workspace: string, store: Stor
   if (!record) throw new ToolError("invalid_command", "Supply --cases: this proposal was not drafted from a correction.");
   const proposal = store.show(proposalId);
   const held = await heldOutCases(root, workspace);
-  const report = await replayCaseSet(root, workspace, proposal, { schemaVersion: 2, cases: [record.fixCase, ...(held?.cases ?? [])] }, openModel(),
+  const fixes = fixCasesOf(record);
+  const report = await replayCaseSet(root, workspace, proposal, { schemaVersion: 2, cases: [...fixes, ...(held?.cases ?? [])] }, openModel(),
     { requireRequester: true });
-  const { [record.fixCase.id]: fixReads, ...heldReads } = report.fetched;
-  saveFixCaseReads(root, workspace, proposalId, fixReads);
+  const fixIds = new Set(fixes.map(({ id }) => id));
+  const fetched = report.fetched as FetchedReads;
+  const heldReads = Object.fromEntries(Object.entries(fetched).filter(([id]) => !fixIds.has(id)));
+  saveFixCaseReads(root, workspace, proposalId, Object.fromEntries(Object.entries(fetched).filter(([id]) => fixIds.has(id))));
   await saveHeldOutReads(root, workspace, heldReads);
   store.saveReplay(report as never);
   return report;
@@ -243,23 +260,24 @@ export async function checkPromotion(root: string, workspace: string, store: Sto
   const replay = latestExactReplay(store, proposalId);
   const held = (await heldOutCases(root, workspace))?.cases.map((item) => (item as { id: string }).id) ?? [];
   const ids = new Set(replay?.cases.map((row) => row.id) ?? []);
-  const missing = [record.fixCase.id, ...held].filter((id) => !ids.has(id));
+  const fixIds = fixCasesOf(record).map(({ id }) => id);
+  const missing = [...fixIds, ...held].filter((id) => !ids.has(id));
   if (!replay || missing.length) {
     throw new ToolError("skill_replay_required", "Replay the exact draft on its fix case and held-out cases (mivu skill replay <id>) before promotion"
       + (replay ? "; not replayed: " + missing.join(", ") : "") + ".");
   }
-  const failing = replay.cases.filter((row) => row.id === record.fixCase.id ? !row.candidatePassed : held.includes(row.id) && row.baselinePassed && !row.candidatePassed)
-    .map((row) => row.id === record.fixCase.id ? "fix case " + row.id + " fails" : "held-out case " + row.id + " regresses");
+  const failing = replay.cases.filter((row) => fixIds.includes(row.id) ? !row.candidatePassed : held.includes(row.id) && row.baselinePassed && !row.candidatePassed)
+    .map((row) => fixIds.includes(row.id) ? "fix case " + row.id + " fails" : "held-out case " + row.id + " regresses");
   if (failing.length) throw new ToolError("skill_promotion_refused", "Promotion refused: " + failing.join(", ") + ".");
 }
 
-/** After promotion the fix case joins the held-out set, under an ID unique to the proposal. */
+/** After promotion every fix case joins the held-out set, under an ID unique to the proposal (and to the case, when several). */
 export function retainFixCase(root: string, workspace: string, proposalId: string) {
   const record = learningOf(root, workspace, proposalId);
   if (!record) return;
-  const id = "fix-" + proposalId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
-  withDb(root, (db) => db.run("INSERT OR IGNORE INTO held_out_cases (id, workspace, record) VALUES (?, ?, ?)",
-    [id, workspace, JSON.stringify({ ...record.fixCase, id })]));
+  const base = "fix-" + proposalId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
+  withDb(root, (db) => fixCasesOf(record).forEach((fix, index) => db.run("INSERT OR IGNORE INTO held_out_cases (id, workspace, record) VALUES (?, ?, ?)",
+    [index ? base + "-" + (index + 1) : base, workspace, JSON.stringify({ ...fix, id: index ? base + "-" + (index + 1) : base })])));
 }
 
 /** Approve with the highlight gate. */
