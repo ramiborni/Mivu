@@ -7,7 +7,8 @@ import { project, runJson, withEnv } from "./runtime-harness";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
 import { decidePendingAction, showPendingAction } from "../src/pending-actions";
-import { correctRun, listCorrections, showCorrection, skillHealth } from "../src/corrections";
+import { correctionToFact, correctRun, correctionsTowardDraft, listCorrections, showCorrection, skillHealth } from "../src/corrections";
+import { draftFromCorrection } from "../src/skill-drafting";
 import { openSkillStore } from "../src/skill-store";
 import { startRuntimeServer } from "../src/server";
 import type { ContractApproval } from "../src/binding-registry";
@@ -83,8 +84,9 @@ function promoteSkill(root: string, skill: string, draft: string) {
   try {
     const proposal = store.propose(skill, draft, "Seed.", "lead-a");
     store.decide(proposal.id, "approved", "lead-a", null);
-    store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: 0, candidateRevision: 1,
-      draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
+    const approved = store.show(proposal.id);
+    store.saveReplay({ id: crypto.randomUUID(), workspace: "team-a", proposalId: proposal.id, baseRevision: approved.baseRevision,
+      candidateRevision: approved.revision, draftSha256: createHash("sha256").update(draft).digest("hex"), verdict: "passed" } as never);
     return store.deploy(proposal.id, "lead-a");
   } finally { store.close(); }
 }
@@ -170,8 +172,8 @@ test("skill health counts runs that used each active skill and corrections again
     await runWorkspaceAgent(root, "team-a", contributor, "Is issue 8 stale?");
     correctRun(root, "team-a", contributor, used.id, "It is stale.");
     expect(skillHealth(root, "team-a")).toEqual([
-      { skill: "issue-status", proposalId: expect.any(String), revision: 1, runs: 2, corrections: 1 },
-      { skill: "tone", proposalId: expect.any(String), revision: 1, runs: 0, corrections: 0 },
+      { skill: "issue-status", proposalId: expect.any(String), revision: 1, runs: 2, corrections: 1, towardDraft: { corrections: 1, threshold: 3 } },
+      { skill: "tone", proposalId: expect.any(String), revision: 1, runs: 0, corrections: 0, towardDraft: { corrections: 0, threshold: 3 } },
     ]);
   });
 }, 30_000);
@@ -292,3 +294,41 @@ test("runtime routes correct runs, list corrections and skill health with 0.2 st
     } finally { server.stop(true); }
   });
 }, 60_000);
+
+test("corrections count toward a draft of the exact revision they were made on, until a draft or a fact uses them (#82)", async () => {
+  await withProject(answer, async ({ root, env }) => {
+    // A run with no skill never counts.
+    correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, "Hello")).id, "No skill here.");
+    const first = promoteSkill(root, "issue-status", "Say whether the issue is stale.");
+    const toward = () => skillHealth(root, "team-a").find((item) => item.skill === "issue-status")!.towardDraft;
+    const correct = async (text: string) => correctRun(root, "team-a", contributor, (await runWorkspaceAgent(root, "team-a", contributor, "Is issue 7 stale?")).id, text);
+    const a = await correct("Thirty days idle is stale.");
+    const b = await correct("Thirty days, not forty.");
+    const c = await correct("I am away until March.");
+    expect(toward()).toEqual({ corrections: 3, threshold: 3 });
+
+    // Turned into a fact: no longer counted. Drafted by hand: no longer counted.
+    correctionToFact({ root, workspace: "team-a", actor: reviewer }, c.id, { scope: "user", text: "Dev A is away until March" });
+    await draftFromCorrection(root, "team-a", contributor, b.id);
+    expect(correctionsTowardDraft(root, "team-a", first).map(({ id }) => id)).toEqual([a.id]);
+
+    // A new revision starts the count again: corrections on the old one stay with it.
+    promoteSkill(root, "issue-status", "Say whether the issue is stale. Thirty days idle is stale.");
+    expect(toward()).toEqual({ corrections: 0, threshold: 3 });
+    await correct("Count weekends too.");
+    expect(toward().corrections).toBe(1);
+
+    // Reviewers set the threshold; 0 turns automatic drafting off; members may read it.
+    const cli = async (args: string[], token: string) => {
+      const child = Bun.spawn([process.execPath, "run", "--silent", "mivu", "skill", "threshold", ...args, "--root", root, "--workspace", "team-a"],
+        { cwd: project, env: { ...env, MIVU_SKILLS_TOKEN: token }, stdout: "pipe", stderr: "pipe" });
+      const [exit, out, err] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+      return JSON.parse(exit === 0 ? out : err);
+    };
+    expect(await cli([], "co-dev")).toEqual({ threshold: 3 });
+    expect(await cli(["5"], "co-dev")).toMatchObject({ error: "skill_review_denied" });
+    expect(await cli(["21"], "co-lead")).toMatchObject({ error: "invalid_threshold" });
+    expect(await cli(["0"], "co-lead")).toEqual({ threshold: 0, updatedBy: "lead-a" });
+    expect(toward()).toEqual({ corrections: 1, threshold: 0 });
+  });
+}, 90_000);

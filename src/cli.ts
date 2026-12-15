@@ -12,7 +12,7 @@ import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 import { destinationAction, type DestinationAction } from "./destinations";
 import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, resolveFactHighlight, type FactScope, type FactState } from "./memory";
-import { correctionToFact, correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
+import { correctionToFact, correctRun, draftThreshold, listCorrections, setDraftThreshold, showCorrection, skillHealth } from "./corrections";
 import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
 
@@ -343,6 +343,16 @@ async function main(argv: string[]) {
     if (!values.root || !values.workspace || !workspacePattern.test(values.workspace)) throw new ToolError("invalid_command", skillUsage);
     await authorizeSkillActor(values.root, values.workspace);
     console.log(JSON.stringify(skillHealth(values.root, values.workspace)));
+    return;
+  }
+  if (argv[0] === "skill" && argv[1] === "threshold") {
+    // Shows the workspace's automatic drafting threshold, or (reviewers) sets it: 0 turns automatic drafting off (#82).
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: { root: { type: "string" }, workspace: { type: "string" } } });
+    if (!values.root || !values.workspace || !workspacePattern.test(values.workspace) || positionals.length > 1) throw new ToolError("invalid_command", skillUsage);
+    const actor = await authorizeSkillActor(values.root, values.workspace);
+    console.log(JSON.stringify(positionals.length
+      ? setDraftThreshold({ root: values.root, workspace: values.workspace, actor }, positionals[0])
+      : { threshold: draftThreshold(values.root, values.workspace) }));
     return;
   }
   if (argv[0] === "run" && argv[1] === "correct") {
