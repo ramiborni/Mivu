@@ -36,6 +36,9 @@ export function memoryLimits() {
     userFacts: read("MIVU_MEMORY_MAX_USER_FACTS", 100),
     workspaceFacts: read("MIVU_MEMORY_MAX_WORKSPACE_FACTS", 300),
     proposed: read("MIVU_MEMORY_MAX_PROPOSED", 50),
+    /** Per scope (user, workspace): how many confirmed facts, and how many characters of them, one prompt carries. */
+    promptFacts: read("MIVU_MEMORY_PROMPT_FACTS", 25),
+    promptChars: read("MIVU_MEMORY_PROMPT_CHARS", 2_000),
   };
 }
 
@@ -215,8 +218,37 @@ export function eraseUserFacts({ root, workspace, actor }: WorkspaceContext, use
     const ids = db.query<{ id: string }, [string, string]>("SELECT id FROM memory_facts WHERE workspace = ? AND scope = 'user' AND userId = ?")
       .all(workspace, userId).map(({ id }) => id);
     db.run("DELETE FROM memory_facts WHERE workspace = ? AND scope = 'user' AND userId = ?", [workspace, userId]);
+    scrubRecorded(db, workspace, new Set(ids));
     return { userId, erased: ids };
   });
+}
+
+/**
+ * Records that may hold a copy of a fact's text: run traces, and the replay cases built from them (draft records,
+ * learning records, held-out cases). Each is a JSON column keyed by workspace.
+ */
+const recordedFactColumns = [["agent_runs", "trace"], ["skill_drafts", "record"], ["skill_learning", "record"], ["held_out_cases", "record"]] as const;
+
+/** Replaces every recorded copy of the given facts with `{ id, scope, removed: true }`, so only their IDs remain. */
+function scrubRecorded(db: Database, workspace: string, ids: ReadonlySet<string>) {
+  if (!ids.size) return;
+  const tables = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => name));
+  const scrub = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(scrub);
+    if (!value || typeof value !== "object") return value;
+    const record = value as Record<string, unknown>;
+    if (typeof record.id === "string" && ids.has(record.id) && "text" in record) return { id: record.id, scope: record.scope, removed: true };
+    return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, scrub(item)]));
+  };
+  for (const [table, column] of recordedFactColumns) {
+    if (!tables.has(table)) continue;
+    const rows = db.query<{ rowid: number; value: string }, [string]>(
+      `SELECT rowid, ${column} AS value FROM ${table} WHERE workspace = ? AND ${column} LIKE '%"fact-%'`).all(workspace);
+    for (const row of rows) {
+      if (![...ids].some((id) => row.value.includes(id))) continue;
+      db.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, [JSON.stringify(scrub(JSON.parse(row.value))), row.rowid]);
+    }
+  }
 }
 
 export type FactFilter = { scope?: FactScope; user?: string; state?: FactState | "all" };
@@ -253,4 +285,34 @@ export function confirmedFactsFor(root: string, workspace: string, userId: strin
     const facts = newestFirst(rows).map(show);
     return { user: facts.filter((fact) => fact.scope === "user"), workspace: facts.filter((fact) => fact.scope === "workspace") };
   } finally { db.close(); }
+}
+
+/** A fact as recorded with a run or a replay case. An erased fact keeps only its ID and scope, marked removed. */
+export type RecordedFact = { id?: string; scope: FactScope; text: string } | { id: string; scope: FactScope; removed: true };
+
+/**
+ * The confirmed facts one run by `userId` carries in its prompt: per scope, newest first, up to the configured number of
+ * facts and characters. Returns the included facts (to record with the run) and how many were left out per scope.
+ */
+export function promptFacts(root: string, workspace: string, userId: string) {
+  const { promptFacts: maxFacts, promptChars: maxChars } = memoryLimits();
+  const { user, workspace: shared } = confirmedFactsFor(root, workspace, userId);
+  const take = (facts: Fact[]) => {
+    const included: RecordedFact[] = [];
+    let used = 0;
+    for (const fact of facts) {
+      if (included.length >= maxFacts || used + fact.text.length > maxChars) break;
+      included.push({ id: fact.id, scope: fact.scope, text: fact.text });
+      used += fact.text.length;
+    }
+    return { included, leftOut: facts.length - included.length };
+  };
+  const users = take(user);
+  const workspaces = take(shared);
+  return { facts: [...users.included, ...workspaces.included], leftOut: { user: users.leftOut, workspace: workspaces.leftOut } };
+}
+
+/** The facts a prompt shows from a recorded list: removed (erased) facts are skipped, since their text is gone. */
+export function shownFacts(facts: readonly RecordedFact[] | undefined) {
+  return (facts ?? []).flatMap((fact) => "text" in fact ? [{ scope: fact.scope, text: fact.text }] : []);
 }

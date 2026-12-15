@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { agentMessages, runAgentLoop, type LoopOutcome, type Step, type WriteSkipped } from "./agent-loop";
+import { promptFacts, shownFacts } from "./memory";
 import { openHttpToolSession, ToolError } from "./http-tool";
 import { openModel, type ModelUsage } from "./model";
 import { openOperations } from "./operations";
@@ -57,7 +58,10 @@ export async function runWorkspaceAgent(
   const { review } = options;
   const applied = review?.skillEnabled === false ? [] : deployed;
   let outcome: LoopOutcome;
+  // The confirmed facts this run carries (#79): recorded with the run so a case built from it replays with the same facts.
+  let memory: ReturnType<typeof promptFacts> = { facts: [], leftOut: { user: 0, workspace: 0 } };
   try {
+    memory = promptFacts(root, workspace, actor.id);
     if (review && !isDeepStrictEqual(review.expectedSkills,
       deployed.map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision })))) {
       throw new ToolError("evaluation_skill_changed", "The active skills changed while the evaluation was running.");
@@ -83,7 +87,7 @@ export async function runWorkspaceAgent(
     } : undefined;
     outcome = await runAgentLoop({
       model: openModel(review?.onUsage), tools, writes, dispatch: session.call, workspace, onStep: options.onStep,
-      messages: agentMessages(question, { workspace, skills: applied, today: options.today }),
+      messages: agentMessages(question, { workspace, skills: applied, today: options.today, facts: shownFacts(memory.facts) }),
     });
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
@@ -93,7 +97,7 @@ export async function runWorkspaceAgent(
   const skills: SkillReference[] = usedSkills(applied, reportedSkills)
     .map(({ skill, proposalId, revision }) => ({ skill, proposalId, revision }));
   const trace = { id, workspace, actor: actor.id, mode: "native" as const, startedAt, finishedAt: new Date().toISOString(),
-    question, skills, ...result };
+    question, skills, ...(memory.facts.length || memory.leftOut.user || memory.leftOut.workspace ? { memory } : {}), ...result };
   const operations = openOperations(root, workspace);
   try { operations.saveRun(id, trace); }
   finally { operations.close(); }
