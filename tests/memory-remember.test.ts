@@ -6,6 +6,7 @@ import { project, runJson, withEnv } from "./runtime-harness";
 import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
 import { addFact, decideFact, editFact, listFacts, resolveFactHighlight } from "../src/memory";
+import { correctRun, showCorrection } from "../src/corrections";
 import type { ContractApproval } from "../src/binding-registry";
 
 const sha = "a".repeat(64);
@@ -34,11 +35,12 @@ async function withProject(reply: (turn: Turn) => Reply, run: (root: string, mod
     await mkdir(join(root, ".mivu"));
     await Bun.write(join(root, ".mivu", "skill-policy.json"), JSON.stringify({ schemaVersion: 1, workspaces: { "team-a": [
       { id: "lena", role: "contributor", tokenEnv: "TEST_MR_LENA", hostTokenEnv: "TEST_MR_HOST_TOKEN" },
+      { id: "omar", role: "contributor", tokenEnv: "TEST_MR_OMAR", hostTokenEnv: "TEST_MR_HOST_TOKEN" },
       { id: "lead-a", role: "reviewer", tokenEnv: "TEST_MR_LEAD", hostTokenEnv: "TEST_MR_HOST_TOKEN" },
     ] } }));
     await Bun.write(join(root, ".mivu", "bindings.json"), JSON.stringify({ schemaVersion: 1, tools: { getIssue },
       contractSync: { revision: "r1", approvals: { getIssue: approval } } }));
-    const vars = { TEST_MR_LENA: "mr-lena", TEST_MR_LEAD: "mr-lead", TEST_MR_HOST_TOKEN: "host", TEST_MR_HOST_URL: host.url.origin,
+    const vars = { TEST_MR_LENA: "mr-lena", TEST_MR_OMAR: "mr-omar", TEST_MR_LEAD: "mr-lead", TEST_MR_HOST_TOKEN: "host", TEST_MR_HOST_URL: host.url.origin,
       MIVU_MODEL: "remember-scripted", MIVU_MODEL_API_KEY: "unused", MIVU_MODEL_BASE_URL: model.url };
     await withEnv(vars, () => run(root, model, { ...process.env, ...vars }));
   } finally {
@@ -123,3 +125,29 @@ test("a fact a person types is never highlighted", async () => {
     expect(addFact(ctx(root, lead), { scope: "workspace", text: "Email lena.k@example.com for Platform Core" }).highlights).toBeUndefined();
   });
 }, 30_000);
+
+test("a person turns a correction that is really a fact into a proposed fact, once", async () => {
+  await withProject(rememberer([]), async (root, _model, env) => {
+    const run: any = await runWorkspaceAgent(root, "team-a", lena, "Who reviews issue 7?");
+    const correction = correctRun(root, "team-a", lena, run.id, "I am on leave until March, ask Omar.");
+    const cli = async (args: string[], token: string) => {
+      const child = Bun.spawn([process.execPath, "run", "--silent", "mivu", "correction", ...args, "--root", root, "--workspace", "team-a"],
+        { cwd: project, env: { ...env, MIVU_SKILLS_TOKEN: token }, stdout: "pipe", stderr: "pipe" });
+      const [exit, out, err] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+      return JSON.parse(exit === 0 ? out : err);
+    };
+    // Another member may not, and only a reviewer may make it a workspace fact.
+    expect(await cli(["fact", correction.id, "--scope", "user", "--text", "Lena is on leave until March"], "mr-omar"))
+      .toMatchObject({ error: "correction_denied" });
+    expect(await cli(["fact", correction.id, "--scope", "workspace", "--text", "Ask Omar while Lena is away"], "mr-lena"))
+      .toMatchObject({ error: "correction_denied" });
+    const made = await cli(["fact", correction.id, "--scope", "user", "--text", "Lena is on leave until March"], "mr-lead");
+    expect(made.fact).toMatchObject({ scope: "user", userId: "lena", state: "proposed", text: "Lena is on leave until March",
+      source: { kind: "correction", correctionId: correction.id }, createdBy: "lead-a" });
+    expect(made.correction.factId).toBe(made.fact.id);
+    expect(showCorrection(root, "team-a", correction.id).factId).toBe(made.fact.id);
+    expect(await cli(["fact", correction.id, "--scope", "user", "--text", "Again"], "mr-lena")).toMatchObject({ error: "correction_already_fact" });
+    // Lena confirms the fact about herself.
+    expect(decideFact(ctx(root, lena), made.fact.id, "confirmed").state).toBe("confirmed");
+  });
+}, 60_000);
