@@ -37,7 +37,7 @@ Mivu gives an existing application agents that act with each user's own permissi
 
 0.2 does not include multi-step write plans, OAuth or SSO-issued tokens, or a tagged release.
 
-## 0.3 — learning from corrections, automations that write (on `main`)
+## 0.3 — learning from corrections, automations that write
 
 - **Corrections.** `mivu run correct` (or **Correct this** in Studio) and a rejection's reason, suggested body and draft flag record a correction; every correction is kept as a possible case.
 - **The improve loop.** The workspace model drafts a new skill, or a revision of the active skill the run used, from the correction and the run's trace. Mivu replays it on a fix case and up to 2 variations, feeds failing traces back, and revises for at most 3 rounds. Held-out cases never reach the drafting model. Drafts stay under 16,000 characters and grow at most 20% per revision, and drafting counts toward the spending cap.
@@ -56,11 +56,13 @@ Mivu gives an existing application agents that act with each user's own permissi
 - A webhook attempt is claimed before it is sent, so two runtimes (or a scheduler and a reconcile) never send the same delivery at once, and the attempt count stays exact. A delivery whose sender stopped mid-send retries after a 30-second lease.
 - A public destination is sent to the address that passed the private-address check, so a host name cannot resolve to a public address at the check and a private one at the send.
 
-## Next: 0.4
+## 0.4 — memory and drafting on a threshold (on `main`)
 
-- **Memory.** A store of per-user and per-workspace facts, separate from skills.
-- **Drafting on a threshold.** Start a draft automatically when a skill's corrections pass a threshold, still reviewed before promotion.
-- **The Odoo adapter.** Support hosts without OpenAPI, such as Odoo's RPC API, through the source adapter seam.
+- **Memory.** Facts about a user or the workspace, separate from skills. Confirmed facts are context in each run's prompt and never grant access. A user confirms their own facts and a reviewer the workspace's. The agent proposes facts with the `remember` tool, and a correction can become a fact. Copied tool values are highlighted. Every change is kept in the fact's history, and erasing a user removes their fact text from traces, drafts and held-out cases. Limits are set by the developer.
+- **Drafting on a threshold.** When a skill revision gathers enough corrections (3 by default, set by a reviewer, 0 for off), the scheduler drafts one revision from up to 10 of them. It is credited to `mivu (N corrections)`, announced with a `skill.drafted` webhook, and still replayed, approved and promoted by a person. Failed jobs are not retried. Several corrections can also be drafted together by hand.
+- **Replay** uses the facts a case recorded, never live memory.
+- **Runtime API, all nine SDKs, the CLI and Studio** expose facts, correction to fact, the threshold and drafting jobs. Studio adds a Memory page, proposed facts in the inbox, the facts each run used, and threshold progress in skill health.
+- **Demo:** Gitea (lena's remembered preference shapes her runs only; three corrections start an automatic draft that a reviewer promotes).
 
 ## Before 1.0
 
@@ -69,6 +71,10 @@ Mivu gives an existing application agents that act with each user's own permissi
 - **Server:** packaged builds, shared storage, and a stable protocol once the experimental API settles.
 - Portable agent packages that declare the capabilities they need and map onto another host's operations.
 - Durable execution backends for long-running automations.
+
+## After 1.0
+
+- **The Odoo adapter** (around 1.2 or 1.3). Support hosts without OpenAPI, such as Odoo's RPC API, through the source adapter seam.
 
 The first tagged release is planned close to 0.5.
 
