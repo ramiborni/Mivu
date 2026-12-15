@@ -1,6 +1,7 @@
 import { retryDueDeliveries, runDueJob } from "./automation";
 import { clock } from "./clock";
 import { scheduledWorkspaces } from "./operations";
+import { draftingWorkspaces, runDraftingJob } from "./auto-drafting";
 
 export const defaultSchedulerIntervalMs = 15_000;
 
@@ -15,19 +16,29 @@ export function startScheduler(root: string, intervalMs = defaultSchedulerInterv
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function sweep() {
-    for (const workspace of scheduledWorkspaces(root)) {
+    const scheduled = new Set(scheduledWorkspaces(root));
+    for (const workspace of new Set([...scheduled, ...draftingWorkspaces(root)])) {
       // Webhook deliveries whose stored retry time has come (#44).
       try { await retryDueDeliveries(root, workspace); }
       catch (error) {
         console.error(JSON.stringify({ error: "scheduler_retry_failed", workspace, at: new Date(clock.now()).toISOString(),
           message: error instanceof Error ? error.message : String(error) }));
       }
-      while (!stopped) {
+      while (!stopped && scheduled.has(workspace)) {
         try {
           const result = await runDueJob(root, workspace);
           if ("status" in result && result.status === "idle") break;
         } catch (error) {
           console.error(JSON.stringify({ error: "scheduler_job_failed", workspace, at: new Date(clock.now()).toISOString(),
+            message: error instanceof Error ? error.message : String(error) }));
+          break;
+        }
+      }
+      // Automatic drafting (#84): queue what reached the threshold and run queued jobs, one at a time.
+      while (!stopped) {
+        try { if (!await runDraftingJob(root, workspace)) break; }
+        catch (error) {
+          console.error(JSON.stringify({ error: "scheduler_drafting_failed", workspace, at: new Date(clock.now()).toISOString(),
             message: error instanceof Error ? error.message : String(error) }));
           break;
         }
