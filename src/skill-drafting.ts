@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import type { RecordedFact } from "./memory";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { LoopOutcome, Step } from "./agent-loop";
@@ -82,7 +83,7 @@ export type DraftOptions = {
 export type DraftContext = {
   root: string; workspace: string; correction: Correction; skill: string; base: { ref: CorrectedSkill; draft: string } | null;
   trace: { question: string; steps: Step[]; answer: string | null; today?: string };
-  fixCase: { id: "fix"; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: Expectation };
+  fixCase: { id: "fix"; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: Expectation; facts?: RecordedFact[] };
   variations: Variation[]; heldOut: { schemaVersion: 2; cases: unknown[] } | null;
   /** The held-out file the operator named, if any: saved reads of its cases go back into it. */
   heldOutFile?: string;
@@ -184,7 +185,9 @@ async function loadContext(root: string, workspace: string, correction: Correcti
   const { run, reads } = withDb(root, (db) => ({ run: db.query<{ trace: string }, [string, string]>(
     "SELECT trace FROM agent_runs WHERE workspace = ? AND id = ?").get(workspace, correction.runId), reads: savedReads(db, workspace, correction.id) }));
   if (!run) throw new ToolError("run_not_found", "The corrected run is no longer visible in the workspace.");
-  const trace = JSON.parse(run.trace) as Partial<LoopOutcome> & { startedAt?: string; actor?: string };
+  const trace = JSON.parse(run.trace) as Partial<LoopOutcome> & { startedAt?: string; actor?: string; memory?: { facts?: RecordedFact[] } };
+  // The fix case replays with the facts the corrected run had, not with today's memory (#79).
+  const facts = Array.isArray(trace.memory?.facts) && trace.memory.facts.length ? { facts: trace.memory.facts } : {};
   const steps = Array.isArray(trace.steps) ? trace.steps as Step[] : [];
   const today = typeof trace.startedAt === "string" ? trace.startedAt.slice(0, 10) : undefined;
   // The revision target is fixed by the run: the first active skill it used, else a new skill named after the correction.
@@ -200,7 +203,7 @@ async function loadContext(root: string, workspace: string, correction: Correcti
     skill: correction.skill?.skill ?? "correction-" + correction.id.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12),
     trace: { question, steps, answer: trace.status === "completed" && typeof trace.answer === "string" ? trace.answer : null, today },
     fixCase: { id: "fix", question, ...(today ? { today } : {}), ...(typeof trace.actor === "string" ? { requester: trace.actor } : {}),
-      fixtures: mergeFixtures(fixturesOf(steps), reads as Fixture[]), expect: fixExpectation(correction) },
+      fixtures: mergeFixtures(fixturesOf(steps), reads as Fixture[]), expect: fixExpectation(correction), ...facts },
     variations: [],
   }));
 }

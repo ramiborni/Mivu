@@ -22,7 +22,7 @@ import type { openSkillStore } from "./skill-store";
  */
 
 type Store = ReturnType<typeof openSkillStore>;
-export type FixCase = { id: string; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: unknown };
+export type FixCase = { id: string; question: string; today?: string; requester?: string; fixtures: unknown[]; expect: unknown; facts?: unknown[] };
 export type Highlight = { id: string; value: string; source: string; decision: "keep" | "remove" | null; decidedBy: string | null };
 export type Learning = { proposalId: string; correctionId: string; fixCase: FixCase; highlights: Highlight[] };
 
