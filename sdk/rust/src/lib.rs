@@ -148,6 +148,10 @@ pub struct Capabilities {
     pub destinations: bool,
     #[serde(default, rename = "automationRunNow")]
     pub automation_run_now: bool,
+    #[serde(default)]
+    pub memory: bool,
+    #[serde(default, rename = "autoDrafting")]
+    pub auto_drafting: bool,
 }
 
 /// Talks to one Mivu server with one workspace bearer token.
@@ -425,18 +429,158 @@ impl Client {
     }
 
     /// Drafts a skill from a correction, keeping the accepted variation IDs.
-    pub fn draft_correction(
+    pub fn draft_correction(&self, workspace: &str, id: &str, accept: Option<&[&str]>) -> Result<Value, Error> {
+        self.draft_correction_with(workspace, id, accept, None)
+    }
+
+    /// Like `draft_correction`; `with` names other corrections on the same skill revision to draft
+    /// from together.
+    pub fn draft_correction_with(
         &self,
         workspace: &str,
         id: &str,
         accept: Option<&[&str]>,
+        with: Option<&[&str]>,
     ) -> Result<Value, Error> {
         let mut body = json!({});
         if let Some(accept) = accept {
             body["accept"] = json!(accept);
         }
+        if let Some(with) = with {
+            body["with"] = json!(with);
+        }
         let path = format!("{}/draft", sub_path(workspace, "corrections", id)?);
         self.request("POST", &path, Some(body), true)
+    }
+
+    /// Turns a correction into a fact: a user fact about the run's requester, or (reviewers) a workspace fact.
+    pub fn correction_to_fact(
+        &self,
+        workspace: &str,
+        id: &str,
+        scope: &str,
+        text: &str,
+    ) -> Result<Value, Error> {
+        let path = format!("{}/fact", sub_path(workspace, "corrections", id)?);
+        let body = json!({ "scope": scope, "text": text });
+        self.request("POST", &path, Some(body), true)
+    }
+
+    /// Lists the facts the caller may see, newest first; by default proposed and confirmed ones.
+    pub fn memory(
+        &self,
+        workspace: &str,
+        scope: Option<&str>,
+        user: Option<&str>,
+        state: Option<&str>,
+    ) -> Result<Vec<Value>, Error> {
+        let query: Vec<String> = [("scope", scope), ("user", user), ("state", state)]
+            .iter()
+            .filter_map(|(key, value)| value.map(|value| format!("{key}={}", encode(value))))
+            .collect();
+        let mut path = workspace_path(workspace, "memory")?;
+        if !query.is_empty() {
+            path = format!("{path}?{}", query.join("&"));
+        }
+        self.request("GET", &path, None, true)
+    }
+
+    /// Adds a fact; it is confirmed at once when the caller may confirm it, otherwise proposed.
+    pub fn add_fact(
+        &self,
+        workspace: &str,
+        scope: &str,
+        text: &str,
+        user: Option<&str>,
+    ) -> Result<Value, Error> {
+        let mut body = json!({ "scope": scope, "text": text });
+        if let Some(user) = user {
+            body["user"] = Value::from(user);
+        }
+        self.request(
+            "POST",
+            &workspace_path(workspace, "memory")?,
+            Some(body),
+            true,
+        )
+    }
+
+    /// Shows one fact with its history.
+    pub fn fact(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        self.request("GET", &sub_path(workspace, "memory", id)?, None, true)
+    }
+
+    /// Confirms a proposed fact.
+    pub fn confirm_fact(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        self.fact_verb(workspace, id, "confirm", json!({}))
+    }
+
+    /// Rejects a proposed fact.
+    pub fn reject_fact(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        self.fact_verb(workspace, id, "reject", json!({}))
+    }
+
+    /// Removes a fact from use, keeping its history.
+    pub fn remove_fact(&self, workspace: &str, id: &str) -> Result<Value, Error> {
+        self.fact_verb(workspace, id, "remove", json!({}))
+    }
+
+    /// Changes a fact's text.
+    pub fn edit_fact(&self, workspace: &str, id: &str, text: &str) -> Result<Value, Error> {
+        self.fact_verb(workspace, id, "edit", json!({ "text": text }))
+    }
+
+    /// Keeps or removes a highlighted value on a proposed fact.
+    pub fn resolve_fact_highlight(
+        &self,
+        workspace: &str,
+        id: &str,
+        highlight_id: &str,
+        decision: &str,
+    ) -> Result<Value, Error> {
+        let verb = format!("highlights/{}", encode(highlight_id));
+        self.fact_verb(workspace, id, &verb, json!({ "decision": decision }))
+    }
+
+    /// Erases every fact about a user, history included. The user or a reviewer.
+    pub fn erase_user_facts(&self, workspace: &str, user_id: &str) -> Result<Value, Error> {
+        let path = format!(
+            "{}/users/{}",
+            workspace_path(workspace, "memory")?,
+            encode(user_id)
+        );
+        self.request("DELETE", &path, None, true)
+    }
+
+    /// Reads the workspace's automatic drafting threshold.
+    pub fn draft_threshold(&self, workspace: &str) -> Result<Value, Error> {
+        self.request(
+            "GET",
+            &workspace_path(workspace, "skills/threshold")?,
+            None,
+            true,
+        )
+    }
+
+    /// Sets the drafting threshold: a whole number from 0 (off) to 20. Reviewers only.
+    pub fn set_draft_threshold(&self, workspace: &str, threshold: u32) -> Result<Value, Error> {
+        let body = json!({ "threshold": threshold });
+        self.request(
+            "POST",
+            &workspace_path(workspace, "skills/threshold")?,
+            Some(body),
+            true,
+        )
+    }
+
+    /// Lists the workspace's automatic drafting jobs.
+    pub fn drafting_jobs(&self, workspace: &str) -> Result<Vec<Value>, Error> {
+        self.request(
+            "GET",
+            &workspace_path(workspace, "drafting-jobs")?,
+            None,
+            true,
+        )
     }
 
     /// Lists the drafts made from a correction.
@@ -519,6 +663,17 @@ impl Client {
     pub fn rotate_destination(&self, workspace: &str, name: &str) -> Result<Value, Error> {
         let path = format!("{}/rotate", sub_path(workspace, "destinations", name)?);
         self.request("POST", &path, Some(json!({})), true)
+    }
+
+    fn fact_verb(
+        &self,
+        workspace: &str,
+        id: &str,
+        verb: &str,
+        body: Value,
+    ) -> Result<Value, Error> {
+        let path = format!("{}/{verb}", sub_path(workspace, "memory", id)?);
+        self.request("POST", &path, Some(body), true)
     }
 
     fn decide(

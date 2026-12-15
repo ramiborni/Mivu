@@ -92,7 +92,56 @@ type Capabilities struct {
 	AutomationLimits bool `json:"automationLimits"`
 	Destinations     bool `json:"destinations"`
 	AutomationRunNow bool `json:"automationRunNow"`
+	// 0.4 resources.
+	Memory       bool `json:"memory"`
+	AutoDrafting bool `json:"autoDrafting"`
 }
+
+// Fact is a short fact about a user or about the workspace.
+type Fact struct {
+	ID         string           `json:"id"`
+	Scope      string           `json:"scope"`
+	UserID     *string          `json:"userId"`
+	Text       string           `json:"text"`
+	State      string           `json:"state"`
+	Source     map[string]any   `json:"source"`
+	CreatedBy  string           `json:"createdBy"`
+	CreatedAt  string           `json:"createdAt"`
+	UpdatedAt  string           `json:"updatedAt"`
+	Highlights []map[string]any `json:"highlights,omitempty"`
+	// History is set only by Fact (one fact with who added, decided, edited or removed it).
+	History []map[string]any `json:"history,omitempty"`
+}
+
+// FactFilter narrows Memory; empty fields are not sent. State may be "all".
+type FactFilter struct {
+	Scope, User, State string
+}
+
+// ErasedFacts is the reply to EraseUserFacts.
+type ErasedFacts struct {
+	UserID string   `json:"userId"`
+	Erased []string `json:"erased"`
+}
+
+// CorrectionFact is the reply to CorrectionToFact.
+type CorrectionFact struct {
+	Correction json.RawMessage `json:"correction"`
+	Fact       Fact            `json:"fact"`
+}
+
+// DraftThreshold is the workspace's drafting threshold; UpdatedBy is set on SetDraftThreshold.
+type DraftThreshold struct {
+	Threshold int    `json:"threshold"`
+	UpdatedBy string `json:"updatedBy,omitempty"`
+}
+
+// Destination events.
+const (
+	EventNotificationApproved = "notification.approved"
+	EventActionWaiting        = "action.waiting"
+	EventSkillDrafted         = "skill.drafted"
+)
 
 // Correction is a correction recorded from "correct this" on a run, or from a rejection with a reason or corrected body.
 type Correction struct {
@@ -398,6 +447,11 @@ func (c *Client) SuggestCorrection(ctx context.Context, workspace, id string) (j
 
 // DraftCorrection drafts a skill from a correction, keeping the accepted variation IDs. Pass nil to accept none.
 func (c *Client) DraftCorrection(ctx context.Context, workspace, id string, accept []string) (json.RawMessage, error) {
+	return c.DraftCorrectionWith(ctx, workspace, id, accept, nil)
+}
+
+// DraftCorrectionWith drafts from a correction together with other corrections on the same skill revision. Pass nil for none.
+func (c *Client) DraftCorrectionWith(ctx context.Context, workspace, id string, accept, with []string) (json.RawMessage, error) {
 	var out json.RawMessage
 	path, err := subPath(workspace, "corrections", id)
 	if err != nil {
@@ -407,7 +461,137 @@ func (c *Client) DraftCorrection(ctx context.Context, workspace, id string, acce
 	if accept != nil {
 		body["accept"] = accept
 	}
+	if with != nil {
+		body["with"] = with
+	}
 	return out, c.do(ctx, http.MethodPost, path+"/draft", body, true, &out)
+}
+
+// CorrectionToFact turns a correction into a fact: scope "user" (about the run's requester) or "workspace" (reviewers).
+func (c *Client) CorrectionToFact(ctx context.Context, workspace, id, scope, text string) (CorrectionFact, error) {
+	var out CorrectionFact
+	path, err := subPath(workspace, "corrections", id)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/fact", map[string]string{"scope": scope, "text": text}, true, &out)
+}
+
+// Memory lists the facts the caller may see, newest first; by default proposed and confirmed ones.
+func (c *Client) Memory(ctx context.Context, workspace string, filter FactFilter) ([]Fact, error) {
+	var out []Fact
+	path, err := workspacePath(workspace, "memory")
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	for key, value := range map[string]string{"scope": filter.Scope, "user": filter.User, "state": filter.State} {
+		if value != "" {
+			query.Set(key, value)
+		}
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// AddFact adds a fact; it is confirmed at once when the caller may confirm it. Pass an empty user for the caller.
+func (c *Client) AddFact(ctx context.Context, workspace, scope, text, user string) (Fact, error) {
+	var out Fact
+	path, err := workspacePath(workspace, "memory")
+	if err != nil {
+		return out, err
+	}
+	body := map[string]string{"scope": scope, "text": text}
+	if user != "" {
+		body["user"] = user
+	}
+	return out, c.do(ctx, http.MethodPost, path, body, true, &out)
+}
+
+// Fact shows one fact with its history.
+func (c *Client) Fact(ctx context.Context, workspace, id string) (Fact, error) {
+	var out Fact
+	path, err := subPath(workspace, "memory", id)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+func (c *Client) factVerb(ctx context.Context, workspace, id, verb string, body any) (Fact, error) {
+	var out Fact
+	path, err := subPath(workspace, "memory", id)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodPost, path+"/"+verb, body, true, &out)
+}
+
+// ConfirmFact confirms a proposed fact: a reviewer for workspace facts, the user for their own.
+func (c *Client) ConfirmFact(ctx context.Context, workspace, id string) (Fact, error) {
+	return c.factVerb(ctx, workspace, id, "confirm", map[string]any{})
+}
+
+// RejectFact rejects a proposed fact.
+func (c *Client) RejectFact(ctx context.Context, workspace, id string) (Fact, error) {
+	return c.factVerb(ctx, workspace, id, "reject", map[string]any{})
+}
+
+// RemoveFact removes a fact from use, keeping its history.
+func (c *Client) RemoveFact(ctx context.Context, workspace, id string) (Fact, error) {
+	return c.factVerb(ctx, workspace, id, "remove", map[string]any{})
+}
+
+// EditFact changes a fact's text.
+func (c *Client) EditFact(ctx context.Context, workspace, id, text string) (Fact, error) {
+	return c.factVerb(ctx, workspace, id, "edit", map[string]string{"text": text})
+}
+
+// ResolveFactHighlight keeps or removes a highlighted value on a proposed fact.
+func (c *Client) ResolveFactHighlight(ctx context.Context, workspace, id, highlightID, decision string) (Fact, error) {
+	return c.factVerb(ctx, workspace, id, "highlights/"+url.PathEscape(highlightID), map[string]string{"decision": decision})
+}
+
+// EraseUserFacts erases every fact about a user, history included. The user or a reviewer.
+func (c *Client) EraseUserFacts(ctx context.Context, workspace, userID string) (ErasedFacts, error) {
+	var out ErasedFacts
+	path, err := subPath(workspace, "memory/users", userID)
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodDelete, path, nil, true, &out)
+}
+
+// DraftThreshold reads the workspace's drafting threshold.
+func (c *Client) DraftThreshold(ctx context.Context, workspace string) (DraftThreshold, error) {
+	var out DraftThreshold
+	path, err := workspacePath(workspace, "skills/threshold")
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
+}
+
+// SetDraftThreshold sets the drafting threshold, a whole number from 0 (off) to 20. Reviewers only.
+func (c *Client) SetDraftThreshold(ctx context.Context, workspace string, threshold int) (DraftThreshold, error) {
+	var out DraftThreshold
+	path, err := workspacePath(workspace, "skills/threshold")
+	if err != nil {
+		return out, err
+	}
+	return out, c.do(ctx, http.MethodPost, path, map[string]int{"threshold": threshold}, true, &out)
+}
+
+// DraftingJobs lists the workspace's automatic drafting jobs, newest first.
+func (c *Client) DraftingJobs(ctx context.Context, workspace string) ([]json.RawMessage, error) {
+	var out []json.RawMessage
+	path, err := workspacePath(workspace, "drafting-jobs")
+	if err != nil {
+		return nil, err
+	}
+	return out, c.do(ctx, http.MethodGet, path, nil, true, &out)
 }
 
 // CorrectionDrafts lists the drafts made from a correction.

@@ -302,10 +302,18 @@ nlohmann::json Client::suggest_correction(const std::string& workspace, const st
 }
 
 nlohmann::json Client::draft_correction(const std::string& workspace, const std::string& id,
-                                        const std::optional<std::vector<std::string>>& accept) const {
+                                        const std::optional<std::vector<std::string>>& accept,
+                                        const std::optional<std::vector<std::string>>& with_ids) const {
     nlohmann::json body = nlohmann::json::object();
     if (accept) body["accept"] = *accept;
+    if (with_ids) body["with"] = *with_ids;
     return send("POST", sub_path(workspace, "corrections", id) + "/draft", &body, true);
+}
+
+nlohmann::json Client::correction_to_fact(const std::string& workspace, const std::string& id, const std::string& scope,
+                                          const std::string& text) const {
+    nlohmann::json body = {{"scope", scope}, {"text", text}};
+    return send("POST", sub_path(workspace, "corrections", id) + "/fact", &body, true);
 }
 
 nlohmann::json Client::correction_drafts(const std::string& workspace, const std::string& id) const {
@@ -320,6 +328,72 @@ nlohmann::json Client::resolve_highlight(const std::string& workspace, const std
                                          const std::string& highlight_id, const std::string& decision) const {
     nlohmann::json body = {{"decision", decision}};
     return send("POST", sub_path(workspace, "skills", proposal_id) + "/highlights/" + encode(highlight_id), &body, true);
+}
+
+nlohmann::json Client::memory(const std::string& workspace, const std::optional<std::string>& scope,
+                              const std::optional<std::string>& user, const std::optional<std::string>& state) const {
+    std::string query;
+    auto add = [&](const char* key, const std::optional<std::string>& value) {
+        if (value) query += (query.empty() ? "?" : "&") + std::string(key) + "=" + encode(*value);
+    };
+    add("scope", scope);
+    add("user", user);
+    add("state", state);
+    return send("GET", workspace_path(workspace, "memory") + query, nullptr, true);
+}
+
+nlohmann::json Client::add_fact(const std::string& workspace, const std::string& scope, const std::string& text,
+                                const std::optional<std::string>& user) const {
+    nlohmann::json body = {{"scope", scope}, {"text", text}};
+    if (user) body["user"] = *user;
+    return send("POST", workspace_path(workspace, "memory"), &body, true);
+}
+
+nlohmann::json Client::fact(const std::string& workspace, const std::string& id) const {
+    return send("GET", sub_path(workspace, "memory", id), nullptr, true);
+}
+
+nlohmann::json Client::confirm_fact(const std::string& workspace, const std::string& id) const {
+    nlohmann::json body = nlohmann::json::object();
+    return send("POST", sub_path(workspace, "memory", id) + "/confirm", &body, true);
+}
+
+nlohmann::json Client::reject_fact(const std::string& workspace, const std::string& id) const {
+    nlohmann::json body = nlohmann::json::object();
+    return send("POST", sub_path(workspace, "memory", id) + "/reject", &body, true);
+}
+
+nlohmann::json Client::remove_fact(const std::string& workspace, const std::string& id) const {
+    nlohmann::json body = nlohmann::json::object();
+    return send("POST", sub_path(workspace, "memory", id) + "/remove", &body, true);
+}
+
+nlohmann::json Client::edit_fact(const std::string& workspace, const std::string& id, const std::string& text) const {
+    nlohmann::json body = {{"text", text}};
+    return send("POST", sub_path(workspace, "memory", id) + "/edit", &body, true);
+}
+
+nlohmann::json Client::resolve_fact_highlight(const std::string& workspace, const std::string& id,
+                                              const std::string& highlight_id, const std::string& decision) const {
+    nlohmann::json body = {{"decision", decision}};
+    return send("POST", sub_path(workspace, "memory", id) + "/highlights/" + encode(highlight_id), &body, true);
+}
+
+nlohmann::json Client::erase_user_facts(const std::string& workspace, const std::string& user_id) const {
+    return send("DELETE", workspace_path(workspace, "memory") + "/users/" + encode(user_id), nullptr, true);
+}
+
+nlohmann::json Client::draft_threshold(const std::string& workspace) const {
+    return send("GET", workspace_path(workspace, "skills") + "/threshold", nullptr, true);
+}
+
+nlohmann::json Client::set_draft_threshold(const std::string& workspace, int threshold) const {
+    nlohmann::json body = {{"threshold", threshold}};
+    return send("POST", workspace_path(workspace, "skills") + "/threshold", &body, true);
+}
+
+nlohmann::json Client::drafting_jobs(const std::string& workspace) const {
+    return send("GET", workspace_path(workspace, "drafting-jobs"), nullptr, true);
 }
 
 nlohmann::json Client::destinations(const std::string& workspace) const {

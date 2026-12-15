@@ -122,9 +122,14 @@ public:
     nlohmann::json correction(const std::string& workspace, const std::string& id) const;
     /// Suggests variations of a correction's case.
     nlohmann::json suggest_correction(const std::string& workspace, const std::string& id) const;
-    /// Drafts a skill from a correction, keeping the accepted variation IDs.
+    /// Drafts a skill from a correction, keeping the accepted variation IDs; with_ids names other corrections
+    /// on the same skill revision to draft from together.
     nlohmann::json draft_correction(const std::string& workspace, const std::string& id,
-                                    const std::optional<std::vector<std::string>>& accept = std::nullopt) const;
+                                    const std::optional<std::vector<std::string>>& accept = std::nullopt,
+                                    const std::optional<std::vector<std::string>>& with_ids = std::nullopt) const;
+    /// Turns a correction into a fact: a user fact about the run's requester, or (reviewers) a workspace fact.
+    nlohmann::json correction_to_fact(const std::string& workspace, const std::string& id, const std::string& scope,
+                                      const std::string& text) const;
     /// Lists the drafts made from a correction.
     nlohmann::json correction_drafts(const std::string& workspace, const std::string& id) const;
     /// Reports each promoted skill's recent corrections and rejections.
@@ -132,6 +137,35 @@ public:
     /// Keeps or removes a highlighted value on a skill proposal. Reviewers only.
     nlohmann::json resolve_highlight(const std::string& workspace, const std::string& proposal_id,
                                      const std::string& highlight_id, const std::string& decision) const;
+
+    /// Lists the facts the caller may see, newest first; by default proposed and confirmed ones.
+    nlohmann::json memory(const std::string& workspace, const std::optional<std::string>& scope = std::nullopt,
+                          const std::optional<std::string>& user = std::nullopt,
+                          const std::optional<std::string>& state = std::nullopt) const;
+    /// Adds a fact; it is confirmed at once when the caller may confirm it, otherwise proposed.
+    nlohmann::json add_fact(const std::string& workspace, const std::string& scope, const std::string& text,
+                            const std::optional<std::string>& user = std::nullopt) const;
+    /// Shows one fact with its history.
+    nlohmann::json fact(const std::string& workspace, const std::string& id) const;
+    /// Confirms a proposed fact.
+    nlohmann::json confirm_fact(const std::string& workspace, const std::string& id) const;
+    /// Rejects a proposed fact.
+    nlohmann::json reject_fact(const std::string& workspace, const std::string& id) const;
+    /// Removes a fact from use, keeping its history.
+    nlohmann::json remove_fact(const std::string& workspace, const std::string& id) const;
+    /// Changes a fact's text.
+    nlohmann::json edit_fact(const std::string& workspace, const std::string& id, const std::string& text) const;
+    /// Keeps or removes a highlighted value on a proposed fact.
+    nlohmann::json resolve_fact_highlight(const std::string& workspace, const std::string& id,
+                                          const std::string& highlight_id, const std::string& decision) const;
+    /// Erases every fact about a user, history included. The user or a reviewer.
+    nlohmann::json erase_user_facts(const std::string& workspace, const std::string& user_id) const;
+    /// Reads the workspace's automatic drafting threshold.
+    nlohmann::json draft_threshold(const std::string& workspace) const;
+    /// Sets the drafting threshold: a whole number from 0 (off) to 20. Reviewers only.
+    nlohmann::json set_draft_threshold(const std::string& workspace, int threshold) const;
+    /// Lists the workspace's automatic drafting jobs.
+    nlohmann::json drafting_jobs(const std::string& workspace) const;
 
     /// Lists the workspace's webhook destinations. Reviewers only.
     nlohmann::json destinations(const std::string& workspace) const;

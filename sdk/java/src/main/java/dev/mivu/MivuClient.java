@@ -266,11 +266,122 @@ public final class MivuClient {
     }
 
     /** Drafts a skill from a correction, keeping the accepted variation IDs, or none when accept is null. */
-    @SuppressWarnings("unchecked")
     public Map<String, Object> draftCorrection(String workspace, String id, List<String> accept) {
+        return draftCorrection(workspace, id, accept, null);
+    }
+
+    /** Drafts a skill from a correction together with other corrections on the same skill revision, unless with is null. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> draftCorrection(String workspace, String id, List<String> accept, List<String> with) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (accept != null) body.put("accept", accept);
+        if (with != null) body.put("with", with);
         return (Map<String, Object>) object(send("POST", subPath(workspace, "corrections", id) + "/draft", body, true));
+    }
+
+    /** Turns a correction into a fact: a user fact about the run's requester, or (reviewers) a workspace fact. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> correctionToFact(String workspace, String id, String scope, String text) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("scope", scope);
+        body.put("text", text);
+        return (Map<String, Object>) object(send("POST", subPath(workspace, "corrections", id) + "/fact", body, true));
+    }
+
+    /** Lists the facts the caller may see, newest first; by default proposed and confirmed ones. */
+    public List<Map<String, Object>> memory(String workspace) {
+        return memory(workspace, null, null, null);
+    }
+
+    /** Lists facts filtered by scope ("user" or "workspace"), user and state (or "all"); null leaves a filter out. */
+    public List<Map<String, Object>> memory(String workspace, String scope, String user, String state) {
+        List<String> query = new ArrayList<>();
+        if (scope != null) query.add("scope=" + encode(scope));
+        if (user != null) query.add("user=" + encode(user));
+        if (state != null) query.add("state=" + encode(state));
+        String path = workspacePath(workspace, "memory") + (query.isEmpty() ? "" : "?" + String.join("&", query));
+        return list(send("GET", path, null, true));
+    }
+
+    /** Adds a fact about the caller or the workspace; it is confirmed at once when the caller may confirm it. */
+    public Map<String, Object> addFact(String workspace, String scope, String text) {
+        return addFact(workspace, scope, text, null);
+    }
+
+    /** Adds a fact about a user (reviewers may name another user), or a workspace fact when user is null. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> addFact(String workspace, String scope, String text, String user) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("scope", scope);
+        body.put("text", text);
+        if (user != null) body.put("user", user);
+        return (Map<String, Object>) object(send("POST", workspacePath(workspace, "memory"), body, true));
+    }
+
+    /** Shows one fact with its history. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> fact(String workspace, String id) {
+        return (Map<String, Object>) object(send("GET", subPath(workspace, "memory", id), null, true));
+    }
+
+    /** Confirms a proposed fact. */
+    public Map<String, Object> confirmFact(String workspace, String id) {
+        return factVerb(workspace, id, "confirm", new LinkedHashMap<>());
+    }
+
+    /** Rejects a proposed fact. */
+    public Map<String, Object> rejectFact(String workspace, String id) {
+        return factVerb(workspace, id, "reject", new LinkedHashMap<>());
+    }
+
+    /** Removes a fact from use, keeping its history. */
+    public Map<String, Object> removeFact(String workspace, String id) {
+        return factVerb(workspace, id, "remove", new LinkedHashMap<>());
+    }
+
+    /** Changes a fact's text. */
+    public Map<String, Object> editFact(String workspace, String id, String text) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("text", text);
+        return factVerb(workspace, id, "edit", body);
+    }
+
+    /** Keeps or removes a highlighted value on a proposed fact. */
+    public Map<String, Object> resolveFactHighlight(String workspace, String id, String highlightId, String decision) {
+        if (highlightId == null) throw new IllegalArgumentException("Supply a highlight ID.");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("decision", decision);
+        return factVerb(workspace, id, "highlights/" + encode(highlightId), body);
+    }
+
+    /** Erases every fact about a user, history included. The user or a reviewer. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> eraseUserFacts(String workspace, String userId) {
+        return (Map<String, Object>) object(send("DELETE", subPath(workspace, "memory/users", userId), null, true));
+    }
+
+    /** Reads the workspace's drafting threshold. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> draftThreshold(String workspace) {
+        return (Map<String, Object>) object(send("GET", workspacePath(workspace, "skills/threshold"), null, true));
+    }
+
+    /** Sets the drafting threshold, a whole number from 0 (off) to 20. Reviewers only. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> setDraftThreshold(String workspace, long threshold) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("threshold", threshold);
+        return (Map<String, Object>) object(send("POST", workspacePath(workspace, "skills/threshold"), body, true));
+    }
+
+    /** Lists the workspace's automatic drafting jobs. */
+    public List<Map<String, Object>> draftingJobs(String workspace) {
+        return list(send("GET", workspacePath(workspace, "drafting-jobs"), null, true));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> factVerb(String workspace, String id, String verb, Map<String, Object> body) {
+        return (Map<String, Object>) object(send("POST", subPath(workspace, "memory", id) + "/" + verb, body, true));
     }
 
     /** Lists the drafts made from a correction. */

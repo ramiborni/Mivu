@@ -78,10 +78,37 @@ $learning = [
     'draft' => failure(fn () => $client->draftCorrection($workspace, $rejection['id'])),
     'health' => $client->skillHealth($workspace),
     'highlight' => failure(fn () => $reviewer->resolveHighlight($workspace, 'missing', 'h1', 'keep')),
+    'draftWith' => failure(fn () => $client->draftCorrection($workspace, $rejection['id'], null, [$corrected['id']])),
 ];
 $name = env('MIVU_SDK_DESTINATION');
 $hook = 'https://hooks.example.com/mivu';
-$added = $reviewer->addDestination($workspace, $name, $hook, ['notification.approved', 'action.waiting']);
+$fact = $client->addFact($workspace, 'user', "Prefers updates by email ($name).");
+$proposedFact = $client->addFact($workspace, 'workspace', "Orders ship from Tunis ($name).");
+$declinedFact = $client->addFact($workspace, 'workspace', "Orders ship from Sfax ($name).");
+$memory = [
+    'added' => $fact,
+    'listed' => array_map(fn (array $item) => $item['id'], $client->memory($workspace, ['scope' => 'user', 'user' => 'operator-a'])),
+    'edited' => $client->editFact($workspace, $fact['id'], "Prefers updates by email in English ($name)."),
+    'history' => $client->fact($workspace, $fact['id']),
+    'notProposed' => failure(fn () => $client->confirmFact($workspace, $fact['id'])),
+    'highlight' => failure(fn () => $client->resolveFactHighlight($workspace, $fact['id'], 'h1', 'keep')),
+    'denied' => failure(fn () => $client->addFact($workspace, 'user', 'Prefers phone calls.', 'reviewer-a')),
+    'missing' => failure(fn () => $client->fact($workspace, 'fact-missing')),
+    'proposed' => $proposedFact,
+    'confirmed' => $reviewer->confirmFact($workspace, $proposedFact['id']),
+    'removed' => $reviewer->removeFact($workspace, $proposedFact['id']),
+    'rejected' => $reviewer->rejectFact($workspace, $declinedFact['id']),
+    'fromCorrection' => $client->correctionToFact($workspace, $corrected['id'], 'user', "Wants the carrier named ($name)."),
+];
+$memory['erased'] = $client->eraseUserFacts($workspace, 'operator-a');
+$threshold = $client->draftThreshold($workspace)['threshold'];
+$drafting = [
+    'threshold' => $threshold,
+    'set' => $reviewer->setDraftThreshold($workspace, $threshold),
+    'refused' => failure(fn () => $client->setDraftThreshold($workspace, $threshold)),
+    'jobs' => $client->draftingJobs($workspace),
+];
+$added = $reviewer->addDestination($workspace, $name, $hook, ['notification.approved', 'action.waiting', 'skill.drafted']);
 $exists = failure(fn () => $reviewer->addDestination($workspace, $name, $hook));
 $listed = array_map(fn (array $item) => $item['name'], $reviewer->destinations($workspace));
 $rotated = $reviewer->rotateDestination($workspace, $name);
@@ -117,4 +144,6 @@ echo json_encode([
     'learning' => $learning,
     'automation' => $automation,
     'destinations' => $destinations,
+    'memory' => $memory,
+    'drafting' => $drafting,
 ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), "\n";

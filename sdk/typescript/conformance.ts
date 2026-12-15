@@ -46,9 +46,37 @@ const learning = {
   draft: await failure(() => client.draftCorrection(workspace, rejection.id)),
   health: await client.skillHealth(workspace),
   highlight: await failure(() => reviewer.resolveHighlight(workspace, "missing", "h1", "keep")),
+  draftWith: await failure(() => client.draftCorrection(workspace, rejection.id, undefined, [corrected.id])),
 };
 const name = env("MIVU_SDK_DESTINATION");
-const added = await reviewer.addDestination(workspace, name, "https://hooks.example.com/mivu", { events: ["notification.approved", "action.waiting"] });
+const added = await client.addFact(workspace, "user", "Prefers updates by email (" + name + ").");
+const proposedFact = await client.addFact(workspace, "workspace", "Orders ship from Tunis (" + name + ").");
+const declinedFact = await client.addFact(workspace, "workspace", "Orders ship from Sfax (" + name + ").");
+const memory = {
+  added,
+  listed: (await client.memory(workspace, { scope: "user", user: "operator-a" })).map((fact) => fact.id),
+  edited: await client.editFact(workspace, added.id, "Prefers updates by email in English (" + name + ")."),
+  history: await client.fact(workspace, added.id),
+  notProposed: await failure(() => client.confirmFact(workspace, added.id)),
+  highlight: await failure(() => client.resolveFactHighlight(workspace, added.id, "h1", "keep")),
+  denied: await failure(() => client.addFact(workspace, "user", "Prefers phone calls.", "reviewer-a")),
+  missing: await failure(() => client.fact(workspace, "fact-missing")),
+  proposed: proposedFact,
+  confirmed: await reviewer.confirmFact(workspace, proposedFact.id),
+  removed: await reviewer.removeFact(workspace, proposedFact.id),
+  rejected: await reviewer.rejectFact(workspace, declinedFact.id),
+  fromCorrection: await client.correctionToFact(workspace, corrected.id, "user", "Wants the carrier named (" + name + ")."),
+  erased: await client.eraseUserFacts(workspace, "operator-a"),
+};
+const { threshold } = await client.draftThreshold(workspace);
+const drafting = {
+  threshold,
+  set: await reviewer.setDraftThreshold(workspace, threshold),
+  refused: await failure(() => client.setDraftThreshold(workspace, threshold)),
+  jobs: await client.draftingJobs(workspace),
+};
+const destination = await reviewer.addDestination(workspace, name, "https://hooks.example.com/mivu",
+  { events: ["notification.approved", "action.waiting", "skill.drafted"] });
 const exists = await failure(() => reviewer.addDestination(workspace, name, "https://hooks.example.com/mivu"));
 const listed = (await reviewer.destinations(workspace)).map((item) => item.name);
 const rotated = await reviewer.rotateDestination(workspace, name);
@@ -63,7 +91,7 @@ const automation = {
   ran: await client.runAutomation(workspace, proposed.id),
   listed: (await client.automation(workspace, { action: "list" }) as { id: string }[]).find((item) => item.id === proposed.id),
 };
-const destinations = { added, exists, listed, rotated, removed: await reviewer.removeDestination(workspace, name) };
+const destinations = { added: destination, exists, listed, rotated, removed: await reviewer.removeDestination(workspace, name) };
 const native = await client.run(workspace, { mode: "native", question: env("MIVU_SDK_QUESTION") });
 console.log(JSON.stringify({
   health: await client.health(),
@@ -83,4 +111,6 @@ console.log(JSON.stringify({
   learning,
   automation,
   destinations,
+  memory,
+  drafting,
 }));

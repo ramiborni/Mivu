@@ -59,10 +59,37 @@ learning = {
     "draft": failure(lambda: client.draft_correction(workspace, rejection["id"])),
     "health": client.skill_health(workspace),
     "highlight": failure(lambda: reviewer.resolve_highlight(workspace, "missing", "h1", "keep")),
+    "draftWith": failure(lambda: client.draft_correction(workspace, rejection["id"], with_=[corrected["id"]])),
 }
 name = env("MIVU_SDK_DESTINATION")
+fact = client.add_fact(workspace, "user", f"Prefers updates by email ({name}).")
+proposed_fact = client.add_fact(workspace, "workspace", f"Orders ship from Tunis ({name}).")
+declined_fact = client.add_fact(workspace, "workspace", f"Orders ship from Sfax ({name}).")
+memory = {
+    "added": fact,
+    "listed": [item["id"] for item in client.memory(workspace, scope="user", user="operator-a")],
+    "edited": client.edit_fact(workspace, fact["id"], f"Prefers updates by email in English ({name})."),
+    "history": client.fact(workspace, fact["id"]),
+    "notProposed": failure(lambda: client.confirm_fact(workspace, fact["id"])),
+    "highlight": failure(lambda: client.resolve_fact_highlight(workspace, fact["id"], "h1", "keep")),
+    "denied": failure(lambda: client.add_fact(workspace, "user", "Prefers phone calls.", "reviewer-a")),
+    "missing": failure(lambda: client.fact(workspace, "fact-missing")),
+    "proposed": proposed_fact,
+    "confirmed": reviewer.confirm_fact(workspace, proposed_fact["id"]),
+    "removed": reviewer.remove_fact(workspace, proposed_fact["id"]),
+    "rejected": reviewer.reject_fact(workspace, declined_fact["id"]),
+    "fromCorrection": client.correction_to_fact(workspace, corrected["id"], "user", f"Wants the carrier named ({name})."),
+    "erased": client.erase_user_facts(workspace, "operator-a"),
+}
+threshold = client.draft_threshold(workspace)["threshold"]
+drafting = {
+    "threshold": threshold,
+    "set": reviewer.set_draft_threshold(workspace, threshold),
+    "refused": failure(lambda: client.set_draft_threshold(workspace, threshold)),
+    "jobs": client.drafting_jobs(workspace),
+}
 hook = "https://hooks.example.com/mivu"
-added = reviewer.add_destination(workspace, name, hook, ["notification.approved", "action.waiting"])
+added = reviewer.add_destination(workspace, name, hook, ["notification.approved", "action.waiting", "skill.drafted"])
 exists = failure(lambda: reviewer.add_destination(workspace, name, hook))
 listed = [item["name"] for item in reviewer.destinations(workspace)]
 rotated = reviewer.rotate_destination(workspace, name)
@@ -98,4 +125,6 @@ print(json.dumps({
     "learning": learning,
     "automation": automation,
     "destinations": destinations,
+    "memory": memory,
+    "drafting": drafting,
 }))

@@ -7,6 +7,7 @@ import { startScriptedModel, type Reply, type Turn } from "./scripted-model";
 import { runWorkspaceAgent } from "../src/workspace-agent";
 import { addFact, decideFact, editFact, listFacts, resolveFactHighlight } from "../src/memory";
 import { correctRun, showCorrection } from "../src/corrections";
+import { startRuntimeServer } from "../src/server";
 import type { ContractApproval } from "../src/binding-registry";
 
 const sha = "a".repeat(64);
@@ -151,3 +152,65 @@ test("a person turns a correction that is really a fact into a proposed fact, on
     expect(decideFact(ctx(root, lena), made.fact.id, "confirmed").state).toBe("confirmed");
   });
 }, 60_000);
+
+test("the runtime API manages memory, corrections into facts, the threshold and drafting jobs (#85)", async () => {
+  await withProject(rememberer([{ scope: "workspace", text: "Escalate to lena.k@example.com" }]), async (root) => {
+    const server = startRuntimeServer(root, 0, { schedulerIntervalMs: 0 });
+    try {
+      const call = async (path: string, init: { body?: unknown; token?: string; method?: string } = {}) => {
+        const response = await fetch(new URL("/v1/workspaces/team-a" + path, server.url), {
+          method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+          headers: { Authorization: "Bearer " + (init.token ?? "mr-lena"), "Content-Type": "application/json" },
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      expect(await (await fetch(new URL("/v1/capabilities", server.url))).json()).toMatchObject({ memory: true, autoDrafting: true });
+
+      const mine = await call("/memory", { body: { scope: "user", text: "Lena wants short summaries" } });
+      expect(mine).toMatchObject({ status: 200, body: { state: "confirmed", userId: "lena" } });
+      expect((await call("/memory", { body: { scope: "user", text: "lena wants SHORT summaries" } })).status).toBe(409);
+      expect((await call("/memory", { body: { scope: "user", text: "" } })).status).toBe(400);
+      expect((await call("/memory", { body: { scope: "team", text: "x" } })).status).toBe(400);
+      expect((await call("/memory", { body: { scope: "user", text: "About Omar", user: "omar" } })).status).toBe(403);
+      const ws = await call("/memory", { body: { scope: "workspace", text: "Stale means 30 days" } });
+      expect(ws.body.state).toBe("proposed");
+      expect((await call("/memory/" + ws.body.id + "/confirm", { body: {} })).status).toBe(403);
+      expect((await call("/memory/" + ws.body.id + "/confirm", { body: {}, token: "mr-lead" })).body.state).toBe("confirmed");
+      expect((await call("/memory/" + mine.body.id + "/edit", { body: { text: "Lena wants very short summaries" } })).body.text).toBe("Lena wants very short summaries");
+      expect((await call("/memory/" + mine.body.id, { token: "mr-omar" })).status).toBe(404);
+      expect((await call("/memory/" + mine.body.id)).body.history.map((item: any) => item.event)).toEqual(["added", "confirmed", "edited"]);
+      expect((await call("/memory?scope=user")).body.map((fact: any) => fact.id)).toEqual([mine.body.id]);
+      expect((await call("/memory?state=bogus")).status).toBe(400);
+      expect((await call("/memory/" + mine.body.id, { method: "POST", body: {} })).status).toBe(405);
+
+      // The model proposes a fact with a highlighted value; the reviewer resolves it over the API.
+      await runWorkspaceAgent(root, "team-a", lena, "Who handles issue 7?");
+      const proposed = (await call("/memory?state=proposed", { token: "mr-lead" })).body[0];
+      expect((await call("/memory/" + proposed.id + "/confirm", { body: {}, token: "mr-lead" }))).toMatchObject({ status: 409, body: { error: "highlights_unresolved" } });
+      const resolved = await call("/memory/" + proposed.id + "/highlights/h1", { body: { decision: "remove" }, token: "mr-lead" });
+      expect(resolved.body.text).toBe("Escalate to");
+      expect((await call("/memory/" + proposed.id + "/reject", { body: {}, token: "mr-lead" })).body.state).toBe("rejected");
+      expect((await call("/memory/" + mine.body.id + "/remove", { body: {} })).body.state).toBe("removed");
+
+      // A correction becomes a fact; the threshold and drafting jobs are readable, the threshold settable by reviewers.
+      const run: any = await runWorkspaceAgent(root, "team-a", lena, "Who reviews?");
+      const correction = correctRun(root, "team-a", lena, run.id, "I am away until March.");
+      const fact = await call("/corrections/" + correction.id + "/fact", { body: { scope: "user", text: "Lena is away until March" } });
+      expect(fact.body).toMatchObject({ fact: { state: "proposed", source: { kind: "correction" } }, correction: { factId: fact.body.fact.id } });
+      expect((await call("/corrections/" + correction.id + "/fact", { body: { scope: "user", text: "Again" } })).status).toBe(409);
+      expect((await call("/skills/threshold")).body).toEqual({ threshold: 3 });
+      expect((await call("/skills/threshold", { body: { threshold: 5 } })).status).toBe(403);
+      expect((await call("/skills/threshold", { body: { threshold: 50 }, token: "mr-lead" })).status).toBe(400);
+      expect((await call("/skills/threshold", { body: { threshold: 0 }, token: "mr-lead" })).body).toEqual({ threshold: 0, updatedBy: "lead-a" });
+      expect((await call("/drafting-jobs")).body).toEqual([]);
+
+      // Erasing a user's facts: the user or a reviewer.
+      expect((await call("/memory/users/lena", { method: "DELETE", token: "mr-omar" })).status).toBe(403);
+      const erased = await call("/memory/users/lena", { method: "DELETE" });
+      expect(erased.body).toMatchObject({ userId: "lena", erased: expect.arrayContaining([mine.body.id]) });
+    } finally {
+      await server.stop(true);
+    }
+  });
+}, 90_000);
