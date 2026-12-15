@@ -16,7 +16,9 @@ type Automation = {
   writesApprovedBy: string | null; writesApprovedAt: string | null;
 };
 type AutomationRow = Omit<Automation, "writes"> & { writes: string | null };
-type JobState = "running" | "waiting_approval" | "actions_proposed" | "failed" | "approved" | "rejected" | "delivered" | "uncertain";
+export type JobState = "running" | "waiting_approval" | "actions_proposed" | "failed" | "approved" | "rejected" | "delivered" | "uncertain";
+/** Job states whose delivery a reviewer may reconcile. */
+export const reconcilableJobStates: readonly JobState[] = ["approved", "uncertain"];
 type Job = {
   id: string; workspace: string; automationId: string; dueAt: number; state: JobState;
   leaseId: string; leaseUntil: number; runId: string | null; notification: string | null;
