@@ -11,6 +11,7 @@ import { runWorkspaceAgent } from "./workspace-agent";
 import { automationAction, type AutomationAction } from "./automation";
 import { startStudio } from "./studio";
 import { destinationAction, type DestinationAction } from "./destinations";
+import { addFact, decideFact, editFact, eraseUserFacts, factHistory, listFacts, removeFact, type FactScope, type FactState } from "./memory";
 import { correctRun, listCorrections, showCorrection, skillHealth } from "./corrections";
 import { draftAfterCorrection, draftFromCorrection, listDrafts, suggestVariations } from "./skill-drafting";
 import { decidePendingAction, describeDuplicates, listPendingActions, reconcilePendingAction, showPendingAction } from "./pending-actions";
@@ -26,6 +27,10 @@ const actionUsage = "Usage: mivu action <list|show|approve|reject> [<id>] --root
   + " [--suggested-body <json>] [--draft] [--judge] (reject only; --draft and --judge need --note; --judge judges the write's content by the note)"
   + " | mivu action reconcile <id> (--done|--not-done) [--check <readOperation>] --root <project> --workspace <workspace>";
 const destinationUsage = "Usage: mivu destination <add <name> --url <https-url> [--event <notification.approved|action.waiting>]... [--allow-private]|list|remove <name>|rotate <name>> --root <project> --workspace <workspace>";
+const memoryUsage = "Usage: mivu memory add <text> --scope <user|workspace> [--user <id>]"
+  + " | mivu memory list [--scope <user|workspace>] [--user <id>] [--state <proposed|confirmed|rejected|removed|all>]"
+  + " | mivu memory <confirm|reject|remove|history> <id> | mivu memory edit <id> <text> | mivu memory remove --user <id> --all"
+  + " (each with --root <project> --workspace <workspace>)";
 const automationUsage = "Usage: mivu automation <propose|allow|activate|resume|run|list|jobs|tick|approve|reject|deliver|reconcile> --root <project> --workspace <workspace> [--writes <op,op>]"
   + " | mivu automation route <id> (--destination <name>|--no-destination) --root <project> --workspace <workspace>";
 
@@ -230,6 +235,38 @@ async function main(argv: string[]) {
       { name: positionals[0], url: values.url, events: values.event, allowPrivate: values["allow-private"] })));
     return;
   }
+  if (argv[0] === "memory") {
+    const action = argv[1];
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
+      root: { type: "string" }, workspace: { type: "string" }, scope: { type: "string" }, user: { type: "string" },
+      state: { type: "string" }, all: { type: "boolean" },
+    } });
+    const { root, workspace } = values;
+    const erase = action === "remove" && values.all === true;
+    const expected = action === "list" || erase ? 0 : action === "edit" ? 2 : 1;
+    const allowed: Record<string, string[]> = { add: ["scope", "user"], list: ["scope", "user", "state"], remove: erase ? ["user", "all"] : [] };
+    const given = (["scope", "user", "state", "all"] as const).filter((key) => values[key] !== undefined);
+    if (!root || !workspace || !workspacePattern.test(workspace)
+      || !["add", "list", "confirm", "reject", "edit", "remove", "history"].includes(action)
+      || positionals.length !== expected || given.some((key) => !(allowed[action] ?? []).includes(key))
+      || (action === "add" && !values.scope) || (erase && !values.user)
+      || (values.scope !== undefined && !["user", "workspace"].includes(values.scope))
+      || (values.state !== undefined && !["proposed", "confirmed", "rejected", "removed", "all"].includes(values.state))) {
+      throw new ToolError("invalid_command", memoryUsage);
+    }
+    const context = { root, workspace, actor: await authorizeSkillActor(root, workspace) };
+    const [id, text] = positionals;
+    console.log(JSON.stringify(action === "add"
+      ? addFact(context, { scope: values.scope as FactScope, text: id, ...(values.user !== undefined ? { user: values.user } : {}) })
+      : action === "list" ? listFacts(context, { scope: values.scope as FactScope | undefined, user: values.user,
+        state: values.state as FactState | "all" | undefined })
+      : action === "confirm" || action === "reject" ? decideFact(context, id, action === "confirm" ? "confirmed" : "rejected")
+      : action === "edit" ? editFact(context, id, text)
+      : action === "history" ? factHistory(context, id)
+      : erase ? eraseUserFacts(context, values.user!)
+      : removeFact(context, id)));
+    return;
+  }
   if (argv[0] === "action") {
     const action = argv[1];
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: {
@@ -377,7 +414,7 @@ try {
 } catch (error) {
   const command = Bun.argv[2];
   const usage = command === "skill" ? skillUsage : command === "init" ? initUsage : command === "run" ? runUsage
-    : command === "automation" ? automationUsage : command === "correction" ? correctionUsage : command === "action" ? actionUsage : command === "destination" ? destinationUsage : toolUsage;
+    : command === "automation" ? automationUsage : command === "correction" ? correctionUsage : command === "action" ? actionUsage : command === "destination" ? destinationUsage : command === "memory" ? memoryUsage : toolUsage;
   const failure = error instanceof ToolError ? error : new ToolError("command_failed", usage);
   console.error(JSON.stringify({ error: failure.code, message: failure.message, status: failure.status }));
   process.exitCode = 1;
